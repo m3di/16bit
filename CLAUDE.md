@@ -26,7 +26,7 @@ You are the **lead** of an agent team building 16bit.info. Subagents in `.claude
 ## Rules that always apply
 
 - **Trunk-based.** One issue, one short-lived branch, one pull request. Nothing is pushed straight to `main` after the first commit.
-- **Worktrees.** Every subagent works in its own git worktree under `.worktrees/`, never in the main checkout.
+- **Worktrees.** Every subagent works in its own git worktree, never in the main checkout: the one Claude Code creates for it under `.claude/worktrees/`, or one under `.worktrees/`.
 - **Everything is written down.** Each claim, handoff, question, review, and decision is a comment on the issue or pull request, prefixed with the role, for example `**[backend]**`.
 - **The reviewer is never the author.** QA adds or extends an end-to-end test for every user-visible feature.
 - **Stop for the maintainer** on anything labelled `needs-human`: database migrations, changes to `packages/core` contracts, `docs/ROLES.md`, authentication or row-level security, CI secrets, deployment, licence files, deleting data, and any decision not covered by `docs/DECISIONS.md`.

@@ -85,7 +85,7 @@ Stop the loop when the milestone's exit criteria are met, when everything left i
 
 1. Read the issue, its comments, and the docs it points to.
 2. Comment to claim it and state a short plan. Set `stage:in-progress`.
-3. Create a worktree and branch: `git worktree add .worktrees/<n> -b <role>/<n>-<slug> origin/main`. Work only there.
+3. Create your branch in a worktree, never in the main checkout. If Claude Code started you in a worktree (under `.claude/worktrees/`), create the branch there: `git switch -c <role>/<n>-<slug> origin/main`. Otherwise: `git worktree add .worktrees/<n> -b <role>/<n>-<slug> origin/main`. Work only there.
 4. Implement with tests. Locally, run lint, typecheck and the tests your change touches; the full suite and Playwright run in CI (see "Keep local runs light" in `CLAUDE.md`).
 5. Push and open a pull request: what changed, how it was tested, `Closes #<n>`. Set `stage:in-review`.
 6. Comment on the issue with anything another role needs to know.
@@ -103,7 +103,7 @@ The reviewer checks, in order: does it do what the issue asks, is it tested, doe
 
 - **Lead merges `main` for approved branches.** When an approved pull request only needs `main` merged in (a conflict-free merge), the lead does it, waits for CI, and asks the reviewer to confirm the merge adds nothing beyond `main` before merging.
 - **Two channels for running agents.** A constraint sent to a running subagent is also posted as a comment on its issue, because a message can sit unread until the agent's next step.
-- **Cleanup per confirmed merge.** Remove a worktree and its branch only after confirming that pull request is `MERGED`, one pull request at a time.
+- **Cleanup per confirmed merge.** Remove a worktree and its branch only after confirming that pull request is `MERGED`, one pull request at a time. Claude Code's agent worktrees under `.claude/worktrees/` are removed with `git worktree remove` too; one still locked by a running agent is left until that agent ends.
 - **QA inside the pull request.** Each user-visible pull request adds or extends an end-to-end test before it merges. Use `qa:not-needed` only when nothing is user-visible.
 
 ## Practices added during M2
