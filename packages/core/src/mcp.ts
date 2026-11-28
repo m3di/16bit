@@ -10,7 +10,6 @@ import {
   seqSchema,
   upsertItemSchema,
 } from './api.ts'
-import { freshForSchema } from './attribute-types/index.ts'
 import {
   batchCreateSchema,
   batchDeleteSchema,
@@ -43,20 +42,21 @@ const writeFields = {
   cause: itemCauseSchema.optional(),
 }
 
-/** The two attributes a claim lives in (D68): the caller names them on every call. */
+/**
+ * The two attributes a claim lives in (D68, D91): the caller names them on every call. The
+ * claim lasts the date attribute's `freshFor`, so `is_stale` on it means the claim has expired
+ * (D69). There is no duration argument: the attribute decides.
+ */
 const claimFields = {
   itemId: idSchema,
-  /** An actor attribute: who holds the claim. */
+  /** An actor attribute ("Claimed by"): who holds the claim. */
   actorAttributeId: idSchema,
-  /** A date attribute with time: until when. */
-  untilAttributeId: idSchema,
+  /**
+   * A date attribute with time and a `freshFor` ("Claimed at"): when it was claimed or last
+   * renewed. One without `freshFor` is a 400.
+   */
+  atAttributeId: idSchema,
 }
-
-/**
- * How long a claim lasts from the server clock, as `freshFor` takes it (1 minute to 366 days).
- * Absent: the date attribute's `freshFor`; a 400 when it has none.
- */
-const claimDuration = { duration: freshForSchema.optional() }
 
 /**
  * `batchRequestSchema` with the upsert operation's `hubId` left out: the server fills it in, as
@@ -110,7 +110,7 @@ const write = (destructive: boolean, idempotent: boolean): McpToolAnnotations =>
 /** M5-01 (#318): the routes that exist today. */
 export const MCP_WAVE_1_TOOLS = [
   'describe_hub',
-  'get_items',
+  'get_item',
   'get_item_by_key',
   'query_items',
   'aggregate',
@@ -144,7 +144,7 @@ export const MCP_TOOLS = {
     input: z.strictObject({}),
     annotations: read,
   },
-  get_items: {
+  get_item: {
     title: 'Get an item',
     description:
       'One item by ID, optionally with the items it links to through up to 3 relation attributes (`expand`). `GET /items/:itemId`. A missing item and one you cannot read are both 404.',
@@ -220,7 +220,8 @@ export const MCP_TOOLS = {
     description:
       'Patches the item holding `key`, or creates it in `folderId` when none does (D64). `PUT /hubs/:hubId/items/by-key/:key`. Without `version` it is last write wins on the values sent; `condition` as for `patch_item`.',
     input: z.strictObject({ key: externalKeySchema, ...upsertItemSchema.shape }),
-    annotations: write(true, true),
+    // Not idempotent: a repeat with `$now` writes another value and another revision.
+    annotations: write(true, false),
   },
   batch_write: {
     title: 'Write several items',
@@ -257,15 +258,15 @@ export const MCP_TOOLS = {
   claim_item: {
     title: 'Claim an item',
     description:
-      'Sets the actor attribute to you and the date attribute to the server clock plus `duration`, if the claim is free, expired, or already yours (D68). A patch with a condition: when someone else holds a live claim, nothing is written and the answer is 412 `precondition_failed` with the item.',
-    input: z.strictObject({ ...claimFields, ...claimDuration, ...writeFields }),
+      "Sets the actor attribute to you and the date attribute to the server clock, if the claim is empty, stale (older than the date attribute's `freshFor`, so expired) or already yours (D68). A patch with a condition: when someone else holds a live claim, nothing is written and the answer is 412 `precondition_failed` with the item.",
+    input: z.strictObject({ ...claimFields, ...writeFields }),
     annotations: write(true, false),
   },
   renew_claim: {
     title: 'Renew a claim',
     description:
-      "Moves your claim's date to the server clock plus `duration`, if the claim is yours (D68); otherwise 412 `precondition_failed` with the item.",
-    input: z.strictObject({ ...claimFields, ...claimDuration, ...writeFields }),
+      "Sets your claim's date to the server clock, so it is fresh for another `freshFor`, if the claim is yours (D68); otherwise 412 `precondition_failed` with the item.",
+    input: z.strictObject({ ...claimFields, ...writeFields }),
     annotations: write(true, false),
   },
   release_claim: {

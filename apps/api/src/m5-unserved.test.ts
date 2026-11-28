@@ -1,4 +1,4 @@
-import { attributeSchema, createdInviteSchema } from '@16bit/core'
+import { attributeSchema } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
 import type { Kysely } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -7,10 +7,9 @@ import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { sessionCookie } from './db/test-session.ts'
 
-// #205 puts freshness (D69) and invites by external login (D72) in the contracts. Until their
-// issues serve them, the API refuses what it can't honour, never ignores it: `is_stale` until
-// #208, `externalLogin` and password-less acceptance until #213. `freshFor` itself is only
-// attribute config, so it is stored and returned from now on. Each issue flips its part here.
+// #205 puts freshness (D69) in the contracts. Until #208 serves `is_stale`, the API refuses it
+// rather than ignore it. `freshFor` itself is only attribute config, so it is stored and
+// returned from now on. #208 flips this file.
 
 let db: Kysely<Database>
 let appDb: Kysely<Database>
@@ -136,59 +135,5 @@ describe('freshFor and is_stale (D69)', () => {
     expect(unfresh.json<{ message: string }>().message).toMatch(
       /needs a freshFor on date attribute "due"/,
     )
-  })
-})
-
-describe('invites by external login (D72)', () => {
-  it('refuses externalLogin on a new invite until #213, and writes nothing', async () => {
-    const res = await send('POST', '/v1/workspaces/w1/invites', {
-      workspaceRole: 'member',
-      externalLogin: 'mina',
-    })
-    expect(res.statusCode).toBe(400)
-    expect(res.json()).toMatchObject({
-      error: 'invalid_request',
-      message: 'externalLogin: not supported yet',
-    })
-    expect(await db.selectFrom('invite').select('id').execute()).toEqual([])
-    expect(await db.selectFrom('access_log').select('seq').execute()).toEqual([])
-  })
-
-  it('refuses accepting without a password until #213, and leaves the invite unused', async () => {
-    const created = await send('POST', '/v1/workspaces/w1/invites', { workspaceRole: 'member' })
-    const { token, invite } = createdInviteSchema.parse(created.json())
-    expect(invite).not.toHaveProperty('externalLogin')
-    const res = await send(
-      'POST',
-      `/v1/auth/invites/${token}`,
-      { name: 'Mina', email: 'mina@example.com' },
-      false,
-    )
-    expect(res.statusCode).toBe(400)
-    expect(res.json()).toMatchObject({ error: 'invalid_request' })
-    const row = await db.selectFrom('invite').select('used_at').executeTakeFirstOrThrow()
-    expect(row.used_at).toBeNull()
-    expect(
-      await db.selectFrom('account').select('id').where('email', '=', 'mina@example.com').execute(),
-    ).toEqual([])
-  })
-
-  it('answers a password sign-in to an account without a password as a wrong password', async () => {
-    await db
-      .insertInto('account')
-      .values({
-        id: 'mina',
-        email: 'mina@example.com',
-        password_hash: null,
-        name: 'Mina',
-        external_login: 'mina',
-      })
-      .execute()
-    const login = (email: string) =>
-      send('POST', '/v1/auth/login', { email, password: 'a long password' }, false)
-    const none = await login('mina@example.com')
-    const unknown = await login('nobody@example.com')
-    expect(none.statusCode).toBe(401)
-    expect(none.json()).toEqual(unknown.json())
   })
 })

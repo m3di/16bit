@@ -1,25 +1,21 @@
 import { describe, expect, it } from 'vitest'
 import {
-  acceptInviteSchema,
   API_ERROR_CODES,
   applyAttributeUpdate,
   checkHubTemplate,
   compileItemQuery,
   createAttributeSchema,
-  createInviteSchema,
   dateConfigSchema,
   defaultViewTree,
   digestQuerySchema,
   digestSchema,
-  EXTERNAL_LOGIN_MAX_LENGTH,
-  externalLoginSchema,
   filterOperatorsOf,
   freshForMs,
   freshForSchema,
   HUB_TEMPLATE_FORMAT,
   importHubTemplateSchema,
-  inviteSchema,
   MAX_DIGEST_BYTES,
+  MAX_HUB_TEMPLATE_BYTES,
   MAX_NEIGHBOUR_NODES,
   MCP_LATER_TOOLS,
   MCP_TOOL_NAMES,
@@ -36,8 +32,8 @@ import {
   type Item,
 } from './index.ts'
 
-// M5 contracts (#205): freshness (D69), invites by external login (D72), the digest (D86),
-// neighbours (D67), search (D70), hub templates (D71) and the MCP tools (D88).
+// M5 contracts (#205): freshness (D69), the digest (D86), neighbours (D67), search (D70), hub
+// templates (D71) and the MCP tools (D88). Invites by external login (D72) moved to #213.
 
 const item: Item = {
   workspaceId: 'w1',
@@ -90,7 +86,7 @@ describe('freshFor (D69)', () => {
       freshFor: 'PT2H',
     })
     const created = createAttributeSchema.safeParse({
-      name: 'Claimed until',
+      name: 'Claimed at',
       type: 'date',
       config: { includeTime: true, freshFor: 'PT2H' },
     })
@@ -164,64 +160,6 @@ describe('is_stale (D69)', () => {
     expect(!result.ok && result.errors[0]?.message).toMatch(
       /^Operator "is_stale" is not supported on text attribute "due"/,
     )
-  })
-})
-
-describe('external login (D72)', () => {
-  it.each([
-    ['a user name', 'mina', true],
-    ['an email-like login', 'Mina.K@corp.example', true],
-    ['a domain login', 'CORP\\mina', true],
-    ['inner spaces', 'Mina K', true],
-    ['256 code points', '😀'.repeat(EXTERNAL_LOGIN_MAX_LENGTH), true],
-    ['empty', '', false],
-    ['257 code points', 'a'.repeat(EXTERNAL_LOGIN_MAX_LENGTH + 1), false],
-    ['a leading space', ' mina', false],
-    ['a trailing tab', 'mina\t', false],
-    ['a newline inside', 'mi\nna', false],
-    ['DEL inside', 'mi\u007fna', false],
-  ])('%s: %j', (_, login, valid) => {
-    expect(externalLoginSchema.safeParse(login).success).toBe(valid)
-  })
-
-  it('is compared exactly: no trimming or case folding', () => {
-    expect(externalLoginSchema.parse('Mina')).toBe('Mina')
-  })
-
-  it('binds an invite, which lists it', () => {
-    expect(createInviteSchema.parse({ workspaceRole: 'member', externalLogin: 'mina' })).toEqual({
-      workspaceRole: 'member',
-      expiresInDays: 7,
-      externalLogin: 'mina',
-    })
-    const invite = {
-      workspaceId: 'w1',
-      id: 'inv1',
-      workspaceRole: 'member',
-      createdBy: 'p1',
-      createdAt: '2026-11-28T10:00:00.000Z',
-      expiresAt: '2026-12-05T10:00:00.000Z',
-    }
-    expect(inviteSchema.safeParse(invite).success).toBe(true)
-    expect(inviteSchema.safeParse({ ...invite, externalLogin: 'mina' }).success).toBe(true)
-  })
-
-  it('is accepted without a password, and only with a name and email', () => {
-    const account = { name: 'Mina', email: 'Mina@Corp.example' }
-    expect(acceptInviteSchema.parse(account)).toEqual({ name: 'Mina', email: 'mina@corp.example' })
-    expect(acceptInviteSchema.parse({ ...account, password: 'a long password' })).toEqual({
-      name: 'Mina',
-      email: 'mina@corp.example',
-      password: 'a long password',
-    })
-    expect(acceptInviteSchema.parse({})).toEqual({})
-    expect(acceptInviteSchema.safeParse({ name: 'Mina' }).success).toBe(false)
-    expect(acceptInviteSchema.safeParse({ ...account, externalLogin: 'mina' }).success).toBe(false)
-  })
-
-  it('has its error codes', () => {
-    expect(API_ERROR_CODES).toContain('login_taken')
-    expect(API_ERROR_CODES).toContain('invalid_template')
   })
 })
 
@@ -441,6 +379,64 @@ describe('hub templates (D71)', () => {
     ])
   })
 
+  it('refuses views that name items or people by ID, which an import could not resolve', () => {
+    const t = template()
+    t.attributes.push({
+      id: 'owner',
+      name: 'Owner',
+      type: 'actor',
+      indexed: true,
+      config: { multiple: false },
+    })
+    t.folders[0]?.attributes?.push({ attributeId: 'owner' })
+    const page = (children: unknown[]) => ({
+      schemaVersion: 1,
+      root: { id: 'page', type: 'page', config: {}, children },
+    })
+    const table = (value: unknown[]) => ({
+      id: 't',
+      type: 'table',
+      config: { binding: { folderId: 'tasks', where: { attribute: 'owner', op: 'in', value } } },
+    })
+    t.views = [{ folderId: 'tasks', tree: page([table([{ $me: true }])]) }]
+    expect(errors(t)).toEqual([])
+
+    t.views = [
+      { folderId: 'tasks', tree: page([table(['p1'])]) },
+      {
+        folderId: 'home',
+        tree: page([
+          {
+            id: 'f',
+            type: 'fields',
+            config: { binding: { by: 'item', folderId: 'tasks', itemId: 'i1' }, fields: ['title'] },
+          },
+        ]),
+      },
+    ]
+    expect(errors(t)).toEqual([
+      {
+        path: 'views.0.tree.root.children.0.config.binding.where.value',
+        message: 'A template names no people by ID; use $me or $block',
+      },
+      {
+        path: 'views.1.tree.root.children.0.config.binding',
+        message: 'A template names no items; bind the block by a rule instead',
+      },
+    ])
+  })
+
+  it('has its error code; login_taken waits for #213', () => {
+    expect(API_ERROR_CODES).toContain('invalid_template')
+    expect(API_ERROR_CODES).not.toContain('login_taken')
+  })
+
+  it('refuses a template over 1 MiB, before reading it', () => {
+    const t = template()
+    t.hub.name = 'x'.repeat(MAX_HUB_TEMPLATE_BYTES)
+    expect(errors(t)).toEqual([{ path: '', message: 'A template is at most 1 MiB' }])
+  })
+
   it('takes an import request with the hub fields to replace', () => {
     expect(importHubTemplateSchema.parse({ template: {}, idPrefix: 'PT2' })).toEqual({
       template: {},
@@ -517,22 +513,15 @@ describe('MCP tools (D88)', () => {
     expect(ok('read_view', { folderId: 'f1', version: 0, blocks: ['b1'] })).toBe(true)
     expect(ok('neighbours', { itemId: 'i1', depth: 3 })).toBe(false)
     expect(ok('search', { q: 'x' })).toBe(false)
-    expect(
-      ok('claim_item', {
-        itemId: 'i1',
-        actorAttributeId: 'claimedBy',
-        untilAttributeId: 'claimedUntil',
-        duration: 'PT2H',
-      }),
-    ).toBe(true)
-    expect(
-      ok('claim_item', {
-        itemId: 'i1',
-        actorAttributeId: 'claimedBy',
-        untilAttributeId: 'claimedUntil',
-        duration: 'PT30S',
-      }),
-    ).toBe(false)
+    const claim = { itemId: 'i1', actorAttributeId: 'claimedBy', atAttributeId: 'claimedAt' }
+    for (const name of ['claim_item', 'renew_claim', 'release_claim'] as const) {
+      expect(ok(name, claim)).toBe(true)
+      // The date attribute's freshFor decides how long a claim lasts.
+      expect(ok(name, { ...claim, duration: 'PT2H' })).toBe(false)
+      expect(ok(name, { ...claim, untilAttributeId: 'claimedUntil' })).toBe(false)
+    }
+    expect(MCP_TOOLS.upsert_item.annotations.idempotentHint).toBe(false)
+    expect(MCP_TOOL_NAMES).toContain('get_item')
     expect(ok('batch_write', { operations: [{ op: 'delete', id: 'i1', version: 1 }] })).toBe(true)
     const upsert = { op: 'upsert', key: 'k', folderId: 'f1', values: {} }
     expect(ok('batch_write', { operations: [upsert] })).toBe(true)

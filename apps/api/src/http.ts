@@ -27,7 +27,6 @@ const STATUS: Record<ApiErrorCode, number> = {
   invalid_time_zone: 422,
   timeout: 503,
   invalid_template: 422,
-  login_taken: 409,
   internal: 500,
 }
 

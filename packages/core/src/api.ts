@@ -670,14 +670,10 @@ export const API_ERROR_CODES = [
   'timeout',
   /**
    * A hub template import whose template fails `checkHubTemplate`, an unknown `version`
-   * included (422, D71). Adds `errors: [{ path, message }]`.
+   * included, or an export of a hub a template can't represent (422, D71). Adds
+   * `errors: [{ path, message }]`.
    */
   'invalid_template',
-  /**
-   * Accepting an external-login invite whose login another account already has (409, D72,
-   * #213).
-   */
-  'login_taken',
   'internal',
 ] as const
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

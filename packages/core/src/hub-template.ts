@@ -1,10 +1,12 @@
 import { z } from 'zod'
 import { createHubSchema } from './api.ts'
+import { utf8ByteLength } from './cursor.ts'
 import { type Attribute, attributeVariants, folderSchema, idSchema } from './entities.ts'
 import { MAX_FOLDER_ATTRIBUTES, schemaNameSchema } from './hub-settings.ts'
+import { filterConditions } from './operands.ts'
 import { paletteColorSchema } from './palette.ts'
 import type { QueryError } from './query.ts'
-import { checkViewTree, parseViewTree, type ViewTree } from './views.ts'
+import { blockFilters, checkViewTree, parseViewTree, type ViewTree, walkBlocks } from './views.ts'
 
 // Hub templates (D71, #205): a hub's folders, attributes and root views, without items, as one
 // JSON document. `GET /v1/workspaces/:workspaceId/hubs/:hubId/template` exports one
@@ -16,6 +18,14 @@ import { checkViewTree, parseViewTree, type ViewTree } from './views.ts'
 // ID, rewriting every reference to them (parents, folder attributes, the title attribute,
 // opens-on, relation targets, and the folder and attribute IDs in view trees). Option IDs and
 // block IDs are local to their attribute or tree, so they are kept.
+//
+// Export answers 422 `invalid_template` with `errors` for a hub a template can't represent:
+// it builds the template, then runs `checkHubTemplate` on it, the same check import runs. So a
+// hub over the caps, with a relation into another hub, with a view naming an item or a person
+// by ID (which would point at nothing after import), or whose template is over
+// `MAX_HUB_TEMPLATE_BYTES`, can't be exported, and every template export produces can be
+// imported. The import route's body limit is `MAX_HUB_TEMPLATE_BYTES` plus 4 KiB for the rest
+// of its body.
 
 export const HUB_TEMPLATE_FORMAT = '16bit.hub-template'
 export const HUB_TEMPLATE_VERSION = 1
@@ -23,6 +33,8 @@ export const HUB_TEMPLATE_VERSION = 1
 export const MAX_TEMPLATE_FOLDERS = 200
 /** Attributes one template holds. */
 export const MAX_TEMPLATE_ATTRIBUTES = 200
+/** A template's JSON, in UTF-8 bytes: the API's default request limit. */
+export const MAX_HUB_TEMPLATE_BYTES = 1024 * 1024
 
 /** The attributes a folder (or the hub) shows, in order, as `PUT /folders/:id/attributes`. */
 const shownAttributesSchema = z
@@ -96,11 +108,18 @@ const issuePath = (path: readonly PropertyKey[]) => path.map(String).join('.')
  * parent is the hub or a folder before it; every shown attribute, the title attribute and
  * opens-on name something in the template; relations target the template's hub with `crossHub`
  * off; each folder has at most one view, and each view parses and passes `checkViewTree`
- * against the template's own folders and attributes. Returns every problem, with paths like
+ * against the template's own folders and attributes, with no fixed item binding and no
+ * relation or actor condition naming an ID (`$me` and `$block` are fine); and the whole is at
+ * most `MAX_HUB_TEMPLATE_BYTES`. Returns every problem, with paths like
  * `folders.2.parentId`, for 422 `invalid_template`. The returned views are parsed, defaults
  * filled in.
  */
 export function checkHubTemplate(raw: unknown): CheckHubTemplateResult {
+  const size = JSON.stringify(raw) as string | undefined
+  if (size !== undefined && utf8ByteLength(size) > MAX_HUB_TEMPLATE_BYTES) {
+    const message = `A template is at most ${String(MAX_HUB_TEMPLATE_BYTES / 1024 / 1024)} MiB`
+    return { ok: false, errors: [{ path: '', message }] }
+  }
   const parsed = hubTemplateSchema.safeParse(raw)
   if (!parsed.success) {
     return {
@@ -215,10 +234,44 @@ export function checkHubTemplate(raw: unknown): CheckHubTemplateResult {
     for (const e of checkViewTree(tree.tree, { folders })) {
       errors.push({ path: `${at}.tree.${e.path}`, message: e.message })
     }
+    for (const e of namedIds(tree.tree, attributeById)) {
+      errors.push({ path: `${at}.tree.${e.path}`, message: e.message })
+    }
     views.push({ folderId: v.folderId, tree: tree.tree })
   }
 
   return errors.length > 0 ? { ok: false, errors } : { ok: true, template, views }
+}
+
+/**
+ * Items and people a view names by ID: a fixed item binding, or an ID in an `in` or `not_in`
+ * list on a relation or actor attribute. None exists in the hub an import creates.
+ */
+function namedIds(tree: ViewTree, attributes: ReadonlyMap<string, Attribute>): QueryError[] {
+  const errors: QueryError[] = []
+  for (const { block, path } of walkBlocks(tree.root)) {
+    const binding = (block.config as { binding?: { by?: string } }).binding
+    if (binding?.by === 'item') {
+      errors.push({
+        path: `${path}.config.binding`,
+        message: 'A template names no items; bind the block by a rule instead',
+      })
+    }
+    for (const filter of blockFilters(block)) {
+      for (const { condition, path: at } of filterConditions(filter.where, filter.path)) {
+        const type = attributes.get(condition.attribute)?.type
+        if (type !== 'relation' && type !== 'actor') continue
+        if (!Array.isArray(condition.value)) continue
+        if ((condition.value as unknown[]).some((v) => typeof v === 'string')) {
+          errors.push({
+            path: `${path}.${at}.value`,
+            message: `A template names no ${type === 'actor' ? 'people' : 'items'} by ID; use $me or $block`,
+          })
+        }
+      }
+    }
+  }
+  return errors
 }
 
 /**
