@@ -44,7 +44,7 @@ export function build(list: ConditionList, required: boolean): Filter | undefine
 }
 
 // `is_stale` only on a date attribute with `freshFor` (D69), and not until the API serves it
-// (#208, which removes the filter): until then every query with it is a 400.
+// (issue 208, which removes the filter): until then every query with it is a 400.
 export const operatorsFor = (attribute: Attribute | undefined): readonly FilterOperator[] =>
   attribute ? filterOperatorsOf(attribute).filter((op) => op !== 'is_stale') : []
 
