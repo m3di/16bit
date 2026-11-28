@@ -13,6 +13,7 @@ import {
   freshForMs,
   freshForSchema,
   HUB_TEMPLATE_FORMAT,
+  hubTemplateBytes,
   importHubTemplateSchema,
   MAX_DIGEST_BYTES,
   MAX_HUB_TEMPLATE_BYTES,
@@ -429,6 +430,82 @@ describe('hub templates (D71)', () => {
   it('has its error code; login_taken waits for #213', () => {
     expect(API_ERROR_CODES).toContain('invalid_template')
     expect(API_ERROR_CODES).not.toContain('login_taken')
+  })
+
+  it('refuses item numbers, relation IDs and IDs in measure filters, and allows empty checks', () => {
+    const t = template()
+    t.attributes.push(
+      { id: 'num', name: 'Number', type: 'auto_id', indexed: true, config: {} },
+      {
+        id: 'link',
+        name: 'Link',
+        type: 'relation',
+        indexed: true,
+        config: { targetHubId: 'h1', crossHub: false, multiple: true },
+      },
+    )
+    t.folders[0]?.attributes?.push({ attributeId: 'num' }, { attributeId: 'link' })
+    const page = (children: unknown[]) => ({
+      schemaVersion: 1,
+      root: { id: 'page', type: 'page', config: {}, children },
+    })
+    const table = (id: string, where: unknown) => ({
+      id,
+      type: 'table',
+      config: { binding: { folderId: 'tasks', where } },
+    })
+    const number = (where: unknown) => ({
+      id: 'n',
+      type: 'number',
+      config: {
+        kind: 'aggregate',
+        binding: { folderId: 'tasks' },
+        value: { fn: 'count', where },
+      },
+    })
+
+    t.views = [
+      {
+        folderId: 'tasks',
+        tree: page([
+          table('a', { attribute: 'num', op: 'is_not_empty' }),
+          table('b', { attribute: 'link', op: 'is_empty' }),
+          number({ attribute: 'link', op: 'is_not_empty' }),
+        ]),
+      },
+    ]
+    expect(errors(t)).toEqual([])
+
+    t.views = [
+      {
+        folderId: 'tasks',
+        tree: page([
+          table('a', { attribute: 'num', op: 'eq', value: 12 }),
+          table('b', { and: [{ attribute: 'link', op: 'not_in', value: ['i1'] }] }),
+          number({ attribute: 'num', op: 'in', value: [1, 2] }),
+        ]),
+      },
+    ]
+    expect(errors(t)).toEqual([
+      {
+        path: 'views.0.tree.root.children.0.config.binding.where.value',
+        message: 'A template compares no item numbers: they start again in a new hub',
+      },
+      {
+        path: 'views.0.tree.root.children.1.config.binding.where.and.0.value',
+        message: 'A template names no items by ID; use $me or $block',
+      },
+      {
+        path: 'views.0.tree.root.children.2.config.value.where.value',
+        message: 'A template compares no item numbers: they start again in a new hub',
+      },
+    ])
+  })
+
+  it('measures the compact JSON export sends', () => {
+    const t = template()
+    expect(hubTemplateBytes(t)).toBe(new TextEncoder().encode(JSON.stringify(t)).length)
+    expect(hubTemplateBytes({ a: '€' })).toBe(11)
   })
 
   it('refuses a template over 1 MiB, before reading it', () => {

@@ -22,10 +22,11 @@ import { blockFilters, checkViewTree, parseViewTree, type ViewTree, walkBlocks }
 // Export answers 422 `invalid_template` with `errors` for a hub a template can't represent:
 // it builds the template, then runs `checkHubTemplate` on it, the same check import runs. So a
 // hub over the caps, with a relation into another hub, with a view naming an item or a person
-// by ID (which would point at nothing after import), or whose template is over
-// `MAX_HUB_TEMPLATE_BYTES`, can't be exported, and every template export produces can be
-// imported. The import route's body limit is `MAX_HUB_TEMPLATE_BYTES` plus 4 KiB for the rest
-// of its body.
+// by ID or comparing item numbers (which would point at nothing after import), or whose
+// template is over `MAX_HUB_TEMPLATE_BYTES`, can't be exported, and every template export
+// produces can be imported. Export sends compact JSON, the form `hubTemplateBytes` measures.
+// The import route's body limit is `MAX_HUB_TEMPLATE_BYTES` plus 4 KiB for the rest of its
+// body.
 
 export const HUB_TEMPLATE_FORMAT = '16bit.hub-template'
 export const HUB_TEMPLATE_VERSION = 1
@@ -35,6 +36,16 @@ export const MAX_TEMPLATE_FOLDERS = 200
 export const MAX_TEMPLATE_ATTRIBUTES = 200
 /** A template's JSON, in UTF-8 bytes: the API's default request limit. */
 export const MAX_HUB_TEMPLATE_BYTES = 1024 * 1024
+
+/**
+ * The size of a template as export sends it and import's `template` carries it: compact JSON
+ * (`JSON.stringify` with no indentation), in UTF-8 bytes. Export answers with exactly this
+ * text, so the check measures the body #211 receives.
+ */
+export function hubTemplateBytes(template: unknown): number {
+  const text = JSON.stringify(template) as string | undefined
+  return text === undefined ? 0 : utf8ByteLength(text)
+}
 
 /** The attributes a folder (or the hub) shows, in order, as `PUT /folders/:id/attributes`. */
 const shownAttributesSchema = z
@@ -109,14 +120,13 @@ const issuePath = (path: readonly PropertyKey[]) => path.map(String).join('.')
  * opens-on name something in the template; relations target the template's hub with `crossHub`
  * off; each folder has at most one view, and each view parses and passes `checkViewTree`
  * against the template's own folders and attributes, with no fixed item binding and no
- * relation or actor condition naming an ID (`$me` and `$block` are fine); and the whole is at
- * most `MAX_HUB_TEMPLATE_BYTES`. Returns every problem, with paths like
+ * relation or actor condition naming an ID (`$me` and `$block` are fine), and no auto ID
+ * condition with a value; and the whole is at most `MAX_HUB_TEMPLATE_BYTES` (`hubTemplateBytes`). Returns every problem, with paths like
  * `folders.2.parentId`, for 422 `invalid_template`. The returned views are parsed, defaults
  * filled in.
  */
 export function checkHubTemplate(raw: unknown): CheckHubTemplateResult {
-  const size = JSON.stringify(raw) as string | undefined
-  if (size !== undefined && utf8ByteLength(size) > MAX_HUB_TEMPLATE_BYTES) {
+  if (hubTemplateBytes(raw) > MAX_HUB_TEMPLATE_BYTES) {
     const message = `A template is at most ${String(MAX_HUB_TEMPLATE_BYTES / 1024 / 1024)} MiB`
     return { ok: false, errors: [{ path: '', message }] }
   }
@@ -244,8 +254,10 @@ export function checkHubTemplate(raw: unknown): CheckHubTemplateResult {
 }
 
 /**
- * Items and people a view names by ID: a fixed item binding, or an ID in an `in` or `not_in`
- * list on a relation or actor attribute. None exists in the hub an import creates.
+ * Items and people a view names: a fixed item binding, an ID in an `in` or `not_in` list on a
+ * relation or actor attribute, or any auto ID condition with a value. None exists in the hub an
+ * import creates, and its item numbers start again at 1. Every filter of every block counts,
+ * measure and group filters included (`blockFilters`).
  */
 function namedIds(tree: ViewTree, attributes: ReadonlyMap<string, Attribute>): QueryError[] {
   const errors: QueryError[] = []
@@ -260,6 +272,13 @@ function namedIds(tree: ViewTree, attributes: ReadonlyMap<string, Attribute>): Q
     for (const filter of blockFilters(block)) {
       for (const { condition, path: at } of filterConditions(filter.where, filter.path)) {
         const type = attributes.get(condition.attribute)?.type
+        if (type === 'auto_id' && condition.value !== undefined) {
+          errors.push({
+            path: `${path}.${at}.value`,
+            message: 'A template compares no item numbers: they start again in a new hub',
+          })
+          continue
+        }
         if (type !== 'relation' && type !== 'actor') continue
         if (!Array.isArray(condition.value)) continue
         if ((condition.value as unknown[]).some((v) => typeof v === 'string')) {
