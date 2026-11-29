@@ -38,9 +38,9 @@ import { conflict, decodeCursor, encodeCursor, HttpError, notFound, sqlState } f
 import { toAttribute, toItem } from './mappers.ts'
 import {
   compileCondition,
-  hasClockOperand,
   hasClockValue,
   preconditionFailed,
+  readsClock,
   resolveClockValues,
   writeClock,
 } from './preconditions.ts'
@@ -720,16 +720,17 @@ export async function patchItem(
     if (input.version !== undefined && current.version !== input.version) {
       throw conflict(toItem(current))
     }
-    // One clock reading after the row lock for every `$now` of the write (D66). `$now` touches
-    // date values only, so `relations` still holds.
-    if (hasClockValue(input.values) || (input.condition && hasClockOperand(input.condition))) {
-      const now = await writeClock(trx)
+    // One clock reading after the row lock for every `$now` and `is_stale` of the write (D66,
+    // D69). `$now` touches date values only, so `relations` still holds.
+    let now: Date | undefined
+    if (hasClockValue(input.values) || (input.condition && readsClock(input.condition))) {
+      now = await writeClock(trx)
       validated = validate(definitions, resolveClockValues(definitions, input.values, now), true)
       if (input.condition) condition = compileCondition(definitions, input.condition, now)
     }
     if (
       condition &&
-      !(await conditionHolds(trx, workspaceId, definitions, current.values, condition))
+      !(await conditionHolds(trx, workspaceId, definitions, current.values, condition, now))
     ) {
       throw preconditionFailed(toItem(current))
     }
@@ -843,13 +844,13 @@ export async function upsertItem(
     // No item holds the key: the condition is evaluated against an item with no values, in the
     // folder it would be created in, so `is_empty` and the negative operators hold (#250).
     const now =
-      hasClockValue(values) || (condition && hasClockOperand(condition))
+      hasClockValue(values) || (condition && readsClock(condition))
         ? await writeClock(trx)
         : undefined
     if (condition) {
       const definitions = await folderDefinitions(trx, workspaceId, folder.id)
       const compiled = compileCondition(definitions, condition, now ?? new Date())
-      if (!(await conditionHolds(trx, workspaceId, definitions, {}, compiled))) {
+      if (!(await conditionHolds(trx, workspaceId, definitions, {}, compiled, now))) {
         throw preconditionFailed(null)
       }
     }
@@ -945,25 +946,29 @@ const escapeLike = (text: string) => text.replace(/[\\%_]/g, (c) => `\\${c}`)
 /** An item's `item_index` rows, as `x`, for the item `i` of the outer query. */
 const ITEM_INDEX_ROWS = sql`item_index x WHERE x.workspace_id = i.workspace_id AND x.item_id = i.id`
 
+/** A read's clock for `is_stale` (D69): `now()`, the snapshot's own instant, as for `$now`. */
+const READ_CLOCK = sql`now()`
+
 /**
  * A filter as SQL over the index rows `rows` (`FROM ... WHERE ...`, aliased `x`): by default
  * the stored item_index rows of item `i`. A precondition passes the projected values of one
- * item instead, so both are evaluated by this one function.
+ * item instead, and its write's clock, so both are evaluated by this one function.
  */
 function conditionSql(
   filter: CompiledFilter,
   rows: RawBuilder<unknown> = ITEM_INDEX_ROWS,
+  clock: RawBuilder<unknown> | null = READ_CLOCK,
 ): RawBuilder<unknown> {
   if ('and' in filter || 'or' in filter) {
     const children = 'and' in filter ? filter.and : filter.or
     if (children.length === 0) return 'and' in filter ? sql`TRUE` : sql`FALSE`
     return sql`(${sql.join(
-      children.map((child) => conditionSql(child, rows)),
+      children.map((child) => conditionSql(child, rows, clock)),
       'and' in filter ? sql` AND ` : sql` OR `,
     )})`
   }
   const { attributeId } = filter.condition
-  const { predicate, negated } = leafPredicate(filter.condition)
+  const { predicate, negated } = leafPredicate(filter.condition, clock)
   const exists = sql`EXISTS (SELECT 1 FROM ${rows} AND x.attribute_id = ${attributeId} AND ${predicate})`
   return negated ? sql`NOT ${exists}` : exists
 }
@@ -972,9 +977,14 @@ function conditionSql(
  * One condition as "some index row `x` of its attribute satisfies `predicate`", negated or not.
  * The negative operators hold for an item with no row at all, so they are the negation of their
  * positive form. `conditionSql` wraps it in EXISTS; the aggregate engine (aggregate.ts) folds it
- * into one `bool_or` per item over a single scan of item_index (#251).
+ * into one `bool_or` per item over a single scan of item_index (#251). `clock` is the instant
+ * `is_stale` measures from: the read's `now()`, or a write's one clock reading (D66). `null` is
+ * a write that read no clock: `is_stale` then throws rather than read a second one.
  */
-export function leafPredicate(condition: CompiledCondition): {
+export function leafPredicate(
+  condition: CompiledCondition,
+  clock: RawBuilder<unknown> | null = READ_CLOCK,
+): {
   predicate: RawBuilder<unknown>
   negated: boolean
 } {
@@ -1019,8 +1029,11 @@ export function leafPredicate(condition: CompiledCondition): {
     case 'is_not_empty':
       return yes(sql`TRUE`)
     case 'is_stale':
-      // In the contract from #205 (D69); evaluated with the server clock from #208.
-      throw new HttpError('invalid_request', 'is_stale: not supported yet')
+      if (clock === null) throw new Error('is_stale in a write condition needs the write clock')
+      // D69: empty, or older than the clock minus `freshFor` (the operand, in milliseconds), so
+      // the negation of "some value is at or after that instant". A calendar date is indexed at
+      // its UTC midnight, so it counts from there. At exactly `freshFor` old a value is fresh.
+      return no(sql`x.ts >= ${clock} - ${Number(one)}::double precision * interval '1 millisecond'`)
   }
 }
 
@@ -1028,7 +1041,9 @@ export function leafPredicate(condition: CompiledCondition): {
  * Whether a compiled precondition holds on `values` (D66): the values are projected as
  * item_index rows would be, for every attribute of the folder, indexed or not, and the filter
  * runs over them in SQL exactly as a query's does, with the database's comparisons, collation
- * and `ILIKE`. One statement; no table is read.
+ * and `ILIKE`. One statement; no table is read. `now` is the write's one clock reading (D66),
+ * which `is_stale` measures from: a write reads it whenever `readsClock` says so, and an
+ * `is_stale` without it throws, so no second reading is ever taken here.
  */
 export async function conditionHolds(
   trx: Trx,
@@ -1036,6 +1051,7 @@ export async function conditionHolds(
   definitions: FolderAttributeDefinition[],
   values: ItemValues,
   condition: CompiledFilter,
+  now: Date | undefined,
 ): Promise<boolean> {
   const entries = definitions.flatMap(({ attribute }) =>
     indexEntries({ ...attribute, indexed: true }, values[attribute.id] ?? null).map((entry) => ({
@@ -1054,7 +1070,7 @@ export async function conditionHolds(
     ) AS t(attribute_id, num, txt, ts)
   ) x WHERE x.workspace_id = i.workspace_id`
   const { rows: result } = await sql<{ holds: boolean }>`
-    SELECT ${conditionSql(condition, rows)} AS holds
+    SELECT ${conditionSql(condition, rows, now ? sql`${now}::timestamptz` : null)} AS holds
     FROM (SELECT ${workspaceId}::text AS workspace_id) i
   `.execute(trx)
   return result[0]?.holds === true

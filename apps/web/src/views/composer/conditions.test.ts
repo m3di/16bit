@@ -14,9 +14,9 @@ const due = (config: { includeTime: boolean; freshFor?: string }): Attribute => 
 })
 
 describe('operatorsFor', () => {
-  // The API refuses is_stale until issue 208 serves it; issue 208 flips this test.
-  it('does not offer is_stale yet, even on a date with freshFor', () => {
-    expect(operatorsFor(due({ includeTime: true, freshFor: 'PT2H' }))).not.toContain('is_stale')
+  it('offers is_stale on a date with freshFor, and not on one without (D69)', () => {
+    expect(operatorsFor(due({ includeTime: true, freshFor: 'PT2H' }))).toContain('is_stale')
+    expect(operatorsFor(due({ includeTime: false, freshFor: 'P1D' }))).toContain('is_stale')
     expect(operatorsFor(due({ includeTime: true }))).toEqual([
       'eq',
       'neq',
