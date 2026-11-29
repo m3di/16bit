@@ -116,6 +116,7 @@ import {
   updateHub,
 } from './schema-writes.ts'
 import { registerMcp, type McpOptions } from './mcp.ts'
+import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
 
@@ -815,6 +816,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
           // Root views (D76 to D79, views.ts).
           registerViewRoutes(ws, db)
+
+          // Hub templates (D71, hub-templates.ts).
+          registerHubTemplateRoutes(ws, db)
 
           wsDone()
         },
