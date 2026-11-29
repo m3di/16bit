@@ -20,6 +20,7 @@ import {
   type SetBinding,
   type Subject,
   type ViewData,
+  type ViewTree,
 } from '@16bit/core'
 import { sql, type Transaction } from 'kysely'
 import { checkHub } from './access.ts'
@@ -62,7 +63,8 @@ export interface ViewDataOptions {
 
 export interface ViewDataRequest {
   folderId: string
-  version: number
+  /** Required by view data; optional for the digest (D86), which then renders the view as is. */
+  version?: number | undefined
   blocks?: string[] | undefined
   tz?: string | undefined
 }
@@ -473,6 +475,16 @@ function failed(error: unknown): BlockStatus {
   return { status: 'error', error: 'internal' }
 }
 
+/** View data with what the digest (digest.ts) renders it from, all from the one snapshot. */
+export interface ViewDataRead {
+  data: ViewData
+  tree: ViewTree
+  hubId: string
+  tz: string
+  /** The snapshot's clock (`now()`) in epoch milliseconds, as `is_stale` reads it (D69). */
+  nowMs: number
+}
+
 /**
  * The folder's view data for `me`, in its snapshot transaction. 404 for a hidden or missing
  * folder, 409 `stale` past `version`, 422 for an unknown `tz`.
@@ -481,21 +493,36 @@ export async function viewData(
   trx: Trx,
   workspaceId: string,
   me: Subject,
-  request: ViewDataRequest,
+  request: ViewDataRequest & { version: number },
   options: ViewDataOptions = {},
 ): Promise<ViewData> {
+  return (await readViewData(trx, workspaceId, me, request, options)).data
+}
+
+/**
+ * `viewData`, with the tree it answered and its clock. Without `version` it reads the view as
+ * it is (the digest, D86); with one, a tree that moved is 409 `stale`.
+ */
+export async function readViewData(
+  trx: Trx,
+  workspaceId: string,
+  me: Subject,
+  request: ViewDataRequest,
+  options: ViewDataOptions = {},
+): Promise<ViewDataRead> {
   const started = performance.now()
   const folder = await folderRef(trx, workspaceId, request.folderId)
   await checkHub(trx, workspaceId, me, folder.hub_id, 'hub.read', 'Folder')
   const view = await readView(trx, workspaceId, folder)
-  if (view.version !== request.version) {
+  if (request.version !== undefined && view.version !== request.version) {
     throw new HttpError('stale', 'The view has changed; reload it', { version: view.version })
   }
   const tz = request.tz ?? 'UTC'
   await checkTimeZone(trx, tz)
-  const { rows: clock } = await sql<{ today: string; timeout: string }>`
+  const { rows: clock } = await sql<{ today: string; timeout: string; now_ms: number }>`
     SELECT to_char(now() AT TIME ZONE ${tz}, 'YYYY-MM-DD') AS today,
-           current_setting('statement_timeout') AS timeout
+           current_setting('statement_timeout') AS timeout,
+           (extract(epoch FROM now()) * 1000)::float8 AS now_ms
   `.execute(trx)
 
   const tree = view.tree
@@ -588,9 +615,15 @@ export async function viewData(
 
   await sql`SELECT set_config('statement_timeout', ${clock[0]?.timeout ?? '0'}, true)`.execute(trx)
   return {
-    folderId: folder.id,
-    version: view.version,
-    blocks,
-    seq: await workspaceSeq(trx, workspaceId),
+    data: {
+      folderId: folder.id,
+      version: view.version,
+      blocks,
+      seq: await workspaceSeq(trx, workspaceId),
+    },
+    tree,
+    hubId: folder.hub_id,
+    tz,
+    nowMs: clock[0]?.now_ms ?? Date.now(),
   }
 }

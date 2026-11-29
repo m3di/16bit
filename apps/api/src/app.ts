@@ -3,6 +3,8 @@ import {
   aggregateRequestSchema,
   searchQuerySchema,
   viewDataQuerySchema,
+  digestQuerySchema,
+  type Digest,
   changeMemberRoleSchema,
   batchRequestSchema,
   changesQuerySchema,
@@ -50,6 +52,7 @@ import { createAgentKey, listAgentKeys, revokeAgentKey } from './agent-keys.ts'
 import { aggregate } from './aggregate.ts'
 import { InFlightLimit } from './in-flight.ts'
 import { viewData } from './view-data.ts'
+import { digest } from './digest.ts'
 import { checkTimeZone, hasObjectOperands, resolveReadFilters } from './read-operands.ts'
 import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
@@ -552,6 +555,24 @@ export function buildApp(options: AppOptions): FastifyInstance {
             return inFlight.run(workspaceId, request.principal.id, () =>
               snapshot(request, (trx) =>
                 viewData(
+                  trx,
+                  workspaceId,
+                  request.principal,
+                  { folderId, ...query },
+                  { deadlineMs: options.viewDataDeadlineMs, maxItems: options.viewDataMaxItems },
+                ),
+              ),
+            )
+          })
+
+          // The digest (D86, digest.ts): the view data above as Markdown, from the same code
+          // path, snapshot, deadline and in-flight count. `version` is optional.
+          ws.get('/folders/:folderId/view/digest', async (request): Promise<Digest> => {
+            const { workspaceId, folderId } = parse(folderParams, request.params)
+            const query = parse(digestQuerySchema, request.query)
+            return inFlight.run(workspaceId, request.principal.id, () =>
+              snapshot(request, (trx) =>
+                digest(
                   trx,
                   workspaceId,
                   request.principal,

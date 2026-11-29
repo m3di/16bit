@@ -61,8 +61,8 @@ const list = (value: unknown) =>
 const omit = (args: Args, ...keys: string[]) =>
   Object.fromEntries(Object.entries(args).filter(([k]) => !keys.includes(k)))
 
-/** The tools served: wave 1, plus each later tool once its route exists (search, #210). */
-export const MCP_SERVED_TOOLS = [...MCP_WAVE_1_TOOLS, 'search'] as const
+/** The tools served: wave 1, plus each later tool once its route exists (search, #210; digest, #319). */
+export const MCP_SERVED_TOOLS = [...MCP_WAVE_1_TOOLS, 'search', 'digest'] as const
 
 /**
  * Each served tool as its route (D88). `args` are the tool's input, already checked by the SDK
@@ -126,6 +126,14 @@ const ROUTES: Record<
       operations: (args['operations'] as Args[]).map((op) =>
         op['op'] === 'upsert' ? { ...op, hubId } : op,
       ),
+    },
+  }),
+  digest: (args) => ({
+    method: 'GET',
+    path: `/folders/${seg(args['folderId'])}/view/digest`,
+    query: {
+      version: typeof args['version'] === 'number' ? String(args['version']) : undefined,
+      tz: args['tz'] as string | undefined,
     },
   }),
   search: (args, hubId) => ({
