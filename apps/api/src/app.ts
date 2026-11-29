@@ -1,6 +1,7 @@
 import {
   can,
   aggregateRequestSchema,
+  searchQuerySchema,
   viewDataQuerySchema,
   changeMemberRoleSchema,
   batchRequestSchema,
@@ -37,6 +38,7 @@ import {
   type HubListEntry,
   type ItemQueryResult,
   type ItemRead,
+  type SearchResult,
   type Page,
   type Workspace,
 } from '@16bit/core'
@@ -52,6 +54,7 @@ import { checkTimeZone, hasObjectOperands, resolveReadFilters } from './read-ope
 import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
 import { itemRevisions } from './revisions.ts'
+import { searchHub } from './search.ts'
 import { Feed, type FeedOptions } from './feed/feed.ts'
 import { registerFeedRoute } from './feed/route.ts'
 import {
@@ -112,6 +115,7 @@ import {
   updateFolder,
   updateHub,
 } from './schema-writes.ts'
+import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
 
@@ -145,6 +149,8 @@ export interface AppOptions {
   feed?: FeedOptions
   /** Statement timeout of `POST /aggregate`. Defaults to `AGGREGATE_TIMEOUT_MS`; lowered in tests. */
   aggregateTimeoutMs?: number
+  /** Statement timeout of a search. Defaults to `SEARCH_TIMEOUT_MS`; lowered in tests. */
+  searchTimeoutMs?: number
   /** View-data and aggregate requests one principal may have in flight (D83). Default 4. */
   viewRequestsInFlight?: number
   /** View data's whole-request deadline (D83). Defaults to `VIEW_DATA_DEADLINE_MS`; lowered in tests. */
@@ -174,7 +180,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const { db } = options
   const maxHubEntries = options.maxHubEntries ?? MAX_HUB_ENTRIES
   const faCap = maxHubEntries * 10
-  const { maxLinkedItems, maxHiddenBacklinks, aggregateTimeoutMs } = options
+  const { maxLinkedItems, maxHiddenBacklinks, aggregateTimeoutMs, searchTimeoutMs } = options
   const inFlight = new InFlightLimit(options.viewRequestsInFlight)
   const app = Fastify({
     logger: false,
@@ -675,6 +681,15 @@ export function buildApp(options: AppOptions): FastifyInstance {
             return reply.status(created ? 201 : 200).send(result)
           })
 
+          // Basic search (D70): the hub's title and text attributes, in one snapshot with `seq`.
+          ws.get('/hubs/:hubId/search', async (request): Promise<SearchResult> => {
+            const { workspaceId, hubId } = parse(hubParams, request.params)
+            const query = parse(searchQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              searchHub(trx, workspaceId, request.principal, hubId, query, searchTimeoutMs),
+            )
+          })
+
           ws.post('/hubs/:hubId/agent-keys', async (request, reply) => {
             const { workspaceId, hubId } = parse(hubParams, request.params)
             const body = parse(createAgentKeySchema, request.body)
@@ -795,6 +810,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
           // Root views (D76 to D79, views.ts).
           registerViewRoutes(ws, db)
+
+          // Hub templates (D71, hub-templates.ts).
+          registerHubTemplateRoutes(ws, db)
 
           wsDone()
         },
