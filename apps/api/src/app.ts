@@ -115,6 +115,7 @@ import {
   updateFolder,
   updateHub,
 } from './schema-writes.ts'
+import { registerMcp, type McpOptions } from './mcp.ts'
 import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
@@ -157,6 +158,8 @@ export interface AppOptions {
   viewDataDeadlineMs?: number
   /** Items per view-data response. Defaults to `MAX_VIEW_DATA_ITEMS`; lowered in tests. */
   viewDataMaxItems?: number
+  /** The MCP server at `POST /mcp` (D87, mcp.ts). Without it the route answers 404. */
+  mcp?: McpOptions
 }
 
 /** Default cap on folders and attributes returned by a hub description. */
@@ -250,6 +253,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
       return reply.status(503).send({ status: 'unavailable' })
     }
   })
+
+  // Outside `/v1`: it signs in with agent keys only, never through the `/v1` auth hook.
+  if (options.mcp) registerMcp(app, db, options.mcp)
 
   void app.register(
     (v1, _opts, done) => {
