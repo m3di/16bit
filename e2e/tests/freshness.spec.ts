@@ -113,7 +113,7 @@ test('a hub admin filters a list on "is stale", offered only on a date with fres
   await page.getByRole('button', { name: 'Add block' }).click()
   const list = blockForm(page, 'List')
   await expect(list).toBeVisible()
-  await list.getByLabel('Items from').selectOption({ label: hub.name })
+  await list.getByLabel('Items from').selectOption({ label: `${hub.name} (hub root)` })
   await list.getByRole('button', { name: 'Add condition' }).click()
   const attribute = list.getByLabel('Condition 1 attribute')
   const operator = list.getByLabel('Condition 1 test')
@@ -136,7 +136,7 @@ test('a hub admin filters a list on "is stale", offered only on a date with fres
   const listBlock = saved.tree.root.children?.find((b) => b.type === 'list')
   if (!listBlock) throw new Error('No list block saved')
   expect(listBlock.config).toMatchObject({
-    binding: { folderId: hub.id, where: { attribute: checked.id, op: 'is_stale' } },
+    binding: { folderId: hub.id, where: { and: [{ attribute: checked.id, op: 'is_stale' }] } },
   })
 
   await page.goto(hubPath(hub.id))
