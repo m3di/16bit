@@ -97,8 +97,22 @@ const items = () =>
 
 async function seed(issues: GhIssue[] = ISSUES) {
   const shape = await ensureBuildHub(db)
-  const result = await applyImport(db, await planImport(db, issues, new Date('2026-11-29T10:00Z')))
+  const result = await applyImport(db, await planImport(db, issues))
   return { shape, result }
+}
+
+/** As the lead does when a sprint opens: Start is never imported. */
+async function openSprint(id: string, start: string) {
+  const row = await db
+    .selectFrom('item')
+    .select('version')
+    .where('workspace_id', '=', WS)
+    .where('id', '=', id)
+    .executeTakeFirstOrThrow()
+  await patchItem(db, WS, IMPORT_ACTOR.id, id, {
+    version: row.version,
+    values: { [ATTR.start]: start },
+  })
 }
 
 /** The API on its own role (row-level security), as an agent key sees it. */
@@ -194,10 +208,8 @@ describe('the Build hub', () => {
       ['issue-320', FOLDERS.tasks, '320'],
       ['issue-400', FOLDERS.tasks, '400'],
     ])
-    expect(rows[0]?.values).toEqual({
-      [ATTR.title]: 'M5 MCP and agent coordination',
-      [ATTR.start]: '2026-11-29',
-    })
+    // No Start: the lead sets it when the sprint opens.
+    expect(rows[0]?.values).toEqual({ [ATTR.title]: 'M5 MCP and agent coordination' })
     expect(rows.find((r) => r.id === 'issue-320')?.values).toEqual({
       [ATTR.title]: 'The team stack and the Build hub',
       [ATTR.issue]: 'https://github.com/m3di/16bit/issues/320',
@@ -230,31 +242,44 @@ describe('the Build hub', () => {
     expect(await db.selectFrom('revision').select('seq').execute()).toHaveLength(revisions.length)
   })
 
-  it('upserts: GitHub owns Title and Issue, the hub owns the rest and only blanks are filled', async () => {
+  it('upserts: after create, GitHub updates only Title and Issue; the hub owns the rest', async () => {
     await seed()
-    const task = (await items()).find((r) => r.id === 'issue-207')
-    // An agent moves the stage and clears the role in the hub.
+    const rows = await items()
+    // In the hub, an agent moves the stage and clears the role, the sprint and the flag of #207,
+    // and the dependencies of #320.
     await patchItem(db, WS, IMPORT_ACTOR.id, 'issue-207', {
-      version: task?.version ?? 0,
-      values: { [ATTR.stage]: 'in-review', [ATTR.role]: null },
+      version: rows.find((r) => r.id === 'issue-207')?.version ?? 0,
+      values: { [ATTR.stage]: 'in-review', [ATTR.role]: null, [ATTR.sprint]: null },
     })
-    const renamed = ISSUES.map((i) =>
+    await patchItem(db, WS, IMPORT_ACTOR.id, 'issue-320', {
+      version: rows.find((r) => r.id === 'issue-320')?.version ?? 0,
+      values: { [ATTR.dependsOn]: null, [ATTR.needsMaintainer]: false },
+    })
+    const changed = ISSUES.map((i) =>
       i.number === 207
         ? {
             ...i,
             title: 'Renamed on GitHub',
-            labels: [{ name: 'stage:done' }, { name: 'role:qa' }],
+            url: 'https://github.com/m3di/16bit/issues/207#moved',
+            labels: [{ name: 'stage:done' }, { name: 'role:qa' }, { name: 'needs-human' }],
           }
         : i,
     )
-    const plan = await planImport(db, renamed)
-    expect(describePlan(plan)).toContain('change 207: #207 Renamed on GitHub (Title, Role)')
-    const { result } = await seed(renamed)
-    expect(result).toMatchObject({ created: 0, updated: 1, unchanged: 4 })
-    const after = (await items()).find((r) => r.id === 'issue-207')?.values
-    expect(after?.[ATTR.title]).toBe('Renamed on GitHub')
-    expect(after?.[ATTR.stage]).toBe('in-review')
-    expect(after?.[ATTR.role]).toBe('qa')
+    const plan = await planImport(db, changed)
+    expect(describePlan(plan)).toContain('change 207: #207 Renamed on GitHub (Title, Issue)')
+    expect(plan.dependsOn).toEqual([])
+    const { result } = await seed(changed)
+    expect(result).toMatchObject({ created: 0, updated: 1, unchanged: 4, dependsOn: 0 })
+    const after = await items()
+    expect(after.find((r) => r.id === 'issue-207')?.values).toEqual({
+      [ATTR.title]: 'Renamed on GitHub',
+      [ATTR.issue]: 'https://github.com/m3di/16bit/issues/207#moved',
+      [ATTR.stage]: 'in-review',
+      [ATTR.needsMaintainer]: false,
+    })
+    // Emptied in the hub stays empty, whatever the labels and the body say.
+    expect(after.find((r) => r.id === 'issue-320')?.values).not.toHaveProperty(ATTR.dependsOn)
+    expect(after.find((r) => r.id === 'issue-320')?.values[ATTR.needsMaintainer]).toBe(false)
   })
 
   it('finds an item by its key wherever it came from, and keeps a deleted one deleted', async () => {
@@ -278,28 +303,52 @@ describe('the Build hub', () => {
     expect(await db.selectFrom('revision').select('seq').execute()).toEqual([])
   })
 
-  it('serves the Board to a role key: the current sprint, its tasks and what needs the maintainer', async () => {
-    await seed()
+  /** The Board's view data, read with the lead's key. */
+  async function board(): Promise<Record<string, { status: string }>> {
     const secret = (await rotateRoleKeys(db, ['lead'])).get('lead') ?? ''
+    let blocks: Record<string, { status: string }> = {}
     await asKey(secret, async (get) => {
       const view = await get(`/folders/${FOLDERS.board}/view`)
       expect(view.status, view.body).toBe(200)
       const { version } = JSON.parse(view.body) as { version: number }
       const res = await get(`/folders/${FOLDERS.board}/view/data?version=${String(version)}`)
       expect(res.status, res.body).toBe(200)
-      const data = JSON.parse(res.body) as {
-        blocks: Record<string, { status: string; item?: { id: string }; items?: { id: string }[] }>
-      }
-      const blocks = data.blocks
-      expect(Object.values(blocks).map((b) => b.status)).toEqual(
-        Object.values(blocks).map(() => 'ok'),
-      )
-      expect(res.body).toContain('sprint-6')
-      expect(JSON.stringify(blocks['needs-maintainer-list'])).toContain('issue-320')
-      expect(JSON.stringify(blocks['sprint-board'])).toContain('issue-207')
-      expect(JSON.stringify(blocks['sprint-board'])).not.toContain('issue-400')
+      blocks = (JSON.parse(res.body) as { blocks: typeof blocks }).blocks
     })
+    return blocks
+  }
+
+  it('serves the Board to a role key: the current sprint, its tasks and what needs the maintainer', async () => {
+    await seed()
+    await openSprint('sprint-6', '2026-01-05')
+    const blocks = await board()
+    expect(Object.values(blocks).map((b) => b.status)).toEqual(
+      Object.values(blocks).map(() => 'ok'),
+    )
+    expect(JSON.stringify(blocks['sprint'])).toContain('sprint-6')
+    expect(JSON.stringify(blocks['needs-maintainer-list'])).toContain('issue-320')
+    expect(JSON.stringify(blocks['sprint-board'])).toContain('issue-207')
+    expect(JSON.stringify(blocks['sprint-board'])).not.toContain('issue-400')
     expect(boardTree().root.config.title).toBe('Board')
+  })
+
+  it('keeps the current sprint when a newer milestone is imported', async () => {
+    await seed()
+    await openSprint('sprint-6', '2026-01-05')
+    // M6's first issue is filed during M5, and the seed runs again.
+    const next = issue(500, {
+      milestone: { number: 7, title: 'M6 Comments', dueOn: null },
+      labels: [{ name: 'role:frontend' }],
+    })
+    const { result } = await seed([...ISSUES, next])
+    expect(result).toMatchObject({ created: 2, failed: [] })
+    expect((await items()).find((r) => r.id === 'sprint-7')?.values).toEqual({
+      [ATTR.title]: 'M6 Comments',
+    })
+    const blocks = await board()
+    expect(JSON.stringify(blocks['sprint'])).toContain('sprint-6')
+    expect(JSON.stringify(blocks['sprint'])).not.toContain('sprint-7')
+    expect(JSON.stringify(blocks['sprint-board'])).not.toContain('issue-500')
   })
 })
 

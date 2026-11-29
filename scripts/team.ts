@@ -76,17 +76,46 @@ export interface Io {
 // ----------------------------------------------------------------------------------------
 // Helpers
 
+/**
+ * The compose file is the build worktree's, at origin/main like the image, so an edit in a
+ * checkout can't reach the team stack. Relative paths in it resolve against the main checkout
+ * (`--project-directory`), where `.env.team`, `backups/` and the worktree live.
+ */
 export function composeArgs(root: string, args: string[]): string[] {
   return [
     'compose',
     '--project-name',
     PROJECT,
+    '--project-directory',
+    root,
     '--file',
-    join(root, COMPOSE_FILE),
+    join(root, BUILD_DIR, COMPOSE_FILE),
     '--env-file',
     join(root, ENV_FILE),
     ...args,
   ]
+}
+
+/**
+ * Refuses to run anywhere but the main checkout: from another worktree the script would make a
+ * second `.env.team` and drive the same `16bit-team` project with it.
+ */
+export async function assertMainCheckout(io: Io): Promise<void> {
+  const out = await must(
+    'git rev-parse',
+    io.run(
+      'git',
+      ['-C', io.root, 'rev-parse', '--path-format=absolute', '--git-dir', '--git-common-dir'],
+      { capture: true },
+    ),
+  )
+  const [gitDir, commonDir] = out.trim().split('\n')
+  if (!gitDir || gitDir !== commonDir) {
+    throw new TeamError(
+      'run the team commands from the main checkout, not from a worktree (D89): ' +
+        `${io.root} is a worktree of ${commonDir ?? '?'}`,
+    )
+  }
 }
 
 const compose = (io: Io, args: string[], options?: RunOptions) =>
@@ -123,9 +152,13 @@ export function ensureEnvTeam(root: string): boolean {
   return true
 }
 
+/** `.env.team` and the build worktree's compose file, which `team:up` makes. */
 function requireEnvTeam(root: string): void {
   if (!existsSync(join(root, ENV_FILE))) {
     throw new TeamError(`no ${ENV_FILE}; start the team stack with pnpm team:up first`)
+  }
+  if (!existsSync(join(root, BUILD_DIR, COMPOSE_FILE))) {
+    throw new TeamError(`no ${join(BUILD_DIR, COMPOSE_FILE)}; run pnpm team:up first`)
   }
 }
 
@@ -189,6 +222,8 @@ export async function backup(io: Io): Promise<string> {
   mkdirSync(join(io.root, BACKUP_DIR), { recursive: true })
   const file = join(io.root, BACKUP_DIR, backupName(io.now()))
   const partial = `${file}.partial`
+  // Never over another backup: names go to the second.
+  if (existsSync(file)) throw new TeamError(`${file} exists already; try again in a second`)
   try {
     await must('starting the team database', compose(io, ['up', '--detach', '--wait', 'db']))
     await must(
@@ -243,6 +278,9 @@ export async function up(io: Io): Promise<void> {
       git(['-C', io.root, 'worktree', 'add', '--quiet', '--detach', tree, commit]),
     )
   }
+  if (!existsSync(join(tree, COMPOSE_FILE))) {
+    throw new TeamError(`origin/main has no ${COMPOSE_FILE}; nothing to start`)
+  }
   io.log(`team:up: building origin/main at ${commit.slice(0, 12)}`)
 
   if (await teamVolumeExists(io)) {
@@ -286,18 +324,27 @@ export async function restore(io: Io, file: string | undefined): Promise<void> {
   const answer = await io.prompt(`Type the workspace name (${name}) to go ahead: `)
   if (answer.trim() !== name) throw new TeamError('the name does not match; nothing was changed')
 
+  let fresh: string | undefined
   if (hadData) {
     try {
-      await backup(io)
+      fresh = await backup(io)
     } catch (error) {
       throw new TeamError(`no backup, no restore: ${(error as Error).message}`)
     }
   }
   await must('stopping the app', compose(io, ['stop', 'app']))
-  await must(
-    'pg_restore',
-    inMigrate(io, ['node', 'src/team-db.ts', 'restore'], { stdinFile: dump }),
-  )
+  const restored = await inMigrate(io, ['node', 'src/team-db.ts', 'restore'], {
+    stdinFile: dump,
+  })
+  if (restored.code !== 0) {
+    throw new TeamError(
+      `pg_restore failed (exit ${String(restored.code)}); the team database may be empty and ` +
+        'the app is stopped. ' +
+        (fresh
+          ? `The data from before this restore is in ${fresh}: pnpm team:restore ${fresh}`
+          : 'There was no data before this restore.'),
+    )
+  }
   // A backup from before a migration is brought up to date.
   await must('migrations', compose(io, ['run', '--rm', '-T', 'migrate']))
   await must('starting the app', compose(io, ['up', '--detach', '--wait', '--no-build', 'app']))
@@ -381,22 +428,33 @@ export async function keys(io: Io, roles: string[]): Promise<void> {
     'build-hub:keys',
     inMigrate(io, ['node', 'src/team-keys.ts', ...roles], { capture: true }),
   )
+  // The rotation has committed: from here on, a failure leaves every rotated key dead.
+  const lost = (why: string) =>
+    new TeamError(
+      `the keys were rotated, but ${why}; the old keys no longer work and the new ones are ` +
+        `lost. Run ${['pnpm build-hub:keys', ...roles].join(' ')} again.`,
+    )
   let secrets: Record<string, string>
   try {
     secrets = JSON.parse(out) as Record<string, string>
   } catch {
-    throw new TeamError('the key command printed no keys')
+    throw lost('the key command printed no keys')
   }
   for (const [role, secret] of Object.entries(secrets)) {
     if (!(BUILD_HUB_ROLES as readonly string[]).includes(role) || !AGENT_SECRET.test(secret)) {
-      throw new TeamError('the key command printed something that is not a role key')
+      throw lost('the key command printed something that is not a role key')
     }
   }
   const file = join(io.root, BUILD_HUB_ENV_FILE)
-  const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
-  writeFileSync(`${file}.partial`, mergeKeys(existing, secrets), { mode: 0o600 })
-  chmodSync(`${file}.partial`, 0o600)
-  renameSync(`${file}.partial`, file)
+  try {
+    const existing = existsSync(file) ? readFileSync(file, 'utf8') : ''
+    writeFileSync(`${file}.partial`, mergeKeys(existing, secrets), { mode: 0o600 })
+    chmodSync(`${file}.partial`, 0o600)
+    renameSync(`${file}.partial`, file)
+  } catch (error) {
+    rmSync(`${file}.partial`, { force: true })
+    throw lost(`${BUILD_HUB_ENV_FILE} could not be written (${(error as Error).message})`)
+  }
   io.log(
     `build-hub:keys: ${Object.keys(secrets).join(', ')} written to ${BUILD_HUB_ENV_FILE}; ` +
       'their old keys no longer work',
@@ -479,6 +537,7 @@ async function main(): Promise<void> {
   const [command, ...args] = process.argv.slice(2).filter((a) => a !== '--')
   const io = systemIo(root)
   try {
+    await assertMainCheckout(io)
     switch (command) {
       case 'up':
         await up(io)

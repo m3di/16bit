@@ -17,7 +17,9 @@ import { headersFor, roleFrom } from './build-hub-headers.ts'
 import {
   backup,
   backupName,
+  assertMainCheckout,
   BUILD_DIR,
+  COMPOSE_FILE,
   composeArgs,
   ensureEnvTeam,
   keys,
@@ -61,6 +63,12 @@ function fakeIo(
       const call = { command, args, options }
       calls.push(call)
       const r = reply(call) ?? {}
+      // `git worktree add` checks out origin/main, compose file included.
+      if (command === 'git' && args.includes('worktree') && args.includes('add') && !r.code) {
+        const tree = args.at(-2) ?? ''
+        mkdirSync(tree, { recursive: true })
+        writeFileSync(join(tree, COMPOSE_FILE), 'name: 16bit-team\n')
+      }
       if (options.stdoutFile !== undefined) writeFileSync(options.stdoutFile, r.file ?? '')
       return Promise.resolve({ code: r.code ?? 0, stdout: r.stdout ?? '' })
     },
@@ -73,6 +81,13 @@ function fakeIo(
           .replaceAll(root, '<root>'),
       ),
   }
+}
+
+/** What `team:up` leaves: `.env.team` and the build worktree with its compose file. */
+function ready(root: string): void {
+  ensureEnvTeam(root)
+  mkdirSync(join(root, BUILD_DIR), { recursive: true })
+  writeFileSync(join(root, BUILD_DIR, COMPOSE_FILE), 'name: 16bit-team\n')
 }
 
 const isVolumeLs = (c: Call) => c.args[0] === 'volume'
@@ -143,17 +158,49 @@ describe('compose files', () => {
     expect(team.services['app']?.['build']).toEqual({ context: BUILD_DIR, target: 'team' })
   })
 
-  it('every compose call names the team project, file and env file, never .env', () => {
+  it("every compose call uses the origin/main worktree's compose file and .env.team, never .env", () => {
     const args = composeArgs('/r', ['ps'])
     expect(args).toEqual([
       'compose',
       '--project-name',
       '16bit-team',
+      // Relative paths in the file resolve against the main checkout.
+      '--project-directory',
+      '/r',
+      // Not /r/compose.team.yaml: an edit in a checkout never reaches the team stack.
       '--file',
-      '/r/compose.team.yaml',
+      `/r/${BUILD_DIR}/compose.team.yaml`,
       '--env-file',
       '/r/.env.team',
       'ps',
+    ])
+  })
+
+  it('every command but team:up refuses before the build worktree has a compose file', async () => {
+    const io = fakeIo(withData)
+    ensureEnvTeam(io.root)
+    await expect(backup(io)).rejects.toThrow(`no ${BUILD_DIR}/compose.team.yaml`)
+    await expect(seed(io, ['--no-fetch'])).rejects.toThrow('run pnpm team:up first')
+    await expect(keys(io, [])).rejects.toThrow('run pnpm team:up first')
+    expect(io.calls).toEqual([])
+  })
+})
+
+describe('the main checkout only', () => {
+  const answering = (gitDir: string, commonDir: string) =>
+    fakeIo((c) =>
+      c.args.includes('--git-common-dir') ? { stdout: `${gitDir}\n${commonDir}\n` } : undefined,
+    )
+
+  it('runs in the main checkout', async () => {
+    await assertMainCheckout(answering('/repo/.git', '/repo/.git'))
+  })
+
+  it('refuses a worktree, which would make its own .env.team and drive the same project', async () => {
+    const io = answering('/repo/.git/worktrees/agent-1', '/repo/.git')
+    await expect(assertMainCheckout(io)).rejects.toThrow('from the main checkout')
+    expect(io.text()).toEqual([
+      'git -C <root> rev-parse --path-format=absolute --git-dir --git-common-dir',
     ])
   })
 })
@@ -187,6 +234,7 @@ describe('team:up', () => {
       return withData(c)
     })
     mkdirSync(join(io.root, BUILD_DIR), { recursive: true })
+    writeFileSync(join(io.root, BUILD_DIR, COMPOSE_FILE), 'name: 16bit-team\n')
     await up(io)
     expect(io.text().slice(2, 5)).toEqual([
       `git -C <root>/${BUILD_DIR} rev-parse --show-toplevel`,
@@ -214,6 +262,16 @@ describe('team:up', () => {
     expect(io.text().at(-1)).toBe('docker compose up --detach --wait --wait-timeout 180')
   })
 
+  it('refuses to start when origin/main has no compose file', async () => {
+    const io = fakeIo((c) => {
+      if (c.args.includes('--show-toplevel')) return { stdout: join(io.root, BUILD_DIR) }
+      return withData(c)
+    })
+    mkdirSync(join(io.root, BUILD_DIR), { recursive: true })
+    await expect(up(io)).rejects.toThrow('origin/main has no compose.team.yaml')
+    expect(io.calls.some((c) => c.command === 'docker')).toBe(false)
+  })
+
   it('stops when git cannot fetch origin/main', async () => {
     const io = fakeIo((c) => (c.args.includes('fetch') ? { code: 128 } : withData(c)))
     await expect(up(io)).rejects.toThrow('git fetch origin main failed')
@@ -224,16 +282,25 @@ describe('team:up', () => {
 describe('team:backup', () => {
   it('writes a custom-format dump to backups/, named by the time', async () => {
     const io = fakeIo(withData)
-    ensureEnvTeam(io.root)
+    ready(io.root)
     const file = await backup(io)
     expect(file).toBe(join(io.root, 'backups', backupName(io.now())))
     expect(readFileSync(file, 'utf8')).toBe('PGDMP...')
     expect(statSync(file).mode & 0o777).toBe(0o600)
   })
 
+  it('never overwrites a backup of the same second', async () => {
+    const io = fakeIo(withData)
+    ready(io.root)
+    const file = await backup(io)
+    writeFileSync(file, 'PGDMP first')
+    await expect(backup(io)).rejects.toThrow('exists already')
+    expect(readFileSync(file, 'utf8')).toBe('PGDMP first')
+  })
+
   it('refuses without a team database', async () => {
     const io = fakeIo((c) => (isVolumeLs(c) ? { stdout: '' } : undefined))
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(backup(io)).rejects.toThrow('no database yet')
   })
 
@@ -255,7 +322,7 @@ describe('team:restore', () => {
 
   it('asks for the workspace name, backs up, then restores and migrates', async () => {
     const io = fakeIo(named, ['16bit.info team'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await restore(io, dumpIn(io.root))
     const text = io.text().filter((t) => !t.startsWith('docker volume'))
     expect(text).toEqual([
@@ -274,7 +341,7 @@ describe('team:restore', () => {
 
   it('changes nothing when the name typed is wrong', async () => {
     const io = fakeIo(named, ['team'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(restore(io, dumpIn(io.root))).rejects.toThrow('the name does not match')
     expect(io.calls.some(isBackup)).toBe(false)
     expect(io.calls.some((c) => c.args.includes('restore') || c.args.includes('stop'))).toBe(false)
@@ -282,14 +349,30 @@ describe('team:restore', () => {
 
   it('changes nothing when the fresh backup fails', async () => {
     const io = fakeIo((c) => (isBackup(c) ? { code: 1 } : named(c)), ['16bit.info team'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(restore(io, dumpIn(io.root))).rejects.toThrow('no backup, no restore')
     expect(io.calls.some((c) => c.args.includes('restore') || c.args.includes('stop'))).toBe(false)
   })
 
+  it('names the fresh backup to restore from when pg_restore fails', async () => {
+    const io = fakeIo(
+      (c) =>
+        c.args.includes('restore') && c.args.includes('src/team-db.ts') ? { code: 1 } : named(c),
+      ['16bit.info team'],
+    )
+    ready(io.root)
+    const fresh = join(io.root, 'backups', backupName(io.now()))
+    await expect(restore(io, dumpIn(io.root))).rejects.toThrow(
+      `the app is stopped. The data from before this restore is in ${fresh}: pnpm team:restore ${fresh}`,
+    )
+    expect(existsSync(fresh)).toBe(true)
+    // Nothing runs after the failed restore.
+    expect(io.text().at(-1)).toBe('docker compose run --rm -T migrate node src/team-db.ts restore')
+  })
+
   it('refuses a file that is not a dump', async () => {
     const io = fakeIo(named, ['16bit.info team'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     writeFileSync(join(io.root, 'x.sql'), 'SELECT 1')
     await expect(restore(io, join(io.root, 'x.sql'))).rejects.toThrow('not a pg_dump')
     expect(io.calls).toEqual([])
@@ -299,7 +382,7 @@ describe('team:restore', () => {
 describe('team:owner', () => {
   it('prompts twice and sends the password on stdin only', async () => {
     const io = fakeIo(withData, ['a long password', 'a long password'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await owner(io, ['me@example.test', '--name', 'Me'])
     const call = io.calls.at(-1)
     expect(call?.args.slice(-5)).toEqual([
@@ -315,7 +398,7 @@ describe('team:owner', () => {
 
   it('changes nothing when the two passwords differ', async () => {
     const io = fakeIo(withData, ['one password', 'another one'])
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(owner(io, ['me@example.test'])).rejects.toThrow('do not match')
     expect(io.calls.some((c) => c.args.includes('src/team-owner.ts'))).toBe(false)
   })
@@ -324,7 +407,7 @@ describe('team:owner', () => {
 describe('team:seed', () => {
   it('fetches open issues with gh on the host, then seeds in the container', async () => {
     const io = fakeIo((c) => (c.command === 'gh' ? { stdout: '[{"number":1}]' } : withData(c)))
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await seed(io, ['--dry-run'])
     expect(io.text().slice(1)).toEqual([
       'gh issue list --state open --limit 1000 --json number,title,state,url,labels,milestone,body',
@@ -338,7 +421,7 @@ describe('team:seed', () => {
 
   it('stops before the container when gh output is not a list', async () => {
     const io = fakeIo((c) => (c.command === 'gh' ? { stdout: 'oops' } : withData(c)))
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(seed(io, [])).rejects.toThrow('not a list of issues')
     expect(io.calls.some((c) => c.args.includes('src/team-seed.ts'))).toBe(false)
   })
@@ -351,7 +434,7 @@ describe('build-hub:keys', () => {
         ? { stdout: JSON.stringify({ qa: KEY('b') }) }
         : withData(c),
     )
-    ensureEnvTeam(io.root)
+    ready(io.root)
     writeFileSync(
       join(io.root, '.env.build-hub'),
       `# mine\nBUILD_HUB_KEY_LEAD=${KEY('a')}\nBUILD_HUB_KEY_QA=${KEY('z')}\n`,
@@ -370,10 +453,24 @@ describe('build-hub:keys', () => {
     const io = fakeIo((c) =>
       c.args.includes('src/team-keys.ts') ? { stdout: '{"qa":"oops"}' } : withData(c),
     )
-    ensureEnvTeam(io.root)
+    ready(io.root)
     await expect(keys(io, ['astronaut'])).rejects.toThrow('unknown role')
     await expect(keys(io, [])).rejects.toThrow('not a role key')
     expect(existsSync(join(io.root, '.env.build-hub'))).toBe(false)
+  })
+
+  it('says the rotated keys are lost when .env.build-hub cannot be written', async () => {
+    const io = fakeIo((c) =>
+      c.args.includes('src/team-keys.ts')
+        ? { stdout: JSON.stringify({ qa: KEY('b') }) }
+        : withData(c),
+    )
+    ready(io.root)
+    // A directory where the file should be.
+    mkdirSync(join(io.root, '.env.build-hub'))
+    await expect(keys(io, ['qa'])).rejects.toThrow(
+      /the keys were rotated, but \.env\.build-hub could not be written .*Run pnpm build-hub:keys qa again/,
+    )
   })
 })
 
@@ -393,8 +490,15 @@ describe('the headersHelper', () => {
   })
 
   it('takes the role from its argument, else from the server name', () => {
-    expect(roleFrom(['qa'], { CLAUDE_CODE_MCP_SERVER_NAME: 'build-lead' })).toBe('qa')
+    expect(roleFrom(['qa'], {})).toBe('qa')
+    expect(roleFrom(['lead'], { CLAUDE_CODE_MCP_SERVER_NAME: 'build-lead' })).toBe('lead')
     expect(roleFrom([], { CLAUDE_CODE_MCP_SERVER_NAME: 'build-lead' })).toBe('lead')
     expect(roleFrom([], {})).toBeUndefined()
+  })
+
+  it('refuses when the argument and the server name disagree', () => {
+    expect(() => roleFrom(['qa'], { CLAUDE_CODE_MCP_SERVER_NAME: 'build-lead' })).toThrow(
+      'does not match the server name "build-lead"',
+    )
   })
 })

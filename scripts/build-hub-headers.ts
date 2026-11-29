@@ -27,9 +27,17 @@ export function headersFor(role: string, envText: string): { Authorization: stri
   return { Authorization: `Bearer ${secret}` }
 }
 
-/** The role named by argv, or by the server name Claude Code passes (`build-backend`). */
+/**
+ * The role named by argv, or by the server name Claude Code passes (`build-backend`). When both
+ * are there and disagree, a copy-paste slip in an agent file, it refuses rather than pick one.
+ */
 export function roleFrom(argv: readonly string[], env: NodeJS.ProcessEnv): string | undefined {
-  return argv[0] ?? env['CLAUDE_CODE_MCP_SERVER_NAME']?.replace(/^build-/, '')
+  const named = argv[0]
+  const server = env['CLAUDE_CODE_MCP_SERVER_NAME']?.replace(/^build-/, '')
+  if (named !== undefined && server !== undefined && named !== server) {
+    throw new Error(`the role argument "${named}" does not match the server name "build-${server}"`)
+  }
+  return named ?? server
 }
 
 if (import.meta.main) {

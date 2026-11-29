@@ -67,7 +67,8 @@ Project scripts (Node 26 and pnpm 12; see `README.md` for setup without corepack
 - `pnpm team:owner <email>`: the maintainer's account, owner of the `team` workspace; prompts for the password. The maintainer runs it, never an agent.
 - `pnpm team:seed [--dry-run]`: open GitHub issues (fetched with `gh` on the host into `backups/issues/`) into the Build hub, keyed by issue number. `--dry-run` writes nothing.
 - `pnpm build-hub:keys [role ...]`: create or rotate the per-role agent keys into gitignored `.env.build-hub`; `scripts/build-hub-headers.ts <role>` is the `headersHelper` that reads them.
-- All team commands run in the team stack's `migrate` container and refuse any database but `sixteenbit_team`; none reads `.env`.
+- All team commands run from the main checkout (they refuse a worktree), use the compose file at `origin/main` in `.worktrees/team-build`, run in the team stack's `migrate` container, and refuse any database but `sixteenbit_team`; none reads `.env`.
+- Sprints are imported without a Start: the lead sets Start in the hub when a sprint opens and End when it closes.
 - `pnpm seed:large`: a `large` workspace whose Large hub has one folder of 50,000 items (every M1 type, six indexed, with revisions) for the M3 large-folder work. About 10 seconds; safe to re-run. `pnpm seed:large --project` instead adds "Parcel Tracker at scale" to that workspace: the M4 project hub's shape and root views with 2,000 tasks, for the aggregate and view-data budgets.
 - `pnpm account:reset-password <email>`: operator-only password reset; ends the account's sessions (D42).
 - `pnpm e2e`: Playwright end-to-end tests in `e2e`. Needs a seeded database; reuses a running `pnpm dev` or starts the API and web app itself.

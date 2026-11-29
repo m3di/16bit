@@ -19,7 +19,7 @@ The smallest thing that proves the shape: a green pipeline, a running app, and v
 3. The API can create, read, update, and delete items in a folder, validates values against the folder's attributes, and returns 409 on a version conflict.
 4. The main dashboard lists workspaces and their hubs with size meters, in light and dark themes.
 5. Opening a hub shows its folders, a table of items, and an item panel where a value can be edited.
-6. `pnpm seed:build-hub` imports this repository's issues into a local "Build" hub, so the team's own work is visible inside the product.
+6. `pnpm seed:build-hub` imports this repository's issues into a local "Build" hub, so the team's own work is visible inside the product. (Replaced by `pnpm team:seed` in the team stack, D89.)
 7. Every merged pull request shows the trail: claim, implementation notes, review, and test.
 8. `docs/reports/M0.md` exists.
 

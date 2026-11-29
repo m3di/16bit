@@ -200,7 +200,8 @@ jobs:
           cache-from: |
             type=gha,scope=image
             type=gha,scope=team
-          cache-to: type=gha,scope=team,mode=max
+          # Only the client layer is new; the rest is in the `image` scope already.
+          cache-to: type=gha,scope=team,mode=min
 
       # scripts/team.ts uses Node built-ins only, so no install.
       - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
@@ -215,9 +216,11 @@ jobs:
           umask 077
           printf 'TEAM_POSTGRES_PASSWORD=%s\nTEAM_API_PASSWORD=%s\n' \
             "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env.team
+          # As `team:up` leaves it, with this PR's compose file in place of origin/main's.
           mkdir -p backups/issues .worktrees/team-build
+          cp compose.team.yaml .worktrees/team-build/
           cp scripts/fixtures/team-issues.json backups/issues/issues.json
-          team="docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team"
+          team="docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team"
           sql() { $team exec -T db psql -U sixteenbit -d sixteenbit_team -tAc "$1"; }
           mcp() {
             curl --silent --output /dev/null --write-out '%{http_code}' -X POST \
@@ -272,10 +275,10 @@ jobs:
         if: failure()
         run: |
           docker compose logs --no-color
-          docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team logs --no-color || true
+          docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team logs --no-color || true
 
       - name: Stop the stack
         if: always()
         run: |
           docker compose down --volumes
-          docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team down --volumes || true
+          docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team down --volumes || true

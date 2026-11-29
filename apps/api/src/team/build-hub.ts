@@ -15,15 +15,17 @@ import { tombstoned } from '../seed-tombstones.ts'
 // - Tasks: every task, for good. Title, Sprint, Role, Stage, Depends on, Owner, Reviewer, the
 //   claim (D91: "Claimed by" and "Claimed at", a date with time fresh for 2 hours), PR, Needs
 //   maintainer and Issue (the GitHub URL).
-// - Sprints: one item per sprint (a GitHub milestone), with Start and End.
+// - Sprints: one item per sprint (a GitHub milestone), with Start and End. A sprint is imported
+//   with Start empty; the lead sets Start when it opens and End when it closes.
 // - Board: views-only. Its root view finds the current sprint by a first-match rule (D79) and
 //   shows its tasks by stage, what needs the maintainer, and the claims. The hub opens on it.
 //
 // The importer reads open GitHub issues (fetched on the host into `backups/issues/`) and keys
 // each item by its issue number (D64); a sprint is keyed `milestone-<number>`. A re-run upserts:
 // - GitHub owns Title and Issue, which a re-run brings up to date.
-// - The hub owns everything else once the item exists (D90: `stage:*`, `role:*` and milestones
-//   stop being kept on GitHub). A re-run only fills what is still empty and never overwrites it.
+// - The hub owns everything else (stage, role, sprint, flags, Depends on): GitHub sets them only
+//   when the item is created (D90: `stage:*`, `role:*` and milestones stop being kept on
+//   GitHub), and a re-run never writes them, even where the hub has emptied them.
 // - Items get fixed IDs (`issue-<n>`, `sprint-<n>`). An item deleted in the hub stays deleted,
 //   since an ID is never reused.
 // A dry run (`--dry-run`) plans the same writes and prints them, writing nothing.
@@ -518,8 +520,8 @@ const same = (a: unknown, b: unknown) => JSON.stringify(a ?? null) === JSON.stri
 const empty = (v: unknown) => v === null || v === undefined || (Array.isArray(v) && v.length === 0)
 
 /**
- * What a run would write. `owned` values are GitHub's and brought up to date; `filled` values
- * are written on create and later only where the item's value is still empty.
+ * What a run would write. `owned` values are GitHub's and brought up to date; `onCreate` values
+ * are written only when the item is created.
  */
 function planOne(
   key: string,
@@ -527,7 +529,7 @@ function planOne(
   folderId: string,
   label: string,
   owned: ItemValues,
-  filled: ItemValues,
+  onCreate: ItemValues,
   current: Current | undefined,
   used: ReadonlySet<string>,
   gone: ReadonlySet<string>,
@@ -536,25 +538,22 @@ function planOne(
     Object.fromEntries(Object.entries(values).filter(([k, v]) => !gone.has(k) && !empty(v)))
   if (!current) {
     if (used.has(id)) return { op: 'deleted', key, id, label }
-    return { op: 'create', key, id, folderId, label, values: keep({ ...filled, ...owned }) }
+    return { op: 'create', key, id, folderId, label, values: keep({ ...onCreate, ...owned }) }
   }
+  // After that, only GitHub's own values: the rest belongs to the hub, even when emptied there.
   const changes: ItemValues = {}
   for (const [k, v] of Object.entries(owned)) {
     if (!gone.has(k) && !same(current.values[k], v)) changes[k] = v
-  }
-  for (const [k, v] of Object.entries(filled)) {
-    if (!gone.has(k) && !empty(v) && empty(current.values[k])) changes[k] = v
   }
   return Object.keys(changes).length === 0
     ? { op: 'unchanged', key, id: current.id, label }
     : { op: 'update', key, id: current.id, label, version: current.version, values: changes }
 }
 
-/** Plans the import of `issues` (open ones; closed ones are left out) on `today` (UTC). */
+/** Plans the import of `issues` (open ones; closed ones are left out). */
 export async function planImport(
   db: Kysely<Database>,
   issues: readonly GhIssue[],
-  today: Date = new Date(),
 ): Promise<ImportPlan> {
   const ws = TEAM_WORKSPACE.id
   const hubRow = await db
@@ -612,7 +611,6 @@ export async function planImport(
         )
       : new Set<string>()
 
-  const day = today.toISOString().slice(0, 10)
   const writes: PlannedWrite[] = []
   /** Item IDs of the sprints and tasks that exist after this run. */
   const live = new Map<string, string>()
@@ -624,7 +622,9 @@ export async function planImport(
       FOLDERS.sprints,
       m.title,
       { [ATTR.title]: m.title },
-      { [ATTR.start]: day, [ATTR.end]: m.dueOn ? m.dueOn.slice(0, 10) : null },
+      // No Start: the lead sets it when the sprint opens, so a new milestone can't take over
+      // the Board while the current sprint runs.
+      { [ATTR.end]: m.dueOn ? m.dueOn.slice(0, 10) : null },
       byKey.get(key),
       used,
       gone,
@@ -667,7 +667,8 @@ export async function planImport(
       const targets = dependsOnNumbers(i)
         .map((n) => live.get(taskKey(n)))
         .filter((t): t is string => t !== undefined)
-      if (targets.length === 0 || !empty(byKey.get(key)?.values[ATTR.dependsOn])) continue
+      // Like the other hub-owned values, only for a task this run creates.
+      if (targets.length === 0 || byKey.has(key)) continue
       dependsOn.push({ key, id, label: `#${String(i.number)} ${i.title}`, values: targets })
     }
   }
