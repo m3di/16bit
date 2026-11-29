@@ -10,6 +10,7 @@
     "perf:burndown": "node perf/burndown-longtasks.ts"
   },
   "devDependencies": {
+    "@modelcontextprotocol/client": "2.4.0",
     "@playwright/test": "1.65.1"
   },
   "dependencies": {
