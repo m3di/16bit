@@ -1,4 +1,10 @@
-import { attributeSchema, hubDescriptionSchema, hubListEntrySchema, type Item } from '@16bit/core'
+import {
+  attributeSchema,
+  digestSchema,
+  hubDescriptionSchema,
+  hubListEntrySchema,
+  type Item,
+} from '@16bit/core'
 import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { APIResponse, Page } from '@playwright/test'
 import {
@@ -16,18 +22,26 @@ import {
 // The M5 exit loop (issue 322): two agents work one hub over MCP with the official SDK client,
 // as an agent outside the app would. Both read the hub and its ready tasks, both claim the same
 // task and exactly one wins (the other gets 412), the winner moves the task's stage with a
-// cause and releases the claim, and a person watching the folder sees the new stage within two
-// seconds, without a reload (M3's check, D57 to D60).
-//
-// The digest step (`digest` shows the new stage) waits for the digest tool, PR 336 (issue 319).
+// cause, `digest` shows the task as Done, the winner releases the claim, and a person watching
+// the folder sees the new stage within two seconds, without a reload (M3's check, D57 to D60).
 //
 // `/mcp` is on the API, not behind the web dev server's `/v1` proxy, and answers only the
 // `Host` values in `MCP_ALLOWED_HOSTS`, by default the API's loopback addresses on its port.
 // Against an app running elsewhere, set `E2E_MCP_URL`.
 
-const MCP_URL =
-  process.env['E2E_MCP_URL'] ??
-  `http://${process.env['HOST'] ?? '127.0.0.1'}:${process.env['PORT'] ?? '3000'}/mcp`
+/** Where `/mcp` is: `E2E_MCP_URL`, or the API the suite starts or reuses on this machine. */
+function mcpUrl(): string {
+  const set = process.env['E2E_MCP_URL']
+  if (set) return set
+  if (process.env['E2E_BASE_URL']) {
+    throw new Error(
+      'E2E_BASE_URL points the suite at an app elsewhere, but /mcp is served by its API, not ' +
+        'through the web origin: set E2E_MCP_URL to that API\'s /mcp (for example ' +
+        'http://127.0.0.1:3000/mcp), with a host its MCP_ALLOWED_HOSTS lists.',
+    )
+  }
+  return `http://${process.env['HOST'] ?? '127.0.0.1'}:${process.env['PORT'] ?? '3000'}/mcp`
+}
 
 /** How soon after a write the browser must show it. */
 const AGREE_MS = 2_000
@@ -60,8 +74,9 @@ async function hubVersion(owner: Client, hubId: string) {
  */
 async function buildHub(owner: Client) {
   const name = uniqueHubName('mcp exit')
+  const prefix = uniquePrefix()
   const hub = await created(
-    owner.post('/hubs', { name, color: 'teal', idPrefix: uniquePrefix() }),
+    owner.post('/hubs', { name, color: 'teal', idPrefix: prefix }),
     hubListEntrySchema,
   )
   const attr = (body: Record<string, unknown>) =>
@@ -102,14 +117,15 @@ async function buildHub(owner: Client) {
   return {
     id: hub.id,
     name,
+    prefix,
     attr: { title: title.id, stage: stage.id, by: claimedBy.id, at: claimedAt.id },
   }
 }
 
 /** An MCP client signed in with an agent key, over Streamable HTTP. */
-async function connect(secret: string): Promise<McpClient> {
+async function connect(url: string, secret: string): Promise<McpClient> {
   const client = new McpClient({ name: 'e2e-mcp-exit', version: '1.0.0' })
-  const transport = new StreamableHTTPClientTransport(new URL(MCP_URL), {
+  const transport = new StreamableHTTPClientTransport(new URL(url), {
     requestInit: { headers: { authorization: `Bearer ${secret}` } },
   })
   await client.connect(transport)
@@ -164,6 +180,8 @@ test('two agents race for a task over MCP, the winner moves it, and the browser 
   agentKey,
   pageWithSession,
 }) => {
+  // Before anything is made, so a run pointed elsewhere fails with the reason up front.
+  const url = mcpUrl()
   const owner = as('owner')
   const hub = await buildHub(owner)
   const { attr } = hub
@@ -196,12 +214,12 @@ test('two agents race for a task over MCP, the winner moves it, and the browser 
   await expect(row.getByRole('cell', { name: 'Ready', exact: true })).toBeVisible()
   await live
   let reloaded = false
-  page.on('framenavigated', () => {
-    reloaded = true
+  page.on('framenavigated', (frame) => {
+    if (frame === page.mainFrame()) reloaded = true
   })
 
-  const a = await connect(keyA.secret)
-  const b = await connect(keyB.secret)
+  const a = await connect(url, keyA.secret)
+  const b = await connect(url, keyB.secret)
   try {
     // 1. describe_hub: the hub, its attributes by ID, the claim pair among them.
     for (const agent of [a, b]) {
@@ -267,7 +285,17 @@ test('two agents race for a task over MCP, the winner moves it, and the browser 
     await expect(row.getByRole('cell', { name: 'Ready', exact: true })).toHaveCount(0)
     expect(reloaded).toBe(false)
 
-    // 5. The winner releases the claim; the loser could not have.
+    // 5. digest: the hub's root folder as text shows the task as Done. The root has no stored
+    // view, so this is the default table: one line per row, key and title first.
+    const digest = digestSchema.parse(await expectCall(winner, 'digest', { folderId: hub.id }))
+    expect(digest.truncated).toBe(false)
+    const line = digest.markdown
+      .split('\n')
+      .find((l) => l.startsWith(`- ${hub.prefix}-${String(first.seqId)} ${task} `))
+    expect(line, digest.markdown).toBeDefined()
+    expect(line?.split(' · ')).toContain('Stage: Done')
+
+    // 6. The winner releases the claim; the loser could not have.
     const released = await expectCall<Item>(winner, 'release_claim', claim)
     expect(released.values[attr.by] ?? null).toBeNull()
     expect(released.values[attr.at] ?? null).toBeNull()
