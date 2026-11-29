@@ -21,6 +21,10 @@ const BY = 'claimedBy'
 const AT = 'claimedAt'
 /** A date with time and no `freshFor`: the claim tools refuse it. */
 const PLAIN = 'plainAt'
+/** A calendar date with `freshFor`: refused, since it would be stale from its UTC midnight. */
+const DAY = 'claimedOn'
+/** An actor holding several principals: refused, a claim has one holder. */
+const MANY = 'assignees'
 
 let db: Kysely<Database>
 let appDb: Kysely<Database>
@@ -86,6 +90,14 @@ beforeAll(async () => {
       config: { includeTime: true, freshFor: 'PT2H' },
     },
     { id: PLAIN, name: 'Plain', type: 'date', indexed: false, config: { includeTime: true } },
+    {
+      id: DAY,
+      name: 'Claimed on',
+      type: 'date',
+      indexed: false,
+      config: { includeTime: false, freshFor: 'PT2H' },
+    },
+    { id: MANY, name: 'Assignees', type: 'actor', indexed: false, config: { multiple: true } },
   ]
   for (const attribute of attributes) {
     const res = await send('POST', '/hubs/h/attributes', attribute)
@@ -403,11 +415,41 @@ describe('claim tools (D68, D91)', () => {
   it('a viewer key may not claim (403), and an attribute of the wrong type is refused', async () => {
     const denied = await call(viewer, 'claim_item', claimArgs(itemId))
     expect(denied.status).toBe(403)
-    // A text attribute as the actor: its value can't be a principal list.
+    // A text attribute as the actor.
     const wrong = await call(a, 'claim_item', claimArgs(itemId, { actorAttributeId: 'title' }))
-    expect(wrong.isError).toBe(true)
-    expect([400, 422]).toContain(wrong.status)
+    expect(wrong.status).toBe(400)
+    expect(wrong.body).toMatchObject({ error: 'invalid_request' })
+    expect(String(wrong.body['message'])).toContain('not an actor')
     expect((await stored(itemId)).values['title']).toBe('Task')
+  })
+
+  const refused = async (args: Record<string, unknown>, message: string) => {
+    for (const tool of ['claim_item', 'renew_claim', 'release_claim']) {
+      const before = await stored(itemId)
+      const res = await call(a, tool, claimArgs(itemId, args))
+      expect(res.status, tool).toBe(400)
+      expect(res.isError).toBe(true)
+      expect(res.body).toMatchObject({ error: 'invalid_request' })
+      expect(String(res.body['message']), tool).toContain(message)
+      expect(await stored(itemId)).toEqual(before)
+    }
+  }
+
+  it('a date without time as Claimed at is a 400 for every claim tool', async () => {
+    await refused({ atAttributeId: DAY }, 'a date without time')
+  })
+
+  it('a multi-valued actor as Claimed by is a 400 for every claim tool', async () => {
+    await refused({ actorAttributeId: MANY }, 'holds several actors')
+  })
+
+  it('the same attribute as Claimed by and Claimed at is a 400', async () => {
+    await refused({ actorAttributeId: AT }, 'two different attributes')
+    await refused({ atAttributeId: BY }, 'two different attributes')
+  })
+
+  it('an attribute the hub does not have is a 400', async () => {
+    await refused({ atAttributeId: 'no-such-attribute' }, 'no attribute')
   })
 
   it('the SDK refuses arguments outside the contract, such as a duration', async () => {
@@ -432,7 +474,15 @@ describe('claimPatch', () => {
         ],
       },
     })
-    expect(claimPatch('release_claim', BY, AT, 'me').values).toEqual({ [BY]: null, [AT]: null })
+    const mine = { attribute: BY, op: 'in', value: ['me'] }
+    expect(claimPatch('renew_claim', BY, AT, 'me')).toEqual({
+      values: { [AT]: { $now: 'PT0S' } },
+      condition: mine,
+    })
+    expect(claimPatch('release_claim', BY, AT, 'me')).toEqual({
+      values: { [BY]: null, [AT]: null },
+      condition: mine,
+    })
   })
 })
 
@@ -442,11 +492,21 @@ describe('runClaim', () => {
     isError: true,
     structuredContent: { error: 'conflict', current: { version } },
   })
+  const hub = {
+    content: [],
+    structuredContent: {
+      attributes: [
+        { id: BY, type: 'actor', config: { multiple: false } },
+        { id: AT, type: 'date', config: { includeTime: true, freshFor: 'PT2H' } },
+      ],
+    },
+  }
   const args = { itemId: 'i', actorAttributeId: BY, atAttributeId: AT }
 
-  it('sends the patch again at the version a 409 carries, so the condition decides', async () => {
-    const sent: unknown[] = []
+  it('reads the hub, then the item, and patches again at the version a 409 carries', async () => {
+    const sent: { path: string; body?: unknown }[] = []
     const answers = [
+      hub,
       { content: [], structuredContent: { version: 1 } },
       conflict(2),
       { content: [], isError: true, structuredContent: { error: 'precondition_failed' } },
@@ -459,9 +519,12 @@ describe('runClaim', () => {
       'claim_item',
       args,
       'me',
+      'h',
     )
     expect(result.structuredContent).toEqual({ error: 'precondition_failed' })
-    expect(sent.map((s) => (s as { body?: { version?: number } }).body?.version)).toEqual([
+    expect(sent.map((s) => s.path)).toEqual(['/hubs/h', '/items/i', '/items/i', '/items/i'])
+    expect(sent.map((s) => (s.body as { version?: number } | undefined)?.version)).toEqual([
+      undefined,
       undefined,
       1,
       2,
@@ -472,6 +535,7 @@ describe('runClaim', () => {
     let patches = 0
     const result = await runClaim(
       (inner) => {
+        if (inner.path === '/hubs/h') return Promise.resolve(hub)
         if (inner.method === 'GET') {
           return Promise.resolve({ content: [], structuredContent: { version: 1 } })
         }
@@ -481,6 +545,7 @@ describe('runClaim', () => {
       'renew_claim',
       args,
       'me',
+      'h',
     )
     expect(patches).toBe(4)
     expect(result.structuredContent).toMatchObject({ error: 'conflict' })

@@ -212,7 +212,7 @@ function buildServer(
         const signal = ctx.mcpReq.signal
         if (isClaimTool(name)) {
           const run = (inner: InnerRequest) => runRoute(app, caller, inner, signal)
-          return runClaim(run, name, args, caller.agent.principalId)
+          return runClaim(run, name, args, caller.agent.principalId, caller.agent.hubId)
         }
         return runRoute(app, caller, ROUTES[name](args, caller.agent.hubId), signal)
       },
