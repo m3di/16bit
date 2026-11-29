@@ -13,6 +13,7 @@ import { resolveAgentKey, type AgentIdentity } from './auth/agent-key.ts'
 import { readCookie, SESSION_COOKIE } from './auth/session.ts'
 import type { Database } from './db/database.ts'
 import { HttpError } from './http.ts'
+import { MCP_CLAIM_TOOLS, runClaim, type ClaimTool } from './mcp-claims.ts'
 
 // The MCP server (D22, D87, D88, #318): `POST /mcp` in the API process, Streamable HTTP,
 // stateless, with the official SDK v2. Clients that open with a 2025-era `initialize` get the
@@ -61,15 +62,20 @@ const list = (value: unknown) =>
 const omit = (args: Args, ...keys: string[]) =>
   Object.fromEntries(Object.entries(args).filter(([k]) => !keys.includes(k)))
 
-/** The tools served: wave 1, plus each later tool once its route exists (search, #210). */
-export const MCP_SERVED_TOOLS = [...MCP_WAVE_1_TOOLS, 'search'] as const
+/** The tools served as one route each: wave 1, plus each later tool once its route exists (search, #210). */
+const MCP_ROUTE_TOOLS = [...MCP_WAVE_1_TOOLS, 'search'] as const
+
+/** Every tool served: the route tools, and the claim tools over `patch_item`'s route (#207). */
+export const MCP_SERVED_TOOLS = [...MCP_ROUTE_TOOLS, ...MCP_CLAIM_TOOLS] as const
+const isClaimTool = (name: string): name is ClaimTool =>
+  (MCP_CLAIM_TOOLS as readonly string[]).includes(name)
 
 /**
  * Each served tool as its route (D88). `args` are the tool's input, already checked by the SDK
  * against the core schema; the route checks them again, as it checks any request.
  */
 const ROUTES: Record<
-  (typeof MCP_SERVED_TOOLS)[number],
+  (typeof MCP_ROUTE_TOOLS)[number],
   (args: Args, hubId: string) => InnerRequest
 > = {
   describe_hub: (_args, hubId) => ({ method: 'GET', path: `/hubs/${seg(hubId)}` }),
@@ -194,7 +200,6 @@ function buildServer(
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
   for (const name of MCP_SERVED_TOOLS) {
     const tool = MCP_TOOLS[name]
-    const route = ROUTES[name]
     server.registerTool(
       name,
       {
@@ -203,8 +208,14 @@ function buildServer(
         inputSchema: tool.input,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      (args: Args, ctx: ServerContext) =>
-        runRoute(app, caller, route(args, caller.agent.hubId), ctx.mcpReq.signal),
+      (args: Args, ctx: ServerContext) => {
+        const signal = ctx.mcpReq.signal
+        if (isClaimTool(name)) {
+          const run = (inner: InnerRequest) => runRoute(app, caller, inner, signal)
+          return runClaim(run, name, args, caller.agent.principalId)
+        }
+        return runRoute(app, caller, ROUTES[name](args, caller.agent.hubId), signal)
+      },
     )
   }
   return server
