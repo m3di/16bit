@@ -476,14 +476,24 @@ function failed(error: unknown): BlockStatus {
 }
 
 /** View data with what the digest (digest.ts) renders it from, all from the one snapshot. */
-export interface ViewDataRead {
+export interface ViewDataRead<P = undefined> {
   data: ViewData
   tree: ViewTree
   hubId: string
   tz: string
   /** The snapshot's clock (`now()`) in epoch milliseconds, as `is_stale` reads it (D69). */
   nowMs: number
+  /** The request's deadline, on `performance.now()`'s clock, for reads that follow. */
+  deadline: number
+  /** What `prelude` answered. */
+  prelude: P
 }
+
+/**
+ * Reads run after the tree is read and before the blocks, under the request's deadline: the
+ * statement timeout is what is left of it, and running out is 503 `timeout`.
+ */
+export type ViewDataPrelude<P> = (trx: Trx, tree: ViewTree, hubId: string) => Promise<P>
 
 /**
  * The folder's view data for `me`, in its snapshot transaction. 404 for a hidden or missing
@@ -503,13 +513,13 @@ export async function viewData(
  * `viewData`, with the tree it answered and its clock. Without `version` it reads the view as
  * it is (the digest, D86); with one, a tree that moved is 409 `stale`.
  */
-export async function readViewData(
+export async function readViewData<P = undefined>(
   trx: Trx,
   workspaceId: string,
   me: Subject,
   request: ViewDataRequest,
-  options: ViewDataOptions = {},
-): Promise<ViewDataRead> {
+  options: ViewDataOptions & { prelude?: ViewDataPrelude<P> } = {},
+): Promise<ViewDataRead<P>> {
   const started = performance.now()
   const folder = await folderRef(trx, workspaceId, request.folderId)
   await checkHub(trx, workspaceId, me, folder.hub_id, 'hub.read', 'Folder')
@@ -548,6 +558,20 @@ export async function readViewData(
     sql`SELECT set_config('statement_timeout', ${String(Math.max(1, Math.floor(run.deadline - performance.now())))}, true)`.execute(
       trx,
     )
+
+  let prelude = undefined as P
+  if (options.prelude) {
+    if (elapsedOut(run)) throw new HttpError('timeout', 'The view data deadline has passed')
+    await limitStatements()
+    try {
+      prelude = await options.prelude(trx, tree, folder.hub_id)
+    } catch (error) {
+      if (sqlState(error) === '57014') {
+        throw new HttpError('timeout', 'The view data deadline has passed')
+      }
+      throw error
+    }
+  }
 
   const dataBlocks = [...walkBlocks(tree.root)]
     .map(({ block }) => block)
@@ -625,5 +649,7 @@ export async function readViewData(
     hubId: folder.hub_id,
     tz,
     nowMs: clock[0]?.now_ms ?? Date.now(),
+    deadline: run.deadline,
+    prelude,
   }
 }

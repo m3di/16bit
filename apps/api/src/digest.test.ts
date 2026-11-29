@@ -16,7 +16,9 @@ import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { applySeed } from './demo-seed.ts'
 import { DEV_OWNER } from './dev-accounts.ts'
-import { capDigest } from './digest.ts'
+import { loadSubject } from './access.ts'
+import { withScope } from './db/scope.ts'
+import { capDigest, readTargets } from './digest.ts'
 import { applyProjectSeed, PARCEL_HUB, projectIds } from './project-seed.ts'
 
 // The digest (#319, D86): the seeded Parcel Tracker hub's views as Markdown, from the view data
@@ -296,19 +298,35 @@ describe('the route', () => {
     expect(utf8ByteLength(wide.markdown)).toBeLessThanOrEqual(MAX_DIGEST_BYTES)
     const shown = wide.markdown.split('\n\n')
     expect(shown[0]).toBe('# Wide')
-    // Only whole blocks, as many as fit: one more would pass the cap.
-    expect(shown.slice(1).every((b) => b.trim() === text)).toBe(true)
-    const fit = shown.length - 1
-    expect(fit).toBe(7)
+    // Only whole blocks, as many as fit, then the line saying it was cut.
+    expect(shown.at(-1)).toBe('… (cut at 32 KiB)\n')
+    const blocksShown = shown.slice(1, -1)
+    expect(blocksShown.every((b) => b === text)).toBe(true)
+    expect(blocksShown).toHaveLength(7)
+    // One more block would pass the cap.
     expect(utf8ByteLength(`${wide.markdown}\n${text}\n`)).toBeGreaterThan(MAX_DIGEST_BYTES)
   })
 
-  it('caps exactly at the byte limit, never past it', () => {
-    // 'ab\n\ncd\n' is 7 bytes.
-    expect(capDigest(['ab', 'cd'], 7)).toEqual({ markdown: 'ab\n\ncd\n', truncated: false })
-    expect(capDigest(['ab', 'cd'], 6)).toEqual({ markdown: 'ab\n', truncated: true })
-    expect(capDigest(['é'], 2)).toEqual({ markdown: '', truncated: true })
-    expect(capDigest(['é'], 3)).toEqual({ markdown: 'é\n', truncated: false })
+  it('caps exactly at the byte limit, never past it, and says where it cut', () => {
+    const a = 'a'.repeat(500)
+    const b = 'b'.repeat(600)
+    // Fits to the byte: 1,023 characters and the last newline.
+    expect(capDigest(['a'.repeat(1023)], 1024)).toEqual({
+      markdown: `${'a'.repeat(1023)}\n`,
+      truncated: false,
+    })
+    // Cut: the whole blocks that leave room for the cut line, then the cut line.
+    const cut = capDigest([a, b], 1024)
+    expect(cut).toEqual({ markdown: `${a}\n\n… (cut at 1 KiB)\n`, truncated: true })
+    expect(utf8ByteLength(cut.markdown)).toBeLessThanOrEqual(1024)
+    // A first block too big for the cap leaves only the cut line.
+    expect(capDigest(['a'.repeat(1024)], 1024)).toEqual({
+      markdown: '… (cut at 1 KiB)\n',
+      truncated: true,
+    })
+    // Bytes, not characters: 'é' is 2 bytes.
+    expect(capDigest(['é'.repeat(511)], 1024).truncated).toBe(false)
+    expect(capDigest(['é'.repeat(512)], 1024).truncated).toBe(true)
   })
 
   it('shares the in-flight count with view data and aggregates (D83)', async () => {
@@ -414,21 +432,117 @@ describe('the route', () => {
     }
   }, 30_000)
 
-  it('says when blocks ran out of time or past the item cap', async () => {
+  it('reads its names under the deadline too: none left is 503 timeout', async () => {
     const late = buildApp({ db: appDb, viewDataDeadlineMs: 0 })
-    const capped = buildApp({ db: appDb, viewDataMaxItems: 3 })
     try {
-      const timedOut = (await digest('sara', F.home, '', late)).markdown
+      const res = await call('sara', `/folders/${F.home}/view/digest`, 'GET', undefined, late)
+      expect(res.statusCode).toBe(503)
+      expect(res.json()).toMatchObject({ error: 'timeout' })
+    } finally {
+      await late.close()
+    }
+  })
+
+  it('says when blocks ran out of time, within the one deadline', async () => {
+    const short = buildApp({ db: appDb, viewDataDeadlineMs: 400 })
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let locked: () => void = () => undefined
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    // Every block reads items and waits on this; the names don't read items, so they are read.
+    const lock = db.transaction().execute(async (trx) => {
+      await sql`LOCK TABLE item IN ACCESS EXCLUSIVE MODE`.execute(trx)
+      locked()
+      await held
+    })
+    try {
+      await isLocked
+      const started = performance.now()
+      const timedOut = (await digest('sara', F.home, '', short)).markdown
+      expect(performance.now() - started).toBeLessThan(1_500)
+      expect(timedOut).toContain('# Parcel Tracker v2')
       expect(timedOut).toContain('Sprint day: could not load in time.')
       expect(timedOut).toContain('List "current-work-list": could not load in time.')
       expect(timedOut).toContain('Items done per epic: could not load in time.')
+    } finally {
+      release()
+      await lock
+      await short.close()
+    }
+  }, 30_000)
+
+  it('names relation targets in what is left of the deadline, else falls back to IDs', async () => {
+    const pt232 = await itemId('Courier app loses the session on rotate')
+    const sara = async (trx: Kysely<Database>) => {
+      const subject = await loadSubject(trx, WS, 'sara')
+      if (!subject) throw new Error('no sara')
+      return subject
+    }
+    const read = (deadline: () => number) =>
+      withScope(
+        appDb,
+        { workspaceId: WS, principalId: 'sara' },
+        async (trx) =>
+          readTargets(trx, WS, await sara(trx), { ids: [pt232], hubs: new Set() }, deadline()),
+        { snapshot: true },
+      )
+    expect((await read(() => performance.now() + 5_000))?.targets.get(pt232)).toBe(
+      'Courier app loses the session on rotate',
+    )
+    // No time left: no read at all.
+    expect(await read(() => performance.now() - 1)).toBeNull()
+    // The read runs out of time while it waits: null, and the snapshot is still usable.
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let locked: () => void = () => undefined
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    const lock = db.transaction().execute(async (trx) => {
+      await sql`LOCK TABLE item IN ACCESS EXCLUSIVE MODE`.execute(trx)
+      locked()
+      await held
+    })
+    try {
+      await isLocked
+      const outOfTime = await withScope(
+        appDb,
+        { workspaceId: WS, principalId: 'sara' },
+        async (trx) => {
+          const named = await readTargets(
+            trx,
+            WS,
+            await sara(trx),
+            { ids: [pt232], hubs: new Set() },
+            performance.now() + 200,
+          )
+          const { rows } = await sql<{ ok: number }>`SELECT 1 AS ok`.execute(trx)
+          return { named, ok: rows[0]?.ok }
+        },
+        { snapshot: true },
+      )
+      expect(outOfTime).toEqual({ named: null, ok: 1 })
+    } finally {
+      release()
+      await lock
+    }
+  }, 30_000)
+
+  it('says when blocks ran past the item cap', async () => {
+    const capped = buildApp({ db: appDb, viewDataMaxItems: 3 })
+    try {
       const full = (await digest('sara', F.home, '', capped)).markdown
       expect(full).toContain(
         'List "current-work-list": could not load; the page holds too many items.',
       )
       expect(full).toContain('Points done: 16 of 34')
     } finally {
-      await late.close()
       await capped.close()
     }
   })
@@ -667,6 +781,150 @@ Day: ${start === today ? '1 of 1' : 'outside its dates'}
 
 Table "broken": needs fixing (Folder "nope" is not a folder of this hub).
 `)
+  })
+
+  it('shows a relation into a hub the reader has no grant on as No access, and nothing of it', async () => {
+    // An item of the Product hub, where Sara holds no grant.
+    const hidden = await db
+      .selectFrom('item')
+      .select(['id', 'values'])
+      .where('workspace_id', '=', WS)
+      .where('hub_id', '=', 'product')
+      .orderBy('id')
+      .executeTakeFirstOrThrow()
+    const title = (hidden.values as Record<string, unknown>)['product-title']
+    expect(typeof title).toBe('string')
+    expect((await call('sara', `/items/${hidden.id}`)).statusCode).toBe(404)
+    // A cross-hub relation on the Backlog (D11), and one task pointing into Product.
+    await db
+      .insertInto('attribute')
+      .values({
+        workspace_id: WS,
+        id: 'parcel-product',
+        hub_id: HUB,
+        name: 'Product item',
+        type: 'relation',
+        config: JSON.stringify({ targetHubId: 'product', crossHub: true, multiple: false }),
+      })
+      .execute()
+    await db
+      .insertInto('folder_attribute')
+      .values({
+        workspace_id: WS,
+        hub_id: HUB,
+        folder_id: F.backlog,
+        attribute_id: 'parcel-product',
+        position: 98,
+      })
+      .execute()
+    const pt232 = await itemId('Courier app loses the session on rotate')
+    await sql`
+      UPDATE item SET values = values || jsonb_build_object('parcel-product', jsonb_build_array(${hidden.id}::text))
+      WHERE workspace_id = ${WS} AND id = ${pt232}
+    `.execute(db)
+    const backlog = (await digest('sara', F.backlog)).markdown
+    const row = backlog.split('\n').find((l) => l.startsWith('- PT-232 '))
+    expect(row).toContain('· Product item: No access')
+    expect(backlog).not.toContain(String(title))
+    expect(backlog).not.toContain(hidden.id)
+    // Ivy views both hubs: she gets its title.
+    expect((await digest('ivy', F.backlog)).markdown).toContain(`Product item: ${String(title)}`)
+  })
+
+  it('keeps authored names and labels on one line, starting no Markdown structure', async () => {
+    // A hub admin's names: line breaks, a table pipe and leading markers.
+    await sql`
+      UPDATE attribute SET name = ${'Ty|pe\n## Fake'},
+        config = jsonb_set(config, '{options,2,label}', to_jsonb(${'Chore\n- forged row'}::text))
+      WHERE workspace_id = ${WS} AND id = ${A.type}
+    `.execute(db)
+    await putView(
+      F.epics,
+      [
+        {
+          id: 'n',
+          type: 'number',
+          config: {
+            kind: 'aggregate',
+            label: '# Chores',
+            binding: {
+              folderId: F.backlog,
+              where: { attribute: A.type, op: 'eq', value: 'chore' },
+            },
+            value: { fn: 'count' },
+          },
+        },
+        {
+          id: 'bars',
+          type: 'chart',
+          config: {
+            kind: 'bars',
+            binding: {
+              folderId: F.backlog,
+              where: { attribute: A.type, op: 'eq', value: 'chore' },
+            },
+            groupBy: { attribute: A.type },
+            measures: [{ fn: 'count' }],
+          },
+        },
+        {
+          id: 'lst',
+          type: 'list',
+          config: {
+            binding: {
+              folderId: F.backlog,
+              where: { attribute: A.type, op: 'eq', value: 'chore' },
+              sort: [{ attribute: A.rank }],
+            },
+            fields: [{ attribute: A.type }, { attribute: A.points, emptyText: '?\n# x' }],
+          },
+        },
+        {
+          id: 'brd',
+          type: 'board',
+          config: {
+            binding: {
+              folderId: F.backlog,
+              where: { attribute: A.type, op: 'eq', value: 'chore' },
+            },
+            column: {
+              attribute: A.stage,
+              options: [{ option: 'in-qa', emptyText: '> Nothing\nhere' }],
+            },
+          },
+        },
+        {
+          id: 't',
+          type: 'text',
+          config: { text: '# not a heading\n- not a list\n1. not ordered' },
+        },
+      ],
+      'Labels',
+    )
+    const md = (await digest('sara', F.epics)).markdown
+    expect(md).toBe(`# Labels
+
+\\# Chores: 2
+
+| Ty\\|pe ## Fake | Value |
+|---|---|
+| Chore - forged row | 2 |
+
+- PT-228 Rate limit the public API · Ty|pe ## Fake: Chore - forged row · Points: 3
+- PT-216 Review the live map PR · Ty|pe ## Fake: Chore - forged row · Points: ? # x
+
+## In QA (0)
+\\> Nothing here
+
+\\# not a heading
+\\- not a list
+1\\. not ordered
+`)
+    // No line the names wrote starts a heading, a list item or a table row of its own.
+    for (const line of md.split('\n')) {
+      expect(line.startsWith('## Fake')).toBe(false)
+      expect(line.startsWith('- forged')).toBe(false)
+    }
   })
 
   it('marks dates past freshFor stale, and shows times in the reader zone', async () => {

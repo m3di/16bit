@@ -16,8 +16,10 @@ import {
   type RichTextDoc,
   type Subject,
 } from '@16bit/core'
-import type { Transaction } from 'kysely'
+import { sql, type Transaction } from 'kysely'
+import { readableHubs } from './access.ts'
 import type { Database } from './db/database.ts'
+import { sqlState } from './http.ts'
 import { folderDefinitions } from './items.ts'
 import { toAttribute } from './mappers.ts'
 import { readViewData, type ViewDataOptions } from './view-data.ts'
@@ -41,8 +43,16 @@ import { readViewData, type ViewDataOptions } from './view-data.ts'
 // - a date past its attribute's `freshFor` gets " (stale)" (D69), by the snapshot's clock.
 //
 // Actors are their principal IDs, never names: the digest answers agents, who never read the
-// member list (ROLES.md, D80). Each block is one chunk; past `MAX_DIGEST_BYTES` of UTF-8 the
-// digest ends after the last whole chunk that fits, with `truncated`.
+// member list (ROLES.md, D80). Every name or label a hub admin wrote (attribute, option, block
+// label, empty text) passes `label`, so none can break a line or start Markdown structure; text
+// blocks keep their lines, each with a leading marker escaped. Each block is one chunk; past
+// `MAX_DIGEST_BYTES` of UTF-8 the digest ends after the last whole chunk that fits, with
+// `truncated` and a last line saying so.
+//
+// The names come from the same snapshot, under the same deadline: the hub's attributes, prefix
+// and title attribute, the folder's name and the tables' columns before the blocks run (view
+// data's `prelude`); the titles of relation targets the blocks didn't expand after them, in
+// what is left of the deadline. If that read runs out, those targets show their IDs.
 
 type Trx = Transaction<Database>
 
@@ -86,6 +96,11 @@ interface Context {
 }
 
 const oneLine = (text: string) => text.replace(/\s+/g, ' ').trim()
+/** A backslash before a Markdown marker at the start of a line (`#`, `-`, `>`, `|`, `1.` ...). */
+const escapeLead = (line: string) =>
+  line.replace(/^(\s*)([#>|*+\-=~`_])/, '$1\\$2').replace(/^(\s*)(\d+)([.)])/, '$1$2\\$3')
+/** Any authored name or label, as it reaches the output: one line, no leading marker. */
+const label = (text: string) => escapeLead(oneLine(text))
 const clip = (text: string) =>
   text.length > MAX_VALUE_CHARS ? `${text.slice(0, MAX_VALUE_CHARS - 1)}…` : text
 const cell = (text: string) => text.replace(/\|/g, '\\|')
@@ -146,7 +161,8 @@ function linkedText(id: string, linked: Record<string, LinkedItem> | undefined, 
   if (l?.access === 'none') return 'No access'
   if (l?.access === 'read') {
     const hub = ctx.hubs.get(l.item.hubId)
-    return titleOf(l.item, hub) || keyOf(l.item, hub)
+    // A hub not named in time (the target read ran out): the item's ID.
+    return hub ? titleOf(l.item, hub) || keyOf(l.item, hub) : l.item.id
   }
   return ctx.targets.get(id) ?? id
 }
@@ -174,10 +190,10 @@ function valueText(
       return typeof value === 'string' ? dateText(attribute, value, ctx) : undefined
     case 'select':
       return typeof value === 'string'
-        ? attributeTypes.select.render(value, attribute.config)
+        ? label(attributeTypes.select.render(value, attribute.config))
         : undefined
     case 'multi_select':
-      return attributeTypes.multi_select.render(list, attribute.config)
+      return label(attributeTypes.multi_select.render(list, attribute.config))
     case 'auto_id':
       return typeof value === 'number'
         ? attributeTypes.auto_id.render(value, attribute.config)
@@ -205,8 +221,8 @@ function row(
     if (f.attribute === ctx.hub.titleAttributeId) continue
     const a = ctx.attributes.get(f.attribute)
     if (!a) continue
-    const text = valueText(a, item.values[a.id], ctx, linked) ?? f.emptyText
-    if (text !== undefined) parts.push(`${a.name}: ${text}`)
+    const text = valueText(a, item.values[a.id], ctx, linked) ?? (f.emptyText && label(f.emptyText))
+    if (text !== undefined) parts.push(`${label(a.name)}: ${text}`)
   }
   return `- ${parts.join(' · ')}`
 }
@@ -220,16 +236,16 @@ function groupLabel(key: AggregateGroupKey, attribute: Attribute | undefined, ct
     case 'all':
       return ''
     case 'empty':
-      return attribute ? `No ${attribute.name.toLowerCase()}` : 'No value'
+      return attribute ? `No ${label(attribute.name.toLowerCase())}` : 'No value'
     case 'no_access':
       return 'Items you cannot see'
     case 'other':
       return 'Other'
     case 'value': {
-      if (key.label) return oneLine(key.label)
+      if (key.label) return label(key.label)
       if (!attribute) return String(key.value)
       if (typeof key.value === 'boolean') {
-        return key.value ? attribute.name : `Not ${attribute.name.toLowerCase()}`
+        return key.value ? label(attribute.name) : `Not ${label(attribute.name.toLowerCase())}`
       }
       if (attribute.type === 'date') return String(key.value).slice(0, 10)
       if (attribute.type === 'actor' || attribute.type === 'relation') return String(key.value)
@@ -251,7 +267,7 @@ const plural = (n: number, one: string, many: string) => (n === 1 ? one : many)
 /** A measure as a group heading says it ("19 points", "1 without points"). */
 function measureText(measure: Measure, value: MeasureValue | undefined, ctx: Context): string {
   const a = measure.attribute ? ctx.attributes.get(measure.attribute) : undefined
-  const name = a?.name.toLowerCase() ?? ''
+  const name = a ? label(a.name.toLowerCase()) : ''
   if (value === null || value === undefined) {
     return measure.fn === 'sum' || measure.fn === 'avg' ? `No ${name}` : ''
   }
@@ -332,8 +348,8 @@ const TYPE_NAMES: Record<string, string> = {
 
 /** How a status line names its block: its label, else its type and ID. */
 function blockName(block: Block): string {
-  const label = (block.config as { label?: string }).label
-  return label ?? `${TYPE_NAMES[block.type] ?? block.type} ${quote(block.id)}`
+  const own = (block.config as { label?: string }).label
+  return own ? label(own) : `${TYPE_NAMES[block.type] ?? block.type} ${quote(block.id)}`
 }
 
 /** One line for a block that is not `ok`. */
@@ -404,13 +420,13 @@ function dataBlock(block: Block, status: BlockStatus | undefined, outline: numbe
         const answer = data.columns.find((c) => c.option === col.option)
         const items = answer?.items ?? []
         const total = answer?.total ?? items.length
-        const label =
+        const name =
           attribute?.type === 'select'
             ? (attribute.config.options.find((o) => o.id === col.option)?.label ?? col.option)
             : col.option
-        lines.push(heading(outline + 1, `${label} (${number.format(total)})`))
+        lines.push(heading(outline + 1, `${label(name)} (${number.format(total)})`))
         if (items.length === 0) {
-          lines.push(col.emptyText ?? block.config.emptyText ?? 'Nothing here.')
+          lines.push(label(col.emptyText ?? block.config.emptyText ?? 'Nothing here.'))
         } else {
           lines.push(...items.map((item) => row(item, fields, ctx, data.linked)))
           lines.push(...more(total, items.length))
@@ -423,30 +439,30 @@ function dataBlock(block: Block, status: BlockStatus | undefined, outline: numbe
     case 'number': {
       const c = block.config
       if (c.kind === 'days' && data.kind === 'days') {
-        const label = c.label ?? 'Day'
-        if (data.of === null) return `${label}: no dates`
-        if (data.day === null) return `${label}: outside its dates`
-        return `${label}: ${number.format(data.day)} of ${number.format(data.of)}`
+        const name = label(c.label ?? 'Day')
+        if (data.of === null) return `${name}: no dates`
+        if (data.day === null) return `${name}: outside its dates`
+        return `${name}: ${number.format(data.day)} of ${number.format(data.of)}`
       }
       if (c.kind === 'aggregate' && data.kind === 'aggregate') {
         const a = c.value.attribute ? ctx.attributes.get(c.value.attribute) : undefined
-        const label = c.label ?? a?.name ?? 'Items'
+        const name = label(c.label ?? a?.name ?? 'Items')
         const values = data.groups[0]?.values ?? []
-        if (values[0] === null || values[0] === undefined) return `${label}: no value`
+        if (values[0] === null || values[0] === undefined) return `${name}: no value`
         const value = measureValue(c.value, values[0], ctx)
         return c.total
-          ? `${label}: ${value} of ${measureValue(c.total, values[1], ctx)}`
-          : `${label}: ${value}`
+          ? `${name}: ${value} of ${measureValue(c.total, values[1], ctx)}`
+          : `${name}: ${value}`
       }
       break
     }
     case 'chart': {
       const c = block.config
-      if (c.label) lines.push(`**${oneLine(c.label)}**`, '')
+      if (c.label) lines.push(`**${oneLine(c.label).replace(/\*/g, '\\*')}**`, '')
       if (c.kind === 'bars' && data.kind === 'aggregate') {
         const attribute = ctx.attributes.get(c.groupBy.attribute)
         if (data.groups.length === 0) return [...lines, 'No items.'].join('\n')
-        lines.push(`| ${cell(attribute?.name ?? 'Group')} | Value |`, '|---|---|')
+        lines.push(`| ${cell(label(attribute?.name ?? 'Group'))} | Value |`, '|---|---|')
         for (const g of data.groups) {
           const values = c.measures.map((m, i) => measureValue(m, g.values[i], ctx))
           lines.push(`| ${cell(groupLabel(g.key, attribute, ctx))} | ${values.join(' of ')} |`)
@@ -475,7 +491,7 @@ function dataBlock(block: Block, status: BlockStatus | undefined, outline: numbe
       const fields = block.config.fields.flatMap((id) => {
         const a = ctx.attributes.get(id)
         if (!a) return []
-        return [`${a.name}: ${valueText(a, item.values[id], ctx, data.linked) ?? 'Empty'}`]
+        return [`${label(a.name)}: ${valueText(a, item.values[id], ctx, data.linked) ?? 'Empty'}`]
       })
       return block.config.layout === 'inline'
         ? fields.join(' · ')
@@ -510,7 +526,15 @@ function render(root: Block, blocks: Record<string, BlockStatus>, ctx: Context):
         )
         break
       case 'text':
-        chunks.push(block.config.text.trim())
+        // Plain text (D77): its lines kept, none able to start a heading, list or table.
+        chunks.push(
+          block.config.text
+            .trim()
+            .split(/\r?\n/)
+            .map((line) => escapeLead(line.trimEnd()))
+            .join('\n')
+            .replace(/\n{2,}/g, '\n'),
+        )
         break
       default:
         // Every other type is a data block (`BLOCK_TYPES`).
@@ -523,57 +547,104 @@ function render(root: Block, blocks: Record<string, BlockStatus>, ctx: Context):
   return chunks
 }
 
-/** The chunks joined, ending after the last whole chunk within `MAX_DIGEST_BYTES`. */
+/** The last line of a digest that was cut. */
+export const cutLine = (maxBytes: number) => `… (cut at ${String(maxBytes / 1024)} KiB)`
+
+/**
+ * The chunks joined, ending after the last whole chunk within `maxBytes` of UTF-8. A cut digest
+ * ends with `cutLine` too, within the same bytes; one oversized chunk (a long table) ends the
+ * digest before it.
+ */
 export function capDigest(
   chunks: readonly string[],
   maxBytes: number = MAX_DIGEST_BYTES,
 ): { markdown: string; truncated: boolean } {
-  let markdown = ''
-  let bytes = 0
-  for (const chunk of chunks) {
-    const piece = `${chunk}\n\n`
-    const size = utf8ByteLength(piece)
-    // The last chunk's trailing blank line is trimmed below, so it may end at the cap exactly.
-    if (bytes + size - 1 > maxBytes)
-      return { markdown: markdown.replace(/\n+$/, '\n'), truncated: true }
-    markdown += piece
-    bytes += size
+  const fit = (limit: number) => {
+    let markdown = ''
+    let bytes = 0
+    for (const chunk of chunks) {
+      const piece = `${chunk}\n\n`
+      const size = utf8ByteLength(piece)
+      // The last chunk's trailing blank line is trimmed, so it may end at the limit exactly.
+      if (bytes + size - 1 > limit) return { markdown, cut: true }
+      markdown += piece
+      bytes += size
+    }
+    return { markdown, cut: false }
   }
-  return { markdown: markdown.replace(/\n+$/, '\n'), truncated: false }
+  const whole = fit(maxBytes)
+  if (!whole.cut) return { markdown: whole.markdown.replace(/\n+$/, '\n'), truncated: false }
+  const cut = `${cutLine(maxBytes)}\n`
+  // Room for the cut line after the last chunk's blank line.
+  const part = fit(maxBytes - utf8ByteLength(cut) - 1)
+  const markdown = utf8ByteLength(part.markdown + cut) <= maxBytes ? part.markdown + cut : ''
+  return { markdown, truncated: true }
 }
 
-/** The context rendering needs, read in the view data's snapshot. */
-async function context(
-  trx: Trx,
-  workspaceId: string,
-  folderId: string,
-  read: Awaited<ReturnType<typeof readViewData>>,
-): Promise<Context> {
-  const hubRow = (row: { id_prefix: string; title_attribute_id: string | null }): HubRef => ({
-    idPrefix: row.id_prefix,
-    titleAttributeId: row.title_attribute_id,
-  })
-  const attributes = await trx
-    .selectFrom('attribute')
-    .selectAll()
-    .where('workspace_id', '=', workspaceId)
-    .where('hub_id', '=', read.hubId)
-    .orderBy('id')
-    .limit(MAX_HUB_ATTRIBUTES)
-    .execute()
-  const byId = new Map(attributes.map((row) => [row.id, toAttribute(row)]))
-  const relations = [...byId.values()].filter((a) => a.type === 'relation').map((a) => a.id)
+/** Names read before the blocks run: the folder, the hub, its attributes, the tables' columns. */
+interface Names {
+  folderName: string
+  hub: HubRef
+  attributes: Map<string, Attribute>
+  columns: Map<string, Attribute[]>
+}
 
-  const linkedHubs = new Set<string>()
-  const tables = new Set<string>()
-  const unexpanded = new Set<string>()
-  for (const status of Object.values(read.data.blocks)) {
+const hubRow = (row: { id_prefix: string; title_attribute_id: string | null }): HubRef => ({
+  idPrefix: row.id_prefix,
+  titleAttributeId: row.title_attribute_id,
+})
+
+/** `readViewData`'s prelude: under the deadline, before the blocks (view-data.ts). */
+const readNames =
+  (workspaceId: string, folderId: string) =>
+  async (trx: Trx, tree: { root: Block }, hubId: string): Promise<Names> => {
+    const folders = await trx
+      .selectFrom('folder')
+      .select(['id', 'name', 'id_prefix', 'title_attribute_id'])
+      .where('workspace_id', '=', workspaceId)
+      .where('id', 'in', [...new Set([folderId, hubId])])
+      .execute()
+    const attributes = await trx
+      .selectFrom('attribute')
+      .selectAll()
+      .where('workspace_id', '=', workspaceId)
+      .where('hub_id', '=', hubId)
+      .orderBy('id')
+      .limit(MAX_HUB_ATTRIBUTES)
+      .execute()
+    const tables = new Set<string>()
+    const walk = (block: Block) => {
+      if (block.type === 'table') tables.add(block.config.binding.folderId)
+      for (const child of block.children ?? []) walk(child)
+    }
+    walk(tree.root)
+    // At most `MAX_VIEW_DATA_BLOCKS` tables.
+    const columns = new Map<string, Attribute[]>()
+    for (const id of tables) {
+      columns.set(
+        id,
+        (await folderDefinitions(trx, workspaceId, id)).map((d) => d.attribute),
+      )
+    }
+    const hub = folders.find((f) => f.id === hubId)
+    return {
+      folderName: folders.find((f) => f.id === folderId)?.name ?? '',
+      hub: hub ? hubRow(hub) : { idPrefix: '', titleAttributeId: null },
+      attributes: new Map(attributes.map((row) => [row.id, toAttribute(row)])),
+      columns,
+    }
+  }
+
+/** Relation targets the blocks didn't expand, and the hubs of every linked item. */
+function wantedTargets(blocks: Record<string, BlockStatus>, attributes: Map<string, Attribute>) {
+  const relations = [...attributes.values()].filter((a) => a.type === 'relation').map((a) => a.id)
+  const hubs = new Set<string>()
+  const ids = new Set<string>()
+  for (const status of Object.values(blocks)) {
     if (status.status !== 'ok') continue
     const data = status.data
     const linked = 'linked' in data ? (data.linked ?? {}) : {}
-    for (const l of Object.values(linked)) {
-      if (l.access === 'read') linkedHubs.add(l.item.hubId)
-    }
+    for (const l of Object.values(linked)) if (l.access === 'read') hubs.add(l.item.hubId)
     const items =
       data.kind === 'items'
         ? data.items
@@ -586,67 +657,83 @@ async function context(
       for (const id of relations) {
         const value = item.values[id]
         if (!Array.isArray(value)) continue
-        for (const target of value) if (!(target in linked)) unexpanded.add(target)
+        for (const target of value) if (!(target in linked)) ids.add(target)
       }
     }
   }
-  // At most MAX_VIEW_DATA_ITEMS rows, each with a few relation values: bounded, and capped.
-  const looked = [...unexpanded].slice(0, MAX_TARGETS)
-  const targetRows =
-    looked.length === 0
-      ? []
-      : await trx
-          .selectFrom('item')
-          .select(['id', 'hub_id', 'seq_id', 'values'])
-          .where('workspace_id', '=', workspaceId)
-          .where('id', 'in', looked)
-          .execute()
-  for (const t of targetRows) linkedHubs.add(t.hub_id)
-  const walk = (block: Block) => {
-    if (block.type === 'table') tables.add(block.config.binding.folderId)
-    for (const child of block.children ?? []) walk(child)
-  }
-  walk(read.tree.root)
-  linkedHubs.add(read.hubId)
+  return { ids: [...ids].slice(0, MAX_TARGETS), hubs }
+}
 
-  const folders = await trx
-    .selectFrom('folder')
-    .select(['id', 'name', 'id_prefix', 'title_attribute_id'])
-    .where('workspace_id', '=', workspaceId)
-    .where('id', 'in', [...new Set([folderId, ...linkedHubs])])
-    .execute()
-  const hubs = new Map(folders.filter((f) => linkedHubs.has(f.id)).map((f) => [f.id, hubRow(f)]))
-  // Links are removed with their target (D7), so one not read here is one the caller can't see.
-  const targets = new Map(looked.map((id) => [id, 'No access']))
-  for (const [id, text] of targetRows.map((t) => {
-    const item = { seqId: t.seq_id, values: t.values }
-    const hub = hubs.get(t.hub_id)
-    return [t.id, titleOf(item, hub) || keyOf(item, hub)] as const
-  })) {
-    targets.set(id, text)
+/**
+ * The titles of relation targets `ids` and the refs of hubs `hubs`, read as `me` in what is
+ * left of the deadline, in a savepoint. A target outside the hubs `me` may read is "No access",
+ * as `linked` says it (`readableHubs`, on top of row-level security). Past the deadline, or
+ * when the read runs out of it, `null`: the targets then show their IDs.
+ */
+export async function readTargets(
+  trx: Trx,
+  workspaceId: string,
+  me: Subject,
+  wanted: { ids: readonly string[]; hubs: ReadonlySet<string> },
+  deadline: number,
+): Promise<{ targets: Map<string, string>; hubs: Map<string, HubRef> } | null> {
+  if (wanted.ids.length === 0 && wanted.hubs.size === 0) {
+    return { targets: new Map(), hubs: new Map() }
   }
-  const columns = new Map<string, Attribute[]>()
-  for (const id of tables) {
-    columns.set(
-      id,
-      (await folderDefinitions(trx, workspaceId, id)).map((d) => d.attribute),
-    )
-  }
-  return {
-    folderName: folders.find((f) => f.id === folderId)?.name ?? '',
-    hub: hubs.get(read.hubId) ?? { idPrefix: '', titleAttributeId: null },
-    hubs,
-    attributes: byId,
-    columns,
-    targets,
-    tz: read.tz,
-    nowMs: read.nowMs,
+  const left = Math.floor(deadline - performance.now())
+  if (left <= 0) return null
+  const { rows } = await sql<{ timeout: string }>`
+    SELECT current_setting('statement_timeout') AS timeout
+  `.execute(trx)
+  const restore = () =>
+    sql`SELECT set_config('statement_timeout', ${rows[0]?.timeout ?? '0'}, true)`.execute(trx)
+  await sql`SAVEPOINT digest_targets`.execute(trx)
+  try {
+    await sql`SELECT set_config('statement_timeout', ${String(left)}, true)`.execute(trx)
+    const items =
+      wanted.ids.length === 0
+        ? []
+        : await trx
+            .selectFrom('item')
+            .select(['id', 'hub_id', 'seq_id', 'values'])
+            .where('workspace_id', '=', workspaceId)
+            .where('id', 'in', [...wanted.ids])
+            .execute()
+    const hubIds = [...new Set([...wanted.hubs, ...items.map((t) => t.hub_id)])]
+    const readable = await readableHubs(trx, workspaceId, me, hubIds)
+    const folders =
+      readable.size === 0
+        ? []
+        : await trx
+            .selectFrom('folder')
+            .select(['id', 'id_prefix', 'title_attribute_id'])
+            .where('workspace_id', '=', workspaceId)
+            .where('id', 'in', [...readable])
+            .execute()
+    await sql`RELEASE SAVEPOINT digest_targets`.execute(trx)
+    await restore()
+    const hubs = new Map(folders.map((f) => [f.id, hubRow(f)]))
+    // Links are removed with their target (D7), so one not read here is one `me` can't see.
+    const targets = new Map(wanted.ids.map((id) => [id, 'No access']))
+    for (const t of items) {
+      const hub = hubs.get(t.hub_id)
+      if (!hub) continue
+      const item = { seqId: t.seq_id, values: t.values }
+      targets.set(t.id, titleOf(item, hub) || keyOf(item, hub))
+    }
+    return { targets, hubs }
+  } catch (error) {
+    await sql`ROLLBACK TO SAVEPOINT digest_targets`.execute(trx)
+    await restore()
+    if (sqlState(error) === '57014') return null
+    throw error
   }
 }
 
 /**
  * The folder's digest for `me`, in its snapshot transaction: 404 for a hidden or missing
- * folder, 409 `stale` when `version` is given and the tree moved, 422 for an unknown `tz`.
+ * folder, 409 `stale` when `version` is given and the tree moved, 422 for an unknown `tz`, 503
+ * `timeout` if the deadline passes before the names are read.
  */
 export async function digest(
   trx: Trx,
@@ -655,8 +742,25 @@ export async function digest(
   request: DigestRequest,
   options: ViewDataOptions & { maxBytes?: number } = {},
 ): Promise<Digest> {
-  const read = await readViewData(trx, workspaceId, me, request, options)
-  const ctx = await context(trx, workspaceId, request.folderId, read)
+  const read = await readViewData(trx, workspaceId, me, request, {
+    ...options,
+    prelude: readNames(workspaceId, request.folderId),
+  })
+  const names = read.prelude
+  const named = await readTargets(
+    trx,
+    workspaceId,
+    me,
+    wantedTargets(read.data.blocks, names.attributes),
+    read.deadline,
+  )
+  const ctx: Context = {
+    ...names,
+    hubs: new Map([[read.hubId, names.hub], ...(named?.hubs ?? [])]),
+    targets: named?.targets ?? new Map<string, string>(),
+    tz: read.tz,
+    nowMs: read.nowMs,
+  }
   const { markdown, truncated } = capDigest(
     render(read.tree.root, read.data.blocks, ctx),
     options.maxBytes,
