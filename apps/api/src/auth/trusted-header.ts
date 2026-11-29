@@ -63,6 +63,10 @@ export function parseProxies(raw: string): BlockList {
   if (entries.length === 0) throw new Error('TRUSTED_PROXIES lists no address')
   for (const entry of entries) {
     const [address = '', prefix, extra] = entry.split('/')
+    // A zone (`fe80::1%eth0`) names an interface, not addresses a peer can come from.
+    if (address.includes('%')) {
+      throw new Error(`TRUSTED_PROXIES: zone IDs are not supported: ${entry}`)
+    }
     const family = isIP(address)
     if (family === 0 || extra !== undefined) {
       throw new Error(`TRUSTED_PROXIES: not an address or CIDR: ${entry}`)
@@ -80,6 +84,12 @@ export function parseProxies(raw: string): BlockList {
     // `0.0.0.0/0` or `::/0` would make every client the gateway, so anyone could sign in as
     // anyone by sending the header.
     if (bits === 0) throw new Error(`TRUSTED_PROXIES: ${entry} would trust every address`)
+    // IPv4 peers also match IPv6 entries as `::ffff:a.b.c.d`, so a range holding all of
+    // `::ffff:0:0/96` (`::/1`, `::ffff:0:0/95`, ...) trusts every IPv4 client just as `/0` does.
+    const shift = BigInt(width - bits)
+    if (family === 6 && bits <= 96 && toBigInt(address, 6) >> shift === IPV4_MAPPED >> shift) {
+      throw new Error(`TRUSTED_PROXIES: ${entry} would trust every IPv4 address`)
+    }
     // `10.0.0.5/8` is most likely a typo for one address; as a subnet it would widen trust.
     const hostBits = (1n << BigInt(width - bits)) - 1n
     if ((toBigInt(address, family) & hostBits) !== 0n) {
@@ -89,6 +99,9 @@ export function parseProxies(raw: string): BlockList {
   }
   return list
 }
+
+/** `::ffff:0:0`, where IPv4-mapped IPv6 addresses start. */
+const IPV4_MAPPED = 0xffffn << 32n
 
 /** An address as a number, for the host-bits check. `address` is already known to be valid. */
 function toBigInt(address: string, family: number): bigint {

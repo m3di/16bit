@@ -166,6 +166,12 @@ describe('settings', () => {
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: ' , ' }, 'no address'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '0.0.0.0/0' }, 'would trust every address'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.1,::/0' }, 'would trust every address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::ffff:0:0/96' }, 'every IPv4 address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::/1' }, 'every IPv4 address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::ffff:0:0/95' }, 'every IPv4 address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::/8' }, 'every IPv4 address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: 'fe80::%eth0/64' }, 'TRUSTED_PROXIES: zone IDs'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: 'fe80::1%eth0' }, 'TRUSTED_PROXIES: zone IDs'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.5/8' }, 'host bits set'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: 'fd00::1/8' }, 'host bits set'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::ffff:10.0.0.1/120' }, 'host bits set'],
@@ -177,12 +183,15 @@ describe('settings', () => {
     expect(() => trustedHeaderFromEnv(env)).toThrow(message)
   })
 
-  it('takes network addresses with any prefix but 0', () => {
+  it('takes network addresses unless they cover every address or every IPv4 address', () => {
     for (const list of [
       '10.0.0.0/8',
       '10.0.0.5/32',
       'fd00::/8',
+      '8000::/1',
       '::ffff:10.0.0.0/104',
+      // Half of IPv4: wide, but not every client.
+      '::ffff:0:0/97',
       '::1/128',
     ]) {
       expect(() => parseProxies(list), list).not.toThrow()
