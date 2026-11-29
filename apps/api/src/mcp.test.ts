@@ -1,4 +1,9 @@
-import { createdAgentKeySchema, MCP_TOOLS, MCP_WAVE_1_TOOLS } from '@16bit/core'
+import {
+  createdAgentKeySchema,
+  DEFAULT_CHANGES_LIMIT,
+  MCP_TOOLS,
+  MCP_WAVE_1_TOOLS,
+} from '@16bit/core'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { FastifyInstance } from 'fastify'
 import { sql, type Kysely } from 'kysely'
@@ -32,6 +37,8 @@ let ownerCookie: string
 let otherHubItem: string
 /** Headers of every `/v1` request the app served, for the header test. */
 const innerHeaders: Record<string, string | string[] | undefined>[] = []
+/** And their URLs, in the same order. */
+const innerUrls: string[] = []
 
 beforeAll(async () => {
   const test = await createTestDatabase()
@@ -44,7 +51,10 @@ beforeAll(async () => {
   editorKey = seeded.agentKey?.secret ?? ''
   app = buildApp({ db: appDb, mcp: { allowedHosts: [HOST] } })
   app.addHook('onRequest', (request, _reply, done) => {
-    if (request.url.startsWith('/v1/')) innerHeaders.push({ ...request.headers })
+    if (request.url.startsWith('/v1/')) {
+      innerHeaders.push({ ...request.headers })
+      innerUrls.push(request.url)
+    }
     done()
   })
   const row = await db
@@ -240,6 +250,14 @@ describe('tools', () => {
       const changes = await call(client, 'get_changes', { after: 0, limit: 3 })
       expect(changes.isError, changes.text).toBe(false)
       expect(changes.body).toMatchObject({ more: true, seq: expect.any(Number) as unknown })
+      // Without `limit`, the route gets the contract's default, which the SDK filled in.
+      const before = innerHeaders.length
+      const defaulted = await call(client, 'get_changes', { after: 0 })
+      expect(defaulted.isError, defaulted.text).toBe(false)
+      expect(innerUrls.slice(before)).toEqual([
+        `/v1/workspaces/${WS}/changes?after=0&limit=${String(DEFAULT_CHANGES_LIMIT)}`,
+      ])
+      expect((defaulted.body['changes'] as unknown[]).length).toBeGreaterThan(3)
     } finally {
       await client.close()
     }
@@ -576,6 +594,68 @@ describe('signing in to /mcp', () => {
     const session = await raw({ cookie: ownerCookie })
     expect(session.statusCode).toBe(401)
     expect(session.json()).toMatchObject({ error: 'unauthorized' })
+    // RFC 6750: a 401 names the scheme.
+    expect(session.headers['www-authenticate']).toBe('Bearer realm="16bit"')
+  })
+
+  it('refuses a revoked key and an expired key with 401', async () => {
+    const make = async (name: string) => {
+      const res = await app.inject({
+        method: 'POST',
+        url: `/v1/workspaces/${WS}/hubs/${HUB}/agent-keys`,
+        headers: { cookie: ownerCookie },
+        payload: { name, hubRole: 'editor' },
+      })
+      expect(res.statusCode, res.body).toBe(201)
+      return createdAgentKeySchema.parse(res.json())
+    }
+    const revoked = await make('mcp-revoked')
+    expect((await raw({ authorization: `Bearer ${revoked.secret}` })).statusCode).toBe(200)
+    const revoke = await app.inject({
+      method: 'POST',
+      url: `/v1/workspaces/${WS}/agent-keys/${revoked.key.id}/revoke`,
+      headers: { cookie: ownerCookie },
+    })
+    expect(revoke.statusCode, revoke.body).toBe(200)
+    const afterRevoke = await raw({ authorization: `Bearer ${revoked.secret}` })
+    expect(afterRevoke.statusCode).toBe(401)
+    expect(afterRevoke.json()).toMatchObject({ error: 'unauthorized' })
+
+    const expired = await make('mcp-expired')
+    expect((await raw({ authorization: `Bearer ${expired.secret}` })).statusCode).toBe(200)
+    await db
+      .updateTable('agent_key')
+      .set({ expires_at: new Date(Date.now() - 60_000) })
+      .where('workspace_id', '=', WS)
+      .where('principal_id', '=', expired.key.id)
+      .execute()
+    const afterExpiry = await raw({ authorization: `Bearer ${expired.secret}` })
+    expect(afterExpiry.statusCode).toBe(401)
+    expect(afterExpiry.json()).toMatchObject({ error: 'unauthorized' })
+  })
+
+  it('refuses subscriptions/listen in-band, without opening a stream', async () => {
+    const listen = await raw(
+      { authorization: `Bearer ${editorKey}`, 'mcp-protocol-version': '2026-07-28' },
+      {
+        jsonrpc: '2.0',
+        id: 7,
+        method: 'subscriptions/listen',
+        params: {
+          notifications: { toolsListChanged: true },
+          _meta: {
+            'io.modelcontextprotocol/protocolVersion': '2026-07-28',
+            'io.modelcontextprotocol/clientCapabilities': {},
+            'io.modelcontextprotocol/clientInfo': { name: 'mcp-test', version: '1.0.0' },
+          },
+        },
+      },
+    )
+    expect(listen.headers['content-type']).not.toMatch(/event-stream/)
+    expect(rpc(listen.body)).toMatchObject({
+      id: 7,
+      error: { code: -32603, message: 'Subscription limit reached' },
+    })
   })
 
   it('refuses a session cookie with an Authorization header with 400 (D49)', async () => {

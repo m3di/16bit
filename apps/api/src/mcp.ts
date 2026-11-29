@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream'
-import { MCP_TOOLS, MCP_WAVE_1_TOOLS, type McpToolName } from '@16bit/core'
+import { MCP_TOOLS, MCP_WAVE_1_TOOLS } from '@16bit/core'
 import {
   createMcpHandler,
   McpServer,
@@ -126,14 +126,12 @@ const ROUTES: Record<
   }),
 }
 
-/** The tools this server lists: wave 1 now; later tools join as their routes land. */
-export const MCP_SERVED_TOOLS: readonly McpToolName[] = MCP_WAVE_1_TOOLS
-
 /** Runs one inner request as the caller and turns the HTTP answer into a tool result. */
 async function runRoute(
   app: FastifyInstance,
   caller: { token: string; agent: AgentIdentity },
   inner: InnerRequest,
+  signal: AbortSignal,
 ): Promise<CallToolResult> {
   const query = new URLSearchParams()
   for (const [k, v] of Object.entries(inner.query ?? {})) if (v !== undefined) query.set(k, v)
@@ -148,11 +146,16 @@ async function runRoute(
       ...(hasBody && { 'content-type': 'application/json' }),
     },
     ...(hasBody && { payload: JSON.stringify(inner.body) }),
+    // A client that hangs up cancels the inner request too.
+    signal,
   })
   const status = res.statusCode
   const _meta = { httpStatus: status }
+  const failed = status >= 400 && { isError: true }
   // 204 (a delete, or its retry) has no body to mirror.
-  if (res.body === '') return { content: [{ type: 'text', text: `HTTP ${String(status)}` }], _meta }
+  if (res.body === '') {
+    return { content: [{ type: 'text', text: `HTTP ${String(status)}` }], ...failed, _meta }
+  }
   let json: unknown
   try {
     json = JSON.parse(res.body)
@@ -166,7 +169,7 @@ async function runRoute(
   return {
     content: [{ type: 'text', text: res.body }],
     ...(structured && { structuredContent: structured }),
-    ...(status >= 400 && { isError: true }),
+    ...failed,
     _meta,
   }
 }
@@ -187,7 +190,8 @@ function buildServer(
         inputSchema: tool.input,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      (args: Args) => runRoute(app, caller, route(args, caller.agent.hubId)),
+      (args: Args, ctx) =>
+        runRoute(app, caller, route(args, caller.agent.hubId), ctx.mcpReq.signal),
     )
   }
   return server
@@ -270,13 +274,31 @@ export function registerMcp(app: FastifyInstance, db: Kysely<Database>, options:
       if (!caller) throw new Error('MCP request without a caller')
       return buildServer(app, caller)
     },
-    // No tool sends progress or log notifications, so each answer is one JSON body.
-    { maxRequestBodySize: MCP_BODY_LIMIT },
+    // `maxSubscriptions: 0` refuses every `subscriptions/listen` in-band (-32603): nothing here
+    // publishes list changes, and a long-lived stream would outlive its key's revocation, since
+    // only new requests are authenticated. No tool sends progress or log notifications, so a
+    // tool call is answered with one JSON body.
+    { maxRequestBodySize: MCP_BODY_LIMIT, maxSubscriptions: 0 },
   )
   app.addHook('preClose', () => handler.close())
 
   app.post('/mcp', { bodyLimit: MCP_BODY_LIMIT }, async (request, reply) => {
-    const caller = await authenticate(db, request, allowed)
+    let caller: { token: string; agent: AgentIdentity }
+    try {
+      caller = await authenticate(db, request, allowed)
+    } catch (error) {
+      // RFC 6750: a 401 names the scheme it wants.
+      if (error instanceof HttpError && error.status === 401) {
+        reply.header('www-authenticate', 'Bearer realm="16bit"')
+      }
+      throw error
+    }
+    // A client that hangs up aborts the exchange, and with it any inner request (`toNodeHandler`
+    // does the same).
+    const abort = new AbortController()
+    reply.raw.on('close', () => {
+      if (!reply.raw.writableFinished) abort.abort()
+    })
     const authInfo: AuthInfo = {
       token: caller.token,
       clientId: caller.agent.principalId,
@@ -287,6 +309,7 @@ export function registerMcp(app: FastifyInstance, db: Kysely<Database>, options:
       new Request(`http://${request.headers.host ?? 'localhost'}/mcp`, {
         method: 'POST',
         headers: protocolHeaders(request),
+        signal: abort.signal,
       }),
       { authInfo, parsedBody: request.body },
     )
