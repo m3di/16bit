@@ -39,7 +39,7 @@ export const hasClockValue = (values: Record<string, unknown>): boolean =>
   Object.values(values).some(isServerClockValue)
 
 /** Whether a condition tree has any `$now` operand. */
-export function hasClockOperand(filter: Filter): boolean {
+function hasClockOperand(filter: Filter): boolean {
   if ('and' in filter) return filter.and.some(hasClockOperand)
   if ('or' in filter) return filter.or.some(hasClockOperand)
   return (

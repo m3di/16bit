@@ -5,6 +5,8 @@ import {
   itemQueryResultSchema,
   itemWriteResultSchema,
   preconditionFailedErrorSchema,
+  viewDataSchema,
+  viewSchema,
 } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
 import type { Kysely } from 'kysely'
@@ -203,15 +205,15 @@ describe('is_stale in /query (D69)', () => {
     ).toEqual(['just-past', 'old'])
   })
 
-  it('counts a calendar date from its UTC midnight', async () => {
-    await attributes([{ id: 'day', includeTime: false, freshFor: 'P2D' }])
+  it('filters calendar dates', async () => {
+    // P3D, so a run that crosses UTC midnight between write and query can't move "yesterday"
+    // past it. The UTC-midnight rule itself is pinned with a fixed clock below.
+    await attributes([{ id: 'day', includeTime: false, freshFor: 'P3D' }])
     await create('today', { day: { $now: 'PT0S' } })
     await create('yesterday', { day: { $now: '-P1D' } })
-    // Its UTC midnight is more than 2 days before the clock, at any time of day but midnight.
-    await create('two-days', { day: { $now: '-P2D' } })
     await create('week', { day: { $now: '-P7D' } })
     await create('empty')
-    expect(await titlesWhere(stale('day'))).toEqual(['empty', 'two-days', 'week'])
+    expect(await titlesWhere(stale('day'))).toEqual(['empty', 'week'])
   })
 
   it('follows a changed freshFor without rewriting values', async () => {
@@ -346,5 +348,113 @@ describe('is_stale in a write condition (D66, D69)', () => {
     expect(await holds('2026-11-29T09:59:59.999Z')).toBe(true)
     expect(await holds('2026-11-29T11:59:00.000Z')).toBe(false)
     expect(await holds(null)).toBe(true)
+  })
+
+  it('counts a calendar date from its UTC midnight, by the given clock', async () => {
+    await attributes([{ id: 'day', includeTime: false, indexed: false, freshFor: 'P2D' }])
+    const definitions = await folderDefinitions(db, 'w1', 'h')
+    const holds = (day: string, at: string) => {
+      const now = new Date(at)
+      const where = compileCondition(definitions, stale('day'), now)
+      return db
+        .transaction()
+        .execute((trx) => conditionHolds(trx, 'w1', definitions, { day }, where, now))
+    }
+    // 2026-11-27 is 2026-11-27T00:00Z: fresh until exactly two days after that, whatever the
+    // time of day the date was meant in.
+    expect(await holds('2026-11-27', '2026-11-29T00:00:00.000Z')).toBe(false)
+    expect(await holds('2026-11-27', '2026-11-29T00:00:00.001Z')).toBe(true)
+    expect(await holds('2026-11-28', '2026-11-29T23:59:59.999Z')).toBe(false)
+  })
+
+  it('throws rather than read a second clock when a write passes none (D66)', async () => {
+    await attributes([{ id: 'lease', includeTime: true, indexed: false, freshFor: 'PT2H' }])
+    const definitions = await folderDefinitions(db, 'w1', 'h')
+    const where = compileCondition(definitions, stale('lease'), new Date())
+    const holds = (condition: typeof where) =>
+      db
+        .transaction()
+        .execute((trx) => conditionHolds(trx, 'w1', definitions, {}, condition, undefined))
+    await expect(holds(where)).rejects.toThrow(
+      /is_stale in a write condition needs the write clock/,
+    )
+    // A condition without is_stale needs no clock.
+    const plain = compileCondition(definitions, { attribute: 'lease', op: 'is_empty' }, new Date())
+    expect(await holds(plain)).toBe(true)
+  })
+
+  it('takes the claim shape: is_stale inside an or (D91)', async () => {
+    await attributes([{ id: 'lease', includeTime: true, indexed: false, freshFor: 'PT10M' }])
+    const item = await create('job')
+    // Take it if the lease is stale or the title says it is ours.
+    const claim = (version: number, title: string) => ({
+      version,
+      values: { title, lease: { $now: 'PT0S' } },
+      condition: { or: [stale('lease'), { attribute: 'title', op: 'eq', value: 'mine' }] },
+    })
+    expect((await send('PATCH', `/items/${item.id}`, claim(1, 'mine'))).statusCode).toBe(200)
+    // Fresh, and ours: renewed.
+    const renewed = await send('PATCH', `/items/${item.id}`, claim(2, 'theirs'))
+    expect(renewed.statusCode, renewed.body).toBe(200)
+    // Fresh, and someone else's: refused.
+    const refused = await send('PATCH', `/items/${item.id}`, claim(3, 'mine'))
+    expect(refused.statusCode, refused.body).toBe(412)
+    // Run out: taken.
+    await send('PATCH', `/items/${item.id}`, { version: 3, values: { lease: { $now: '-PT11M' } } })
+    const taken = await send('PATCH', `/items/${item.id}`, claim(4, 'mine'))
+    expect(taken.statusCode, taken.body).toBe(200)
+  })
+})
+
+describe('is_stale in view data (D69, D79)', () => {
+  it('filters a block, and makes it invalid once freshFor is cleared', async () => {
+    await attributes([{ id: 'at', includeTime: true, freshFor: 'PT2H' }])
+    await create('empty')
+    await create('fresh', { at: { $now: '-PT1H' } })
+    await create('old', { at: { $now: '-PT3H' } })
+    const tree = {
+      schemaVersion: 1,
+      root: {
+        id: 'page',
+        type: 'page',
+        config: { title: 'Home' },
+        children: [
+          {
+            id: 't',
+            type: 'table',
+            config: { binding: { folderId: 'h', where: stale('at') } },
+          },
+        ],
+      },
+    }
+    const put = await send('PUT', '/folders/h/view', { version: 0, tree })
+    expect(put.statusCode, put.body).toBe(200)
+    const read = async () => {
+      const version = viewSchema.parse(
+        (
+          await app.inject({
+            method: 'GET',
+            url: '/v1/workspaces/w1/folders/h/view',
+            headers: owner,
+          })
+        ).json(),
+      ).version
+      const res = await app.inject({
+        method: 'GET',
+        url: `/v1/workspaces/w1/folders/h/view/data?version=${String(version)}`,
+        headers: owner,
+      })
+      expect(res.statusCode, res.body).toBe(200)
+      return viewDataSchema.parse(res.json()).blocks.t
+    }
+    const block = await read()
+    if (block?.status !== 'ok' || block.data.kind !== 'items')
+      throw new Error(JSON.stringify(block))
+    expect(block.data.items.map((i) => i.values.title as string).sort()).toEqual(['empty', 'old'])
+
+    expect((await send('PATCH', '/attributes/at', { version: 0, freshFor: null })).statusCode).toBe(
+      200,
+    )
+    expect((await read())?.status).toBe('invalid')
   })
 })

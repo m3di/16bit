@@ -957,7 +957,7 @@ const READ_CLOCK = sql`now()`
 function conditionSql(
   filter: CompiledFilter,
   rows: RawBuilder<unknown> = ITEM_INDEX_ROWS,
-  clock: RawBuilder<unknown> = READ_CLOCK,
+  clock: RawBuilder<unknown> | null = READ_CLOCK,
 ): RawBuilder<unknown> {
   if ('and' in filter || 'or' in filter) {
     const children = 'and' in filter ? filter.and : filter.or
@@ -978,11 +978,12 @@ function conditionSql(
  * The negative operators hold for an item with no row at all, so they are the negation of their
  * positive form. `conditionSql` wraps it in EXISTS; the aggregate engine (aggregate.ts) folds it
  * into one `bool_or` per item over a single scan of item_index (#251). `clock` is the instant
- * `is_stale` measures from: the read's `now()`, or a write's one clock reading (D66).
+ * `is_stale` measures from: the read's `now()`, or a write's one clock reading (D66). `null` is
+ * a write that read no clock: `is_stale` then throws rather than read a second one.
  */
 export function leafPredicate(
   condition: CompiledCondition,
-  clock: RawBuilder<unknown> = READ_CLOCK,
+  clock: RawBuilder<unknown> | null = READ_CLOCK,
 ): {
   predicate: RawBuilder<unknown>
   negated: boolean
@@ -1028,6 +1029,7 @@ export function leafPredicate(
     case 'is_not_empty':
       return yes(sql`TRUE`)
     case 'is_stale':
+      if (clock === null) throw new Error('is_stale in a write condition needs the write clock')
       // D69: empty, or older than the clock minus `freshFor` (the operand, in milliseconds), so
       // the negation of "some value is at or after that instant". A calendar date is indexed at
       // its UTC midnight, so it counts from there. At exactly `freshFor` old a value is fresh.
@@ -1039,8 +1041,9 @@ export function leafPredicate(
  * Whether a compiled precondition holds on `values` (D66): the values are projected as
  * item_index rows would be, for every attribute of the folder, indexed or not, and the filter
  * runs over them in SQL exactly as a query's does, with the database's comparisons, collation
- * and `ILIKE`. One statement; no table is read. `now` is the write's clock reading (D66), which
- * `is_stale` measures from; a write reads it whenever the condition has an `is_stale`.
+ * and `ILIKE`. One statement; no table is read. `now` is the write's one clock reading (D66),
+ * which `is_stale` measures from: a write reads it whenever `readsClock` says so, and an
+ * `is_stale` without it throws, so no second reading is ever taken here.
  */
 export async function conditionHolds(
   trx: Trx,
@@ -1067,7 +1070,7 @@ export async function conditionHolds(
     ) AS t(attribute_id, num, txt, ts)
   ) x WHERE x.workspace_id = i.workspace_id`
   const { rows: result } = await sql<{ holds: boolean }>`
-    SELECT ${conditionSql(condition, rows, now ? sql`${now}::timestamptz` : sql`clock_timestamp()`)} AS holds
+    SELECT ${conditionSql(condition, rows, now ? sql`${now}::timestamptz` : null)} AS holds
     FROM (SELECT ${workspaceId}::text AS workspace_id) i
   `.execute(trx)
   return result[0]?.holds === true
