@@ -10,9 +10,14 @@
     "dev": "node scripts/dev.ts",
     "db:migrate": "pnpm --filter @16bit/api migrate",
     "seed": "pnpm --filter @16bit/api seed",
-    "seed:build-hub": "pnpm --filter @16bit/api seed:build-hub",
     "seed:large": "pnpm --filter @16bit/api seed:large",
     "account:reset-password": "pnpm --filter @16bit/api account:reset-password",
+    "team:up": "node scripts/team.ts up",
+    "team:backup": "node scripts/team.ts backup",
+    "team:restore": "node scripts/team.ts restore",
+    "team:owner": "node scripts/team.ts owner",
+    "team:seed": "node scripts/team.ts seed",
+    "build-hub:keys": "node scripts/team.ts keys",
     "lint": "eslint . --max-warnings=0 && prettier --check .",
     "format": "prettier --write .",
     "typecheck": "tsc -p tsconfig.json && pnpm -r typecheck",
@@ -32,6 +37,7 @@
     "typescript": "6.0.3",
     "typescript-eslint": "8.72.2",
     "vitest": "5.1.0",
-    "vue-eslint-parser": "10.4.2"
+    "vue-eslint-parser": "10.4.2",
+    "yaml": "2.9.1"
   }
 }

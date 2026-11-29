@@ -7,9 +7,13 @@ coverage/
 .env
 .env.*
 !.env.example
+!.env.build-hub.example
+!.env.team.example
 *.log
 .DS_Store
 playwright-report/
 test-results/
 .claude/settings.local.json
 e2e/.auth/
+# Team stack backups (key hashes, sessions) and the issues team:seed fetched (D89).
+backups/

@@ -988,14 +988,15 @@ export async function applyProjectSeed(
 /**
  * Stores `tree` as the folder's view if it has none, after the checks `PUT /view` makes. A tree
  * the hub's schema no longer accepts (an attribute deleted through the API) is skipped with a
- * warning; a tree this file got wrong fails the seed.
+ * warning; a tree this file got wrong fails the seed. `updatedBy` is the view's last editor.
  */
-async function storeView(
+export async function storeView(
   db: Kysely<Database>,
   workspaceId: string,
   hubId: string,
   folderId: string,
   tree: unknown,
+  updatedBy: string = DEV_OWNER.id,
 ): Promise<boolean> {
   return db.transaction().execute(async (trx) => {
     const existing = await trx
@@ -1038,7 +1039,7 @@ async function storeView(
         hub_id: hubId,
         folder_id: folderId,
         tree: JSON.stringify(checked.tree),
-        updated_by: DEV_OWNER.id,
+        updated_by: updatedBy,
       })
       .onConflict((oc) => oc.columns(['workspace_id', 'folder_id']).doNothing())
       .returning('id')

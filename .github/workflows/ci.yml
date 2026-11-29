@@ -144,7 +144,8 @@ jobs:
     name: Container image
     # GitHub-hosted only, for the same reason as above. Builds and smoke-tests; never pushes.
     runs-on: ubuntu-24.04
-    timeout-minutes: 15
+    # Two images (the second mostly from cache) and two stacks.
+    timeout-minutes: 20
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
         with:
@@ -187,10 +188,94 @@ jobs:
           test -n "$sid"
           curl --fail --silent --show-error -H "Cookie: sid=$sid" "$base/v1/workspaces" | grep -q 'Pixel Works'
 
+      # The team stack (D89): the `team` target, the image above plus the Postgres client. Built
+      # here from the PR's own tree; `pnpm team:up` builds only from origin/main.
+      - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
+        with:
+          context: .
+          target: team
+          push: false
+          load: true
+          tags: 16bit-team:local
+          cache-from: |
+            type=gha,scope=image
+            type=gha,scope=team
+          cache-to: type=gha,scope=team,mode=max
+
+      # scripts/team.ts uses Node built-ins only, so no install.
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+
+      # Seed, keys and MCP, the dev seed refused, rotation, and a backup restored into a fresh
+      # volume, through the same scripts as `pnpm team:*`. Keys stay out of the log.
+      - name: Team stack
+        run: |
+          set -eu
+          umask 077
+          printf 'TEAM_POSTGRES_PASSWORD=%s\nTEAM_API_PASSWORD=%s\n' \
+            "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env.team
+          mkdir -p backups/issues .worktrees/team-build
+          cp scripts/fixtures/team-issues.json backups/issues/issues.json
+          team="docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team"
+          sql() { $team exec -T db psql -U sixteenbit -d sixteenbit_team -tAc "$1"; }
+          mcp() {
+            curl --silent --output /dev/null --write-out '%{http_code}' -X POST \
+              http://127.0.0.1:8090/mcp -H "$1" -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          }
+          header() { node scripts/build-hub-headers.ts "$1" | node -e 'process.stdin.on("data", (d) => process.stdout.write("Authorization: " + JSON.parse(d).Authorization))'; }
+
+          $team up --detach --no-build --wait --wait-timeout 120
+          curl --fail --silent --show-error http://127.0.0.1:8090/health
+          # The database is not published.
+          test -z "$(docker port "$($team ps --quiet db)")"
+
+          node scripts/team.ts seed --no-fetch --dry-run | tee dry.txt
+          grep -q '4 to create, 0 to change' dry.txt
+          test "$(sql 'select count(*) from workspace')" = 0
+          node scripts/team.ts seed --no-fetch
+          node scripts/team.ts seed --no-fetch --dry-run | grep -q '0 to create, 0 to change, 4 unchanged'
+          test "$(sql "select string_agg(external_key, ',' order by seq_id) from item")" = 'milestone-6,205,320,400'
+          test "$(sql "select values->>'build-depends-on' from item where id = 'issue-320'")" = '["issue-205"]'
+
+          node scripts/team.ts keys
+          test "$(stat -c %a .env.build-hub)" = 600
+          old=$(header backend)
+          test "$(mcp "$old")" = 200
+          test "$(mcp 'Authorization: Bearer 16b_nope')" = 401
+
+          # The dev seed refuses the team database and writes nothing.
+          if $team run --rm -T migrate node src/seed.ts --force; then echo 'dev seed ran'; exit 1; fi
+          test "$(sql 'select string_agg(id, $$,$$) from workspace')" = team
+
+          node scripts/team.ts backup
+          dump=$(ls backups/team-*.dump)
+          items=$(sql 'select count(*) from item')
+
+          # Restore into a fresh volume: the backup's data and keys come back.
+          $team down --volumes
+          $team up --detach --no-build --wait --wait-timeout 120
+          test "$(sql 'select count(*) from item')" = 0
+          if echo 'wrong name' | node scripts/team.ts restore "$dump"; then exit 1; fi
+          echo '16bit.info team' | node scripts/team.ts restore "$dump"
+          test "$(sql 'select count(*) from item')" = "$items"
+          test "$(mcp "$old")" = 200
+
+          # Rotation: the old key stops working, the new one works.
+          node scripts/team.ts keys backend
+          test "$(mcp "$old")" = 401
+          test "$(mcp "$(header backend)")" = 200
+
       - name: Logs on failure
         if: failure()
-        run: docker compose logs --no-color
+        run: |
+          docker compose logs --no-color
+          docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team logs --no-color || true
 
       - name: Stop the stack
         if: always()
-        run: docker compose down --volumes
+        run: |
+          docker compose down --volumes
+          docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team down --volumes || true
