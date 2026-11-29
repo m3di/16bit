@@ -4,7 +4,7 @@ import { z } from 'zod'
 import { checkHub } from './access.ts'
 import type { Database } from './db/database.ts'
 import { workspaceSeq } from './db/scope.ts'
-import { decodeCursor, encodeCursor } from './http.ts'
+import { decodeCursor, encodeCursor, HttpError, sqlState } from './http.ts'
 import { toItem } from './mappers.ts'
 
 // Basic search (D70, #210): `GET /hubs/:hubId/search`. Items of the hub, in every folder, whose
@@ -13,10 +13,28 @@ import { toItem } from './mappers.ts'
 // No index (D70): a hub at D75's size is a few thousand rows, read through `item_hub_item_key`
 // (0017); search-budget.test.ts holds the timing at 2,000 items.
 
+/**
+ * Statement timeout of one search, answered as 503 `timeout`. The scan reads every item of the
+ * hub and nothing caps hub size, so its cost is bounded here, as aggregates are (D80).
+ */
+export const SEARCH_TIMEOUT_MS = 3_000
+
+/**
+ * `updated_at` in the cursor's microsecond form, and a date that exists: one Postgres can't
+ * cast (month 13, February 30) would be a 500, not a 400.
+ */
+const cursorTimeSchema = z
+  .string()
+  .regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/)
+  .refine((at) => {
+    const date = new Date(at)
+    return !Number.isNaN(date.getTime()) && date.toISOString().slice(0, 23) === at.slice(0, 23)
+  })
+
 /** The last row's rank: title match (1 or 0), `updated_at` in microseconds, item ID. */
 const searchCursorSchema = z.tuple([
   z.union([z.literal(0), z.literal(1)]),
-  z.string().regex(/^\d{4}-\d{2}-\d{2}T\d{2}:\d{2}:\d{2}\.\d{6}Z$/),
+  cursorTimeSchema,
   z.string().min(1).max(64),
 ])
 
@@ -36,6 +54,7 @@ export async function searchHub(
   principal: Subject,
   hubId: string,
   query: { q: string; limit: number; cursor?: string | undefined },
+  timeoutMs = SEARCH_TIMEOUT_MS,
 ): Promise<SearchResult> {
   await checkHub(trx, workspaceId, principal, hubId, 'hub.read', 'Hub')
   const after = query.cursor ? decodeCursor(searchCursorSchema, query.cursor) : null
@@ -56,14 +75,22 @@ export async function searchHub(
     .execute()
   const seq = await workspaceSeq(trx, workspaceId)
   const textIds = textAttributes.map((a) => a.id)
-  if (!hub || textIds.length === 0) return { items: [], nextCursor: null, seq }
+  if (textIds.length === 0) return { items: [], nextCursor: null, seq }
 
   const pattern = `%${escapeLike(query.q)}%`
-  const titleId = hub.title_attribute_id
+  // `checkHub` has answered 404 for a missing hub or a subfolder, so `hub` is the hub row.
+  const titleId = hub?.title_attribute_id ?? null
   const titleRank = titleId
     ? sql<number>`CASE WHEN (i.values ->> ${titleId}) ILIKE ${pattern} THEN 1 ELSE 0 END`
     : sql<number>`0`
-  const { rows } = await sql<SearchRow>`
+  // The search's own timeout, for its statement only; the previous value comes back after it.
+  const { rows: previous } = await sql<{ timeout: string }>`
+    SELECT current_setting('statement_timeout') AS timeout
+  `.execute(trx)
+  await sql`SELECT set_config('statement_timeout', ${String(timeoutMs)}, true)`.execute(trx)
+  let rows: SearchRow[]
+  try {
+    ;({ rows } = await sql<SearchRow>`
     SELECT q.*,
       to_char(q.updated_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"') AS cursor_at
     FROM (
@@ -83,7 +110,18 @@ export async function searchHub(
     }
     ORDER BY q.title_rank DESC, q.updated_at DESC, q.id DESC
     LIMIT ${query.limit + 1}
-  `.execute(trx)
+  `.execute(trx))
+  } catch (error) {
+    if (sqlState(error) === '57014') {
+      throw new HttpError('timeout', 'The search took too long; try more specific words')
+    }
+    throw error
+  } finally {
+    // A failed statement aborts the transaction, which ends the setting anyway.
+    await sql`SELECT set_config('statement_timeout', ${previous[0]?.timeout ?? '0'}, true)`
+      .execute(trx)
+      .catch(() => undefined)
+  }
 
   const page = rows.slice(0, query.limit)
   const last = page.at(-1)

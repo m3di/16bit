@@ -205,14 +205,18 @@ describe('search (D70)', () => {
     expect(ids(await found('q=label'))).toEqual(['b'])
   })
 
-  it('takes % and _ as plain characters', async () => {
+  it('takes %, _ and backslash as plain characters', async () => {
     await create('p', 'h', { title: '100% done' })
     await create('u', 'h', { title: 'snake_case name' })
+    // What `_` and `\` would match as LIKE wildcards or escapes.
+    await create('w', 'h', { title: 'snakeXcase name' })
+    await create('s', 'h', { title: 'path a\\b here' })
     expect(ids(await found(`q=${encodeURIComponent('0%')}`))).toEqual(['p'])
     expect(ids(await found(`q=${encodeURIComponent('%%')}`))).toEqual([])
     expect(ids(await found('q=e_c'))).toEqual(['u'])
     expect(ids(await found('q=e__c'))).toEqual([])
     expect(ids(await found(`q=${encodeURIComponent('\\')}x`))).toEqual([])
+    expect(ids(await found(`q=${encodeURIComponent('a\\b')}`))).toEqual(['s'])
   })
 
   it('pages with a cursor in the same ranking, ties ending on item ID', async () => {
@@ -264,6 +268,9 @@ describe('search (D70)', () => {
       'q=ab&cursor=not-a-cursor',
       `q=ab&cursor=${Buffer.from(JSON.stringify([2, 'x', 'a'])).toString('base64url')}`,
       'q=ab&other=1',
+      // Dates that don't exist: Postgres can't cast them.
+      `q=ab&cursor=${Buffer.from(JSON.stringify([0, '2026-13-45T00:00:00.000000Z', 'a'])).toString('base64url')}`,
+      `q=ab&cursor=${Buffer.from(JSON.stringify([0, '2026-02-30T00:00:00.000000Z', 'a'])).toString('base64url')}`,
       `q=a${encodeURIComponent('\u0000')}b`,
     ]) {
       const res = await search(query)
@@ -302,4 +309,28 @@ describe('search (D70)', () => {
     expect(ids(await found('q=parcel', headers, 'h2'))).toEqual(['x'])
     expect((await search('q=parcel', headers, 'h')).statusCode).toBe(404)
   })
+
+  it('answers 503 timeout past its statement timeout', async () => {
+    // Enough rows, each with two long texts, that the scan can't finish within a millisecond.
+    await sql`
+      INSERT INTO item (workspace_id, id, hub_id, folder_id, seq_id, values, updated_by)
+      SELECT 'w1', 'g' || n, 'h', 'h', 100 + n,
+        jsonb_build_object('title', 'Item ' || n, 'notes', repeat('courier depot ', 80)), 'own'
+      FROM generate_series(1, 5000) n
+    `.execute(db)
+    const slow = buildApp({ db: appDb, searchTimeoutMs: 1 })
+    try {
+      const res = await slow.inject({
+        method: 'GET',
+        url: '/v1/workspaces/w1/hubs/h/search?q=no%20such%20words',
+        headers: owner,
+      })
+      expect(res.statusCode, res.body).toBe(503)
+      expect(res.json()).toMatchObject({ error: 'timeout' })
+    } finally {
+      await slow.close()
+    }
+    // The default timeout answers the same search.
+    expect((await found('q=no%20such%20words')).items).toEqual([])
+  }, 30_000)
 })

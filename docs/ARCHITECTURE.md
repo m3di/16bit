@@ -182,6 +182,7 @@ MCP: `POST /mcp`, outside `/v1`, the same routes as MCP tools for agent keys (D2
 - A missing hub, a subfolder's ID and a hub the caller holds no grant on are the same 404 (`checkHub`, D45). An agent key searches its own hub.
 - It reads the hub's items in every folder through `item_hub_item_key` (0017) and matches `q` with `ILIKE`, its `%`, `_` and `\` escaped, against every `text` attribute of the hub, indexed, attached to a folder or not: the matching of the query's `contains`. Other types (rich text, URL) are not searched.
 - Rank: the hub's title attribute (D50) matches first, then `updated_at`, then item ID, all descending. The cursor is `[titleMatch, updated_at, id]` with the timestamp in microseconds, continued with one row comparison.
+- Timeout: the search statement runs under its own `statement_timeout`, 3 s (`SEARCH_TIMEOUT_MS`), restored after it; past it the answer is 503 `timeout`, as for aggregates. A cursor whose date doesn't exist is a 400 `Invalid cursor`.
 - No index (D70). `search-budget.test.ts` (in `pnpm test:budgets`, CI only) holds a search of a 2,000-item hub with two text attributes under 100 ms: no match, every item matching, a title word, and the last page by cursor. A trigram index would be its own gated migration.
 
 **Batch writes (#202, D65).** `POST /v1/workspaces/:workspaceId/items/batch` (`apps/api/src/batch.ts`).

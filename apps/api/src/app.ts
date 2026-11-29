@@ -148,6 +148,8 @@ export interface AppOptions {
   feed?: FeedOptions
   /** Statement timeout of `POST /aggregate`. Defaults to `AGGREGATE_TIMEOUT_MS`; lowered in tests. */
   aggregateTimeoutMs?: number
+  /** Statement timeout of a search. Defaults to `SEARCH_TIMEOUT_MS`; lowered in tests. */
+  searchTimeoutMs?: number
   /** View-data and aggregate requests one principal may have in flight (D83). Default 4. */
   viewRequestsInFlight?: number
   /** View data's whole-request deadline (D83). Defaults to `VIEW_DATA_DEADLINE_MS`; lowered in tests. */
@@ -177,7 +179,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const { db } = options
   const maxHubEntries = options.maxHubEntries ?? MAX_HUB_ENTRIES
   const faCap = maxHubEntries * 10
-  const { maxLinkedItems, maxHiddenBacklinks, aggregateTimeoutMs } = options
+  const { maxLinkedItems, maxHiddenBacklinks, aggregateTimeoutMs, searchTimeoutMs } = options
   const inFlight = new InFlightLimit(options.viewRequestsInFlight)
   const app = Fastify({
     logger: false,
@@ -683,7 +685,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
             const { workspaceId, hubId } = parse(hubParams, request.params)
             const query = parse(searchQuerySchema, request.query)
             return snapshot(request, (trx) =>
-              searchHub(trx, workspaceId, request.principal, hubId, query),
+              searchHub(trx, workspaceId, request.principal, hubId, query, searchTimeoutMs),
             )
           })
 
