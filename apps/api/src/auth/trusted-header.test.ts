@@ -2,6 +2,7 @@ import { acceptedInviteSchema, createdInviteSchema, invitePageSchema, meSchema }
 import type { FastifyInstance } from 'fastify'
 import type { Kysely } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
+import { request as httpRequest } from 'node:http'
 import WebSocket from 'ws'
 import { buildApp, type AppOptions } from '../app.ts'
 import { createDb, migrateToLatest, type Database } from '../db/database.ts'
@@ -163,12 +164,30 @@ describe('settings', () => {
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.0/33' }, 'bad prefix'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.0/8/1' }, 'not an address'],
     [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: ' , ' }, 'no address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '0.0.0.0/0' }, 'would trust every address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.1,::/0' }, 'would trust every address'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.5/8' }, 'host bits set'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: 'fd00::1/8' }, 'host bits set'],
+    [{ TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '::ffff:10.0.0.1/120' }, 'host bits set'],
     [
       { TRUSTED_HEADER: 'x-u', TRUSTED_PROXIES: '10.0.0.1', TRUSTED_EMAIL_HEADER: 'X-U' },
       'must differ',
     ],
   ])('refuses to start with %o', (env, message) => {
     expect(() => trustedHeaderFromEnv(env)).toThrow(message)
+  })
+
+  it('takes network addresses with any prefix but 0', () => {
+    for (const list of [
+      '10.0.0.0/8',
+      '10.0.0.5/32',
+      'fd00::/8',
+      '::ffff:10.0.0.0/104',
+      '::1/128',
+    ]) {
+      expect(() => parseProxies(list), list).not.toThrow()
+    }
+    expect(isTrustedPeer('10.9.9.9', parseProxies('::ffff:10.0.0.0/104'))).toBe(true)
   })
 
   it('matches peers by the allowlist, IPv4-mapped IPv6 included', () => {
@@ -522,6 +541,67 @@ describe('invites by external login', () => {
       })
       expect(res.statusCode).toBe(401)
     })
+  })
+})
+
+describe('header bytes over a real socket', () => {
+  let port: number
+
+  beforeEach(async () => {
+    await db
+      .updateTable('account')
+      .set({ external_login: 'Jos\u00e9' })
+      .where('id', '=', 'gina')
+      .execute()
+    await app.close()
+    app = build({ trustedHeader: trusted('127.0.0.1', { emailHeader: 'x-forwarded-email' }) })
+    await app.listen({ port: 0, host: '127.0.0.1' })
+    port = (app.server.address() as { port: number }).port
+  })
+
+  /**
+   * GET /v1/me with headers written as these exact bytes. Node's client writes a header string
+   * one byte per character, so a Latin-1 string of the bytes puts them on the wire unchanged.
+   */
+  const meWithBytes = (headers: Record<string, Buffer>) =>
+    new Promise<number>((resolve, reject) => {
+      const req = httpRequest(
+        {
+          host: '127.0.0.1',
+          port,
+          path: '/v1/me',
+          headers: Object.fromEntries(
+            Object.entries(headers).map(([name, bytes]) => [name, bytes.toString('latin1')]),
+          ),
+        },
+        (res) => {
+          res.resume()
+          resolve(res.statusCode ?? 0)
+        },
+      )
+      req.on('error', reject)
+      req.end()
+    })
+
+  it('reads the login as UTF-8, as gateways send it', async () => {
+    expect(await meWithBytes({ [HEADER]: Buffer.from('Jos\u00e9', 'utf8') })).toBe(200)
+  })
+
+  it('is 401 for bytes that are not UTF-8, in the login or the email header', async () => {
+    // `José` in Latin-1: the lone 0xE9 is not UTF-8.
+    expect(await meWithBytes({ [HEADER]: Buffer.from('Jos\u00e9', 'latin1') })).toBe(401)
+    expect(
+      await meWithBytes({
+        [HEADER]: Buffer.from('Jos\u00e9', 'utf8'),
+        'x-forwarded-email': Buffer.from([0x6a, 0xff, 0x40, 0x65, 0x2e, 0x78]),
+      }),
+    ).toBe(401)
+    expect(
+      await meWithBytes({
+        [HEADER]: Buffer.from('Jos\u00e9', 'utf8'),
+        'x-forwarded-email': Buffer.from('jos\u00e9@corp.example', 'utf8'),
+      }),
+    ).toBe(200)
   })
 })
 

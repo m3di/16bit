@@ -134,7 +134,7 @@ export const inviteSchema = z.strictObject({
   createdAt: timestampSchema,
   expiresAt: timestampSchema,
   /** The login the invite is bound to (D72), or null for an invite anyone with the token may use. */
-  externalLogin: z.string().nullable(),
+  externalLogin: externalLoginSchema.nullable(),
 })
 export type Invite = z.infer<typeof inviteSchema>
 

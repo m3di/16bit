@@ -13,6 +13,7 @@ import {
 } from './session.ts'
 import {
   gatewayIdentity,
+  hasReplacement,
   type GatewayIdentity,
   type TrustedHeaderOptions,
 } from './trusted-header.ts'
@@ -108,7 +109,11 @@ export function registerAuthHook(v1: FastifyInstance, options: AuthOptions): voi
           "Send either the login gateway's identity or a bearer token, not both",
         )
       }
-      if (!externalLoginSchema.safeParse(gateway.login).success) {
+      if (
+        !externalLoginSchema.safeParse(gateway.login).success ||
+        hasReplacement(gateway.login) ||
+        hasReplacement(gateway.email)
+      ) {
         throw new HttpError('unauthorized', 'The login gateway sent a login 16bit cannot use')
       }
       request.gateway = gateway

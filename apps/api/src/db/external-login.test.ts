@@ -242,14 +242,31 @@ describe('0018_external_login on the latest schema', () => {
     })
 
     it('keeps its owner, pinned search_path and EXECUTE grants', async () => {
-      const { rows } = await sql<{ definer: boolean; config: string[]; public: boolean }>`
-        SELECT p.prosecdef AS definer, p.proconfig AS config,
-               has_function_privilege('public', p.oid, 'EXECUTE') AS public
+      const { rows } = await sql<{
+        owner: string
+        tableOwner: string
+        definer: boolean
+        config: string[]
+        public: boolean
+        app: boolean
+      }>`
+        SELECT pg_get_userbyid(p.proowner) AS owner,
+               (SELECT tableowner FROM pg_tables WHERE tablename = 'invite') AS "tableOwner",
+               p.prosecdef AS definer, p.proconfig AS config,
+               has_function_privilege('public', p.oid, 'EXECUTE') AS public,
+               has_function_privilege('sixteenbit_app', p.oid, 'EXECUTE') AS app
         FROM pg_proc p WHERE p.proname = 'redeem_invite'
       `.execute(db)
-      expect(rows).toEqual([
-        { definer: true, config: ['search_path=public, pg_temp'], public: false },
-      ])
+      expect(rows).toHaveLength(1)
+      const [row] = rows
+      // Owned by the migration role that owns the tables, which is what SECURITY DEFINER runs as.
+      expect(row?.owner).toBe(row?.tableOwner)
+      expect(row).toMatchObject({
+        definer: true,
+        config: ['search_path=public, pg_temp'],
+        public: false,
+        app: true,
+      })
     })
   })
 })

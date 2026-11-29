@@ -324,6 +324,8 @@ export class Feed {
   #session(notice: SessionNotice): void {
     for (const conn of this.#all()) {
       const c = conn.context.credential
+      // Deliberately sessions only: a gateway socket (D72) has no session to end, and a password
+      // reset (the account notice) doesn't touch how the gateway signs it in.
       if (c.kind !== 'session') continue
       const hit =
         'sessionIdHash' in notice
