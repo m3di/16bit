@@ -3,6 +3,7 @@ import { signInLimitsFromEnv, signInLimitsWarning, type SignInLimits } from './a
 import { createDb } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
+import { mcpAllowedHostsFromEnv } from './mcp.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
 const host = process.env['HOST'] ?? '127.0.0.1'
@@ -42,6 +43,8 @@ const app = buildApp({
   secureCookies,
   refuseDevPassword,
   feed: { listenUrl: databaseUrl },
+  // `Host` values `/mcp` answers (D87); the API's loopback addresses on its port by default.
+  mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {

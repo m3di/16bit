@@ -52,6 +52,15 @@ The M0 development key and the anonymous dev owner are gone (D41 retired in #51)
 
 **Only Docker.** `docker compose up --build` builds the image and starts the whole stack: Postgres, migrations, then the API and the built dashboard on http://localhost:8080 (`APP_PORT` changes the port). No Node.js needed. Load demo data with `docker compose run --rm migrate node src/seed.ts --force` (the `migrate` service, because it connects as the owner of the tables and the app never does; `--force` because the image runs with `NODE_ENV=production`; this database is your local one). Then sign in as one of the people above. The seed's password is public, so the port stays bound to 127.0.0.1, and compose sets `ALLOW_DEV_PASSWORD=1` so the production-mode image accepts it. Never set that variable on a deployment. This stack is for trying the app; for working on it, use `pnpm dev`.
 
+**MCP.** The API serves its tools to agents at `POST /mcp` (Streamable HTTP, D87): `http://127.0.0.1:3000/mcp` under `pnpm dev`, `http://localhost:8080/mcp` for the compose stack. It takes an agent key only, as `Authorization: Bearer <secret>`, and lists the tools for that key's hub. For Claude Code, from the repository root, with the qa-agent key from `e2e/.auth/parcel-agent-key.json`:
+
+```sh
+claude mcp add --transport http parcel http://127.0.0.1:3000/mcp \
+  --header "Authorization: Bearer $(node -p "require('./e2e/.auth/parcel-agent-key.json').secret")"
+```
+
+Other clients take the same URL and header. `/mcp` answers only `Host` values in `MCP_ALLOWED_HOSTS` (by default `localhost`, `127.0.0.1` and `[::1]` on the API's port; compose sets port 8080), so use one of those names, and it refuses a browser page from another origin.
+
 **Without Docker.** Create a database in your own Postgres, set `MIGRATION_DATABASE_URL` (a user that may create tables and roles) and `DATABASE_URL` (the API's login role) in `.env` (or export them in your shell, which takes precedence), and run `pnpm dev`. `pnpm db:migrate` creates the API's role from `DATABASE_URL` if it does not exist.
 
 | Command | What it does |
