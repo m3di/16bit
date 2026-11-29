@@ -1,6 +1,7 @@
 import {
   can,
   aggregateRequestSchema,
+  searchQuerySchema,
   viewDataQuerySchema,
   changeMemberRoleSchema,
   batchRequestSchema,
@@ -37,6 +38,7 @@ import {
   type HubListEntry,
   type ItemQueryResult,
   type ItemRead,
+  type SearchResult,
   type Page,
   type Workspace,
 } from '@16bit/core'
@@ -52,6 +54,7 @@ import { checkTimeZone, hasObjectOperands, resolveReadFilters } from './read-ope
 import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
 import { itemRevisions } from './revisions.ts'
+import { searchHub } from './search.ts'
 import { Feed, type FeedOptions } from './feed/feed.ts'
 import { registerFeedRoute } from './feed/route.ts'
 import {
@@ -673,6 +676,15 @@ export function buildApp(options: AppOptions): FastifyInstance {
               upsertWrite(writer(request), hubId, key, body),
             )
             return reply.status(created ? 201 : 200).send(result)
+          })
+
+          // Basic search (D70): the hub's title and text attributes, in one snapshot with `seq`.
+          ws.get('/hubs/:hubId/search', async (request): Promise<SearchResult> => {
+            const { workspaceId, hubId } = parse(hubParams, request.params)
+            const query = parse(searchQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              searchHub(trx, workspaceId, request.principal, hubId, query),
+            )
           })
 
           ws.post('/hubs/:hubId/agent-keys', async (request, reply) => {
