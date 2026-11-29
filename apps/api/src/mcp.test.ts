@@ -1,14 +1,10 @@
-import {
-  createdAgentKeySchema,
-  DEFAULT_CHANGES_LIMIT,
-  MCP_TOOLS,
-  MCP_WAVE_1_TOOLS,
-} from '@16bit/core'
+import { createdAgentKeySchema, DEFAULT_CHANGES_LIMIT, MCP_TOOLS } from '@16bit/core'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { FastifyInstance } from 'fastify'
 import { sql, type Kysely } from 'kysely'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
+import { MCP_SERVED_TOOLS } from './mcp.ts'
 import { createSession, DEFAULT_SESSION_POLICY, SESSION_COOKIE } from './auth/session.ts'
 import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
@@ -182,13 +178,13 @@ function rpc(body: string): Record<string, unknown> {
 }
 
 describe('tools', () => {
-  it('lists the 12 wave 1 tools with the contract titles, annotations and inputs', async () => {
+  it('lists the wave 1 tools and search with the contract titles, annotations and inputs', async () => {
     const client = await connect(editorKey)
     try {
       const { tools } = await client.listTools()
-      expect(tools.map((t) => t.name).sort()).toEqual([...MCP_WAVE_1_TOOLS].sort())
+      expect(tools.map((t) => t.name).sort()).toEqual([...MCP_SERVED_TOOLS].sort())
       for (const tool of tools) {
-        const contract = MCP_TOOLS[tool.name as (typeof MCP_WAVE_1_TOOLS)[number]]
+        const contract = MCP_TOOLS[tool.name as (typeof MCP_SERVED_TOOLS)[number]]
         expect(tool.title).toBe(contract.title)
         expect(tool.description).toBe(contract.description)
         expect(tool.annotations).toMatchObject(contract.annotations)
@@ -205,7 +201,7 @@ describe('tools', () => {
   it('serves a client on the 2025 handshake from the same tools', async () => {
     const client = await connect(editorKey, { era: 'legacy' })
     try {
-      expect((await client.listTools()).tools).toHaveLength(MCP_WAVE_1_TOOLS.length)
+      expect((await client.listTools()).tools).toHaveLength(MCP_SERVED_TOOLS.length)
       const hub = await call(client, 'describe_hub')
       expect(hub.isError).toBe(false)
       expect(hub.body).toMatchObject({ hub: { id: HUB } })
@@ -636,7 +632,11 @@ describe('signing in to /mcp', () => {
 
   it('refuses subscriptions/listen in-band, without opening a stream', async () => {
     const listen = await raw(
-      { authorization: `Bearer ${editorKey}`, 'mcp-protocol-version': '2026-07-28' },
+      {
+        authorization: `Bearer ${editorKey}`,
+        'mcp-protocol-version': '2026-07-28',
+        'mcp-method': 'subscriptions/listen',
+      },
       {
         jsonrpc: '2.0',
         id: 7,
@@ -724,7 +724,96 @@ describe('signing in to /mcp', () => {
       const list = await raw({ ...auth, 'mcp-protocol-version': protocolVersion })
       expect(list.statusCode, list.body).toBe(200)
       const tools = (rpc(list.body)['result'] as { tools: { name: string }[] }).tools
-      expect(tools.map((t) => t.name).sort()).toEqual([...MCP_WAVE_1_TOOLS].sort())
+      expect(tools.map((t) => t.name).sort()).toEqual([...MCP_SERVED_TOOLS].sort())
     }
   })
+})
+
+describe('search (#210)', () => {
+  it("searches the key's own hub, title matches first, with cursor paging", async () => {
+    const client = await connect(editorKey)
+    try {
+      const page = await call(client, 'search', { q: 'courier', limit: 2 })
+      expect(page).toMatchObject({ isError: false, status: 200 })
+      const items = page.body['items'] as { id: string; hubId: string }[]
+      expect(items).toHaveLength(2)
+      expect(items.every((i) => i.hubId === HUB)).toBe(true)
+      const cursor = page.body['nextCursor'] as string
+      expect(typeof cursor).toBe('string')
+      const next = await call(client, 'search', { q: 'courier', limit: 2, cursor })
+      expect(next.isError, next.text).toBe(false)
+      const ids = (next.body['items'] as { id: string }[]).map((i) => i.id)
+      expect(ids.length).toBeGreaterThan(0)
+      expect(ids.some((id) => items.some((i) => i.id === id))).toBe(false)
+      // `q` under 2 characters is refused by the contract, before the route.
+      expect((await client.callTool({ name: 'search', arguments: { q: 'c' } })).isError).toBe(true)
+    } finally {
+      await client.close()
+    }
+  })
+
+  it('never reaches another hub: a key whose hub is hidden is 401, not a 404 search', async () => {
+    // The tool takes no hub: it is the key's (D28). A hub hidden from the key means its grant is
+    // gone, and then the key itself no longer signs in, so the route's 404 can't be reached.
+    const res = await app.inject({
+      method: 'POST',
+      url: `/v1/workspaces/${WS}/hubs/${HUB}/agent-keys`,
+      headers: { cookie: ownerCookie },
+      payload: { name: 'mcp-search-hidden', hubRole: 'viewer' },
+    })
+    const { key, secret } = createdAgentKeySchema.parse(res.json())
+    const client = await connect(secret)
+    try {
+      expect((await call(client, 'search', { q: 'courier' })).isError).toBe(false)
+    } finally {
+      await client.close()
+    }
+    // The API never removes an agent's grant (only its key is revoked), so as the owner here.
+    const removed = await db
+      .deleteFrom('hub_grant')
+      .where('workspace_id', '=', WS)
+      .where('principal_id', '=', key.id)
+      .executeTakeFirst()
+    expect(Number(removed.numDeletedRows)).toBe(1)
+    const refused = await raw(
+      { authorization: `Bearer ${secret}` },
+      {
+        jsonrpc: '2.0',
+        id: 1,
+        method: 'tools/call',
+        params: { name: 'search', arguments: { q: 'courier' } },
+      },
+    )
+    expect(refused.statusCode).toBe(401)
+  })
+
+  it('passes a 503 timeout through as isError', async () => {
+    const slow = buildApp({ db: appDb, mcp: { allowedHosts: [HOST] }, searchTimeoutMs: 50 })
+    const client = await connect(editorKey, { target: slow })
+    let release: () => void = () => undefined
+    const held = new Promise<void>((resolve) => {
+      release = resolve
+    })
+    let locked: () => void = () => undefined
+    const isLocked = new Promise<void>((resolve) => {
+      locked = resolve
+    })
+    try {
+      // Only the search statement reads `item`, and its timeout counts the wait for the lock.
+      const lock = db.transaction().execute(async (trx) => {
+        await sql`LOCK TABLE item IN ACCESS EXCLUSIVE MODE`.execute(trx)
+        locked()
+        await held
+      })
+      await isLocked
+      const timedOut = await call(client, 'search', { q: 'courier' })
+      release()
+      await lock
+      expect(timedOut).toMatchObject({ isError: true, status: 503, body: { error: 'timeout' } })
+    } finally {
+      release()
+      await client.close()
+      await slow.close()
+    }
+  }, 30_000)
 })

@@ -5,6 +5,7 @@ import {
   McpServer,
   type AuthInfo,
   type CallToolResult,
+  type ServerContext,
 } from '@modelcontextprotocol/server'
 import type { FastifyInstance, FastifyRequest, HTTPMethods } from 'fastify'
 import type { Kysely } from 'kysely'
@@ -60,12 +61,15 @@ const list = (value: unknown) =>
 const omit = (args: Args, ...keys: string[]) =>
   Object.fromEntries(Object.entries(args).filter(([k]) => !keys.includes(k)))
 
+/** The tools served: wave 1, plus each later tool once its route exists (search, #210). */
+export const MCP_SERVED_TOOLS = [...MCP_WAVE_1_TOOLS, 'search'] as const
+
 /**
- * Each wave 1 tool as its route (D88). `args` are the tool's input, already checked by the SDK
+ * Each served tool as its route (D88). `args` are the tool's input, already checked by the SDK
  * against the core schema; the route checks them again, as it checks any request.
  */
 const ROUTES: Record<
-  (typeof MCP_WAVE_1_TOOLS)[number],
+  (typeof MCP_SERVED_TOOLS)[number],
   (args: Args, hubId: string) => InnerRequest
 > = {
   describe_hub: (_args, hubId) => ({ method: 'GET', path: `/hubs/${seg(hubId)}` }),
@@ -124,6 +128,15 @@ const ROUTES: Record<
       ),
     },
   }),
+  search: (args, hubId) => ({
+    method: 'GET',
+    path: `/hubs/${seg(hubId)}/search`,
+    query: {
+      q: String(args['q']),
+      limit: String(args['limit']),
+      cursor: args['cursor'] as string | undefined,
+    },
+  }),
 }
 
 /** Runs one inner request as the caller and turns the HTTP answer into a tool result. */
@@ -179,7 +192,7 @@ function buildServer(
   caller: { token: string; agent: AgentIdentity },
 ): McpServer {
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
-  for (const name of MCP_WAVE_1_TOOLS) {
+  for (const name of MCP_SERVED_TOOLS) {
     const tool = MCP_TOOLS[name]
     const route = ROUTES[name]
     server.registerTool(
@@ -190,7 +203,7 @@ function buildServer(
         inputSchema: tool.input,
         annotations: { title: tool.title, ...tool.annotations },
       },
-      (args: Args, ctx) =>
+      (args: Args, ctx: ServerContext) =>
         runRoute(app, caller, route(args, caller.agent.hubId), ctx.mcpReq.signal),
     )
   }
