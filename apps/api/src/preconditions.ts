@@ -48,6 +48,16 @@ export function hasClockOperand(filter: Filter): boolean {
   )
 }
 
+/**
+ * Whether a condition reads the write's clock: a `$now` operand, or `is_stale` (D69), which
+ * measures from it. Either way the write reads the clock once, after the row lock (D66).
+ */
+export function readsClock(filter: Filter): boolean {
+  if ('and' in filter) return filter.and.some(readsClock)
+  if ('or' in filter) return filter.or.some(readsClock)
+  return filter.op === 'is_stale' || hasClockOperand(filter)
+}
+
 const CLOCK_OPERATORS: readonly FilterOperator[] = ['eq', 'neq', 'gt', 'gte', 'lt', 'lte']
 
 /** One `$now` resolved for `attribute`, or a message saying why it can't be. */
