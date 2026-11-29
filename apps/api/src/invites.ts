@@ -22,6 +22,7 @@ const toInvite = (
   row: Pick<InviteTable, 'workspace_id' | 'id' | 'workspace_role' | 'created_by'> & {
     created_at: Date
     expires_at: Date
+    external_login: string | null
   },
 ): Invite => ({
   workspaceId: row.workspace_id,
@@ -30,6 +31,7 @@ const toInvite = (
   createdBy: row.created_by,
   createdAt: row.created_at.toISOString(),
   expiresAt: row.expires_at.toISOString(),
+  externalLogin: row.external_login,
 })
 
 // Always written as ISO with `Z`. Date.parse would accept strings Postgres rejects (a 500).
@@ -45,7 +47,15 @@ export async function listInvites(
   enforce(can(actor, 'invite.list'), 'Invite')
   let q = db
     .selectFrom('invite')
-    .select(['workspace_id', 'id', 'workspace_role', 'created_by', 'created_at', 'expires_at'])
+    .select([
+      'workspace_id',
+      'id',
+      'workspace_role',
+      'created_by',
+      'created_at',
+      'expires_at',
+      'external_login',
+    ])
     // Microsecond text, so the cursor neither skips nor repeats invites made in the same ms.
     .select(
       sql<string>`to_char(created_at AT TIME ZONE 'UTC', 'YYYY-MM-DD"T"HH24:MI:SS.US"Z"')`.as(

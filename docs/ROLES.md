@@ -4,7 +4,7 @@ The role matrix. It applies D25 to D28. The API enforces it through one function
 
 ## Principals
 
-- A **person** signs in with email and password and gets a session (D42).
+- A **person** signs in with email and password and gets a session (D42). Behind a login gateway (D72), a person may instead be signed in by the gateway on every request, as the account whose external login the gateway sends. No account is created for an unknown login: a person joins only through an invite bound to their login (D43). Both ways give the same principal, with the same rights.
 - An **agent key** is a bearer token. Each key is its own principal of kind `agent`, with workspace role `member` and exactly one hub grant (D28, D47). Being an agent removes every workspace action, whatever the role says.
 
 Both kinds are principals and go through the same checks (D25).
@@ -77,7 +77,7 @@ Backlinks list only items you can read; others are counted, never named.
 
 ## Passwords
 
-There is no password reset in the API. The installation operator resets a password with a CLI command (D42).
+There is no password reset in the API. The installation operator resets a password with a CLI command (D42). An account made through the login gateway has no password, and password sign-in to it gets the same 401 as a wrong password (D72).
 
 ## Not yet
 

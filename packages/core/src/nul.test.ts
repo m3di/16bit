@@ -132,12 +132,20 @@ describe('NUL in names (#285)', () => {
     expect(result.success).toBe(false)
     expect(accountNameSchema.safeParse(nul).success).toBe(false)
     // A union: the issue itself is at the top (path []), and its first branch, the new-account
-    // body, names the field with the NUL message.
+    // body, names the field with the NUL message. The gateway branch (D72) does too, besides
+    // refusing the password; `{}` refuses every key.
     expect(result.error?.issues).toMatchObject([
       {
         code: 'invalid_union',
         path: [],
-        errors: [[{ code: 'custom', path: ['name'], message: NUL_MESSAGE }], [{ path: [] }]],
+        errors: [
+          [{ code: 'custom', path: ['name'], message: NUL_MESSAGE }],
+          [
+            { code: 'custom', path: ['name'], message: NUL_MESSAGE },
+            { code: 'unrecognized_keys', keys: ['password'] },
+          ],
+          [{ path: [] }],
+        ],
       },
     ])
   })

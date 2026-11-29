@@ -6,6 +6,7 @@ import { afterAll, beforeAll, describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
 import { MCP_SERVED_TOOLS } from './mcp.ts'
 import { createSession, DEFAULT_SESSION_POLICY, SESSION_COOKIE } from './auth/session.ts'
+import { parseProxies } from './auth/trusted-header.ts'
 import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { applySeed } from './demo-seed.ts'
@@ -674,6 +675,67 @@ describe('signing in to /mcp', () => {
     ]) {
       const res = await raw({ [name]: 'dev@example.com' })
       expect(res.statusCode, name).toBe(401)
+    }
+  })
+
+  it('never signs in by the trusted header, with it on and the peer in TRUSTED_PROXIES (D87)', async () => {
+    // The real setting (#213): the owner's account has the login, and 127.0.0.1, inject's peer,
+    // is the gateway. /v1 believes the header; /mcp never reads it.
+    const login = 'dev-gateway-login'
+    const owner = await db
+      .selectFrom('principal')
+      .select('account_id')
+      .where('workspace_id', '=', WS)
+      .where('id', '=', DEV_OWNER.id)
+      .executeTakeFirstOrThrow()
+    await db
+      .updateTable('account')
+      .set({ external_login: login })
+      .where('id', '=', owner.account_id ?? '')
+      .execute()
+    const gated = buildApp({
+      db: appDb,
+      mcp: { allowedHosts: [HOST] },
+      trustedHeader: {
+        header: 'x-forwarded-user',
+        proxies: parseProxies('127.0.0.1,::1'),
+        warn: () => undefined,
+      },
+    })
+    try {
+      const gateway = { 'x-forwarded-user': login }
+      const me = await gated.inject({ url: '/v1/me', headers: { host: HOST, ...gateway } })
+      expect(me.statusCode, 'the setting is live on /v1').toBe(200)
+
+      const mcp = (headers: Record<string, string>) =>
+        gated.inject({
+          method: 'POST',
+          url: '/mcp',
+          headers: {
+            host: HOST,
+            accept: 'application/json, text/event-stream',
+            'content-type': 'application/json',
+            ...headers,
+          },
+          payload: { jsonrpc: '2.0', id: 1, method: 'tools/list' },
+        })
+      expect((await mcp(gateway)).statusCode).toBe(401)
+      expect((await mcp({ ...gateway, 'sec-fetch-site': 'same-origin' })).statusCode).toBe(401)
+      // Beside a key the header is ignored, not a 400 as on /v1: the key alone decides.
+      const withKey = await mcp({ ...gateway, authorization: `Bearer ${viewerKey}` })
+      expect(withKey.statusCode).toBe(200)
+      const v1WithKey = await gated.inject({
+        url: '/v1/me',
+        headers: { host: HOST, ...gateway, authorization: `Bearer ${viewerKey}` },
+      })
+      expect(v1WithKey.statusCode).toBe(400)
+    } finally {
+      await gated.close()
+      await db
+        .updateTable('account')
+        .set({ external_login: null })
+        .where('id', '=', owner.account_id ?? '')
+        .execute()
     }
   })
 
