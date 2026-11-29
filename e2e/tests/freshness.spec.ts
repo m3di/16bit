@@ -147,8 +147,9 @@ test('a hub admin filters a list on "is stale", offered only on a date with fres
   await expect(block).toContainText(never)
   await expect(block).not.toContainText(fresh)
   await expect(block).not.toContainText(future)
-  // And every block agrees with what /query answers for its binding, with the server clock.
-  await expectViewMatches(page, owner, hub.id, { hubId: hub.id })
+  // And the list agrees with what /query answers for its binding, with the server clock. The
+  // default table next to it is read by the hub's item specs, not by this helper.
+  await expectViewMatches(page, owner, hub.id, { hubId: hub.id, only: [listBlock.id] })
 
   // Clearing freshFor makes the stored list invalid, and only it: the table next to it renders.
   const current = (await describeHub(owner, hub.id)).attributes.find((a) => a.id === checked.id)
@@ -161,7 +162,8 @@ test('a hub admin filters a list on "is stale", offered only on a date with fres
   )
   await page.reload()
   await expect(block).toHaveAttribute('data-block-state', 'invalid')
-  await expect(page.locator('[data-view-block="table"]')).toHaveAttribute(
+  const table = saved.tree.root.children?.find((b) => b.type === 'table')
+  await expect(page.locator(`[data-view-block="${table?.id ?? 'table'}"]`)).toHaveAttribute(
     'data-block-state',
     'ready',
   )
