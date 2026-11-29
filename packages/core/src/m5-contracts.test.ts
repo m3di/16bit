@@ -34,7 +34,7 @@ import {
 } from './index.ts'
 
 // M5 contracts (#205): freshness (D69), the digest (D86), neighbours (D67), search (D70), hub
-// templates (D71) and the MCP tools (D88). Invites by external login (D72) moved to #213.
+// templates (D71) and the MCP tools (D88). Invites by external login (D72) are in auth.test.ts (#213).
 
 const item: Item = {
   workspaceId: 'w1',
@@ -427,9 +427,8 @@ describe('hub templates (D71)', () => {
     ])
   })
 
-  it('has its error code; login_taken waits for #213', () => {
+  it('has its error code', () => {
     expect(API_ERROR_CODES).toContain('invalid_template')
-    expect(API_ERROR_CODES).not.toContain('login_taken')
   })
 
   it('refuses item numbers, relation IDs and IDs in measure filters, and allows empty checks', () => {

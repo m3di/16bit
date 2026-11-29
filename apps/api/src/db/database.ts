@@ -18,10 +18,12 @@ export interface AccountTable {
   id: string
   /** Trimmed and lowercased. */
   email: string
-  /** argon2id PHC string. */
-  password_hash: string
+  /** argon2id PHC string. Null only for an account with an external login (0018, D72). */
+  password_hash: string | null
   name: string
   created_at: Timestamp
+  /** The login a gateway sends for this person (D72), unique per installation. */
+  external_login: Generated<string | null>
 }
 
 export interface SessionTable {
@@ -61,6 +63,8 @@ export interface InviteTable {
   created_at: Timestamp
   expires_at: Timestamp
   used_at: Timestamp | null
+  /** Only the account with this external login may redeem it (0018, D72). */
+  external_login: Generated<string | null>
 }
 
 /** One key per agent principal; its hub and role are its single hub_grant (D47). */

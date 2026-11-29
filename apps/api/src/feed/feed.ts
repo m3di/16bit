@@ -127,6 +127,8 @@ export interface FeedOptions {
 /** Who holds the socket, as resolved before the upgrade. */
 export type FeedCredential =
   | { kind: 'session'; sessionIdHash: string; accountId: string }
+  /** Signed in by the login gateway (D72): no session, so only the membership is rechecked. */
+  | { kind: 'gateway'; accountId: string }
   | { kind: 'agent'; keyHash: string; principalId: string; hubId: string }
 
 export interface ConnectionContext {
@@ -136,7 +138,11 @@ export interface ConnectionContext {
 }
 
 const credentialKey = (c: FeedCredential) =>
-  c.kind === 'session' ? `s:${c.sessionIdHash}` : `a:${c.principalId}`
+  c.kind === 'session'
+    ? `s:${c.sessionIdHash}`
+    : c.kind === 'gateway'
+      ? `g:${c.accountId}`
+      : `a:${c.principalId}`
 
 type Trx = Transaction<Database>
 type Batch = Awaited<ReturnType<typeof readChangesBatch>>
@@ -318,6 +324,8 @@ export class Feed {
   #session(notice: SessionNotice): void {
     for (const conn of this.#all()) {
       const c = conn.context.credential
+      // Deliberately sessions only: a gateway socket (D72) has no session to end, and a password
+      // reset (the account notice) doesn't touch how the gateway signs it in.
       if (c.kind !== 'session') continue
       const hit =
         'sessionIdHash' in notice
@@ -622,7 +630,12 @@ export class Connection {
     const live =
       credential.kind === 'session'
         ? await sessionLive(this.feed.db, credential.sessionIdHash, this.feed.session)
-        : (await resolveAgentKeyHash(this.feed.db, credential.keyHash))?.workspaceId === workspaceId
+        : credential.kind === 'gateway'
+          ? // The gateway signs each request; the socket has no session to end. Removal from the
+            // workspace closes it (recheckSubject, and the `access` notice).
+            true
+          : (await resolveAgentKeyHash(this.feed.db, credential.keyHash))?.workspaceId ===
+            workspaceId
     if (!live) {
       this.close(CLOSE_CREDENTIALS_ENDED, 'Session ended')
       return

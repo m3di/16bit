@@ -20,10 +20,11 @@ import { MCP_CLAIM_TOOLS, runClaim, type ClaimTool } from './mcp-claims.ts'
 // SDK's stateless legacy answer from the same tools.
 //
 // Only agent keys sign in, as `Authorization: Bearer`. The route sits outside `/v1`, so the
-// `/v1` auth hook (sessions, and the trusted identity header once #213 adds it) never runs on
-// it: this file reads the bearer token and nothing else. A session cookie is 401, a cookie with
-// an `Authorization` header 400 (D49). `Host` must be in `MCP_ALLOWED_HOSTS` (DNS rebinding),
-// and an `Origin`, which only browsers send, must be the app's own.
+// `/v1` auth hook (sessions, and the trusted identity header of D72, #213) never runs on it,
+// whatever TRUSTED_PROXIES says: this file reads the bearer token and nothing else. A session
+// cookie is 401, a cookie with an `Authorization` header 400 (D49). `Host` must be in
+// `MCP_ALLOWED_HOSTS` (DNS rebinding), and an `Origin`, which only browsers send, must be the
+// app's own.
 //
 // Each tool runs its HTTP route in process with `app.inject` (D88). The inner request carries
 // only the headers built here: the caller's `Authorization` and, with a body, the content

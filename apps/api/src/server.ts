@@ -4,6 +4,7 @@ import { createDb } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
+import { trustedHeaderFromEnv, type TrustedHeaderOptions } from './auth/trusted-header.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
 const host = process.env['HOST'] ?? '127.0.0.1'
@@ -36,6 +37,17 @@ try {
 }
 const limitsWarning = signInLimitsWarning(process.env, signInLimits)
 if (limitsWarning) console.warn(`api: ${limitsWarning}`)
+// Trusted-header sign-in behind a login gateway (D72): off unless TRUSTED_HEADER and
+// TRUSTED_PROXIES are both set. A malformed setting stops the server.
+let trustedHeader: TrustedHeaderOptions | null
+try {
+  const trusted = trustedHeaderFromEnv(process.env)
+  trustedHeader = trusted.options
+  if (trusted.message) console.warn(`api: ${trusted.message}`)
+} catch (error) {
+  console.error(`api: ${(error as Error).message}`)
+  process.exit(1)
+}
 const app = buildApp({
   db,
   ...signInLimits,
@@ -45,6 +57,7 @@ const app = buildApp({
   feed: { listenUrl: databaseUrl },
   // `Host` values `/mcp` answers (D87); the API's loopback addresses on its port by default.
   mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
+  ...(trustedHeader && { trustedHeader }),
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {

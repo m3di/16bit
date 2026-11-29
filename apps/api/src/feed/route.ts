@@ -12,6 +12,8 @@ import { MAX_SOCKETS_PER_SESSION, type Feed, type FeedCredential } from './feed.
 function credentialOf(request: FastifyRequest): FeedCredential {
   const identity = requireIdentity(request)
   if (identity.kind === 'person') {
+    // Signed in by the login gateway (D72): the socket cap counts per account instead.
+    if (identity.sessionIdHash === null) return { kind: 'gateway', accountId: identity.accountId }
     return {
       kind: 'session',
       sessionIdHash: identity.sessionIdHash,
@@ -30,7 +32,8 @@ function credentialOf(request: FastifyRequest): FeedCredential {
 
 /**
  * A browser attaches the session cookie to a WebSocket upgrade from any page, and the upgrade is
- * not subject to CORS, so a cookie upgrade must name an `Origin` whose host is this one's. An
+ * not subject to CORS, so a cookie upgrade must name an `Origin` whose host is this one's. The
+ * same holds for an upgrade the login gateway signs in (D72), which its own cookie brings. An
  * agent sends its key in `Authorization` and no cookie; it needs no `Origin`.
  */
 function checkOrigin(request: FastifyRequest): void {
