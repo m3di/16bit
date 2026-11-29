@@ -6,7 +6,11 @@ import { configDefaults, defineProject } from 'vitest/config'
  * time, with `pnpm test:budgets` (vitest.budgets.config.ts). Never run them locally: the
  * 50,000-item seed is the heavy run CLAUDE.md keeps off the maintainer's laptop.
  */
-export const BUDGET_TESTS = ['src/query-window.test.ts', 'src/aggregate-budget.test.ts']
+export const BUDGET_TESTS = [
+  'src/query-window.test.ts',
+  'src/aggregate-budget.test.ts',
+  'src/search-budget.test.ts',
+]
 
 export default defineProject({
   test: {
