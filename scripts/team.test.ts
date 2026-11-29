@@ -331,6 +331,9 @@ describe('team:seed', () => {
       'docker compose run --rm -T migrate node src/team-seed.ts --dry-run',
     ])
     expect(readFileSync(join(io.root, 'backups/issues/issues.json'), 'utf8')).toBe('[{"number":1}]')
+    // Readable by the container's own user, whatever the umask (CI runs with 077).
+    expect(statSync(join(io.root, 'backups/issues/issues.json')).mode & 0o777).toBe(0o644)
+    expect(statSync(join(io.root, 'backups/issues')).mode & 0o777).toBe(0o755)
   })
 
   it('stops before the container when gh output is not a list', async () => {

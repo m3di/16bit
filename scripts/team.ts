@@ -354,6 +354,9 @@ export async function seed(io: Io, args: string[]): Promise<void> {
   } else if (!existsSync(file)) {
     throw new TeamError(`no ${join(ISSUES_DIR, ISSUES_FILE)}; run without --no-fetch`)
   }
+  // Public issues, read in the container by its own user: readable whatever the umask.
+  chmodSync(dir, 0o755)
+  chmodSync(file, 0o644)
   await must(
     'team:seed',
     inMigrate(io, [
