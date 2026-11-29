@@ -36,7 +36,7 @@ function mcpUrl(): string {
   if (process.env['E2E_BASE_URL']) {
     throw new Error(
       'E2E_BASE_URL points the suite at an app elsewhere, but /mcp is served by its API, not ' +
-        'through the web origin: set E2E_MCP_URL to that API\'s /mcp (for example ' +
+        "through the web origin: set E2E_MCP_URL to that API's /mcp (for example " +
         'http://127.0.0.1:3000/mcp), with a host its MCP_ALLOWED_HOSTS lists.',
     )
   }
