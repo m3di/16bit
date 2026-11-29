@@ -19,6 +19,7 @@ export const invite = (id: string, workspaceRole: WorkspaceRole, createdBy = 'p-
   createdBy,
   createdAt: '2026-11-14T10:00:00.000Z',
   expiresAt: '2026-11-21T10:00:00.000Z',
+  externalLogin: null,
 })
 
 export const people = [

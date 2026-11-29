@@ -3,6 +3,7 @@ import {
   acceptInviteSchema,
   can,
   createInviteSchema,
+  emailSchema,
   idSchema,
   inviteTokenSchema,
   loginRequestSchema,
@@ -53,6 +54,56 @@ const inviteParams = z.object({ workspaceId: idSchema, inviteId: idSchema })
 
 /** Postgres error code, from the custom SQLSTATEs raised by `redeem_invite`. */
 const pgCode = (error: unknown) => (error as { code?: unknown }).code
+const pgConstraint = (error: unknown) => (error as { constraint?: unknown }).constraint
+
+/**
+ * The email of a new gateway account (D72): from `TRUSTED_EMAIL_HEADER` when the installation
+ * sets it, so a joiner can't take an address someone else will need; else typed by the joiner.
+ */
+function gatewayEmail(
+  typed: string | undefined,
+  sent: string | undefined,
+  emailHeader: string | undefined,
+): string {
+  if (emailHeader) {
+    if (typed !== undefined) {
+      throw new HttpError('invalid_request', 'The email comes from the login gateway: leave it out')
+    }
+    const parsed = emailSchema.safeParse(sent)
+    if (!parsed.success) {
+      throw new HttpError('invalid_request', 'The login gateway sent no usable email')
+    }
+    return parsed.data
+  }
+  if (typed === undefined) throw new HttpError('invalid_request', 'An email is required')
+  return typed
+}
+
+/**
+ * The new account's email has an account already. Only say so to someone holding a live invite:
+ * try the invite with that account, then roll everything back. 16B02 (a member already) and
+ * 16B03 (bound to another login) both come after the invite was found live.
+ */
+async function refuseTakenEmail(
+  trx: Kysely<Database>,
+  tokenHash: string,
+  email: string,
+): Promise<never> {
+  const existing = await trx
+    .selectFrom('account')
+    .select('id')
+    .where('email', '=', email)
+    .executeTakeFirstOrThrow()
+  try {
+    await redeem(trx, tokenHash, existing.id)
+  } catch (error) {
+    if (pgCode(error) !== '16B02' && pgCode(error) !== '16B03') throw error
+  }
+  throw new HttpError(
+    'email_taken',
+    'An account with this email exists. Sign in, then accept the invite.',
+  )
+}
 
 function tooMany(reply: FastifyReply, seconds: number) {
   return reply
@@ -110,19 +161,22 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
       .select(['id', 'password_hash'])
       .where('email', '=', email)
       .executeTakeFirst()
-    const ok = account
+    // An account with no password signs in through the login gateway only (D72): it answers
+    // like an unknown email, in the same time.
+    const ok = account?.password_hash
       ? await verifyPassword(password, account.password_hash)
       : await verifyDummy(password)
     if (!account || !ok) throw new HttpError('unauthorized', 'Email or password is incorrect')
 
     const previous =
       request.identity?.kind === 'person' ? request.identity.sessionIdHash : undefined
-    await startSession(reply, account.id, previous)
+    await startSession(reply, account.id, previous ?? undefined)
     return me(db, account.id)
   })
 
   v1.post('/auth/logout', optional, async (request, reply) => {
-    if (request.identity?.kind === 'person') {
+    // Signed in by the gateway, there is no session to end: signing out is the gateway's.
+    if (request.identity?.kind === 'person' && request.identity.sessionIdHash) {
       await deleteSession(db, request.identity.sessionIdHash)
     }
     clearSessionCookie(reply, options)
@@ -149,16 +203,24 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
     const body = parse(acceptInviteSchema, request.body)
     const tokenHash = hashToken(token)
     const signedIn = request.identity?.kind === 'person' ? request.identity : undefined
+    const gateway = request.gateway
 
     let accountId: string
     let redeemed: AcceptedInvite
     // Before the invite is looked at, so a refused password leaves it unused.
-    if ('email' in body && options.refuseDevPassword && body.password === DEV_PASSWORD) {
+    if ('password' in body && options.refuseDevPassword && body.password === DEV_PASSWORD) {
       throw new HttpError('invalid_request', DEV_PASSWORD_REFUSED)
+    }
+    // Behind the gateway, a new password account would never be the one the gateway signs in.
+    if ('password' in body && gateway) {
+      throw new HttpError(
+        'invalid_request',
+        'You are signed in by the login gateway: accept without a password',
+      )
     }
 
     try {
-      if ('email' in body) {
+      if ('password' in body) {
         const passwordHash = await hashPassword(body.password)
         ;({ accountId, redeemed } = await db.transaction().execute(async (trx) => {
           const created = await trx
@@ -174,24 +236,40 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
             .executeTakeFirst()
           if (created)
             return { accountId: created.id, redeemed: await redeem(trx, tokenHash, created.id) }
-          // The email has an account. Only say so to someone holding a valid invite: try the
-          // invite with that account, then roll everything back.
-          const existing = await trx
-            .selectFrom('account')
-            .select('id')
-            .where('email', '=', body.email)
-            .executeTakeFirstOrThrow()
-          try {
-            await redeem(trx, tokenHash, existing.id)
-          } catch (error) {
-            if (pgCode(error) !== '16B02') throw error
-          }
-          throw new HttpError(
-            'email_taken',
-            'An account with this email exists. Sign in, then accept the invite.',
-          )
+          return refuseTakenEmail(trx, tokenHash, body.email)
         }))
-        await startSession(reply, accountId, signedIn?.sessionIdHash)
+        await startSession(reply, accountId, signedIn?.sessionIdHash ?? undefined)
+      } else if ('name' in body) {
+        // A password-less account for the gateway's login (D72). redeem_invite refuses it
+        // unless the invite is bound to that login (16B03), and the account is rolled back.
+        if (!gateway) {
+          throw new HttpError(
+            'unauthorized',
+            'Accepting without a password needs the login gateway',
+          )
+        }
+        if (signedIn) {
+          throw new HttpError('login_taken', 'An account has this login. Accept with {} instead.')
+        }
+        const email = gatewayEmail(body.email, gateway.email, options.trustedHeader?.emailHeader)
+        const login = gateway.login
+        ;({ accountId, redeemed } = await db.transaction().execute(async (trx) => {
+          const created = await trx
+            .insertInto('account')
+            .values({
+              id: randomUUID(),
+              email,
+              password_hash: null,
+              name: body.name,
+              external_login: login,
+            })
+            .onConflict((oc) => oc.column('email').doNothing())
+            .returning('id')
+            .executeTakeFirst()
+          if (created)
+            return { accountId: created.id, redeemed: await redeem(trx, tokenHash, created.id) }
+          return refuseTakenEmail(trx, tokenHash, email)
+        }))
       } else {
         if (!signedIn) {
           throw new HttpError('unauthorized', 'Sign in, or send the details of a new account')
@@ -200,8 +278,12 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
         redeemed = await db.transaction().execute((trx) => redeem(trx, tokenHash, accountId))
       }
     } catch (error) {
-      if (pgCode(error) === '16B01') {
+      // An invite bound to another login is not this caller's: it answers as a missing one.
+      if (pgCode(error) === '16B01' || pgCode(error) === '16B03') {
         throw new HttpError('not_found', 'Invite not found, used, or expired')
+      }
+      if (pgCode(error) === '23505' && pgConstraint(error) === 'account_external_login_key') {
+        throw new HttpError('login_taken', 'An account has this login. Accept with {} instead.')
       }
       if (pgCode(error) === '16B02') {
         throw new HttpError('already_member', 'This account already belongs to the workspace')
@@ -260,6 +342,7 @@ export function registerInviteRoutes(ws: FastifyInstance, db: Kysely<Database>):
           created_by: request.principal.id,
           expires_at: sql<Date>`now() + make_interval(days => ${input.expiresInDays})`,
           used_at: null,
+          external_login: input.externalLogin ?? null,
         })
         .returningAll()
         .executeTakeFirstOrThrow()
@@ -268,7 +351,11 @@ export function registerInviteRoutes(ws: FastifyInstance, db: Kysely<Database>):
         actor: request.principal.id,
         action: 'invite.create',
         target: row.id,
-        detail: { workspaceRole: row.workspace_role, expiresAt: row.expires_at.toISOString() },
+        detail: {
+          workspaceRole: row.workspace_role,
+          expiresAt: row.expires_at.toISOString(),
+          ...(row.external_login !== null && { externalLogin: row.external_login }),
+        },
       })
       return row
     })
@@ -281,6 +368,7 @@ export function registerInviteRoutes(ws: FastifyInstance, db: Kysely<Database>):
         createdBy: invite.created_by,
         createdAt: invite.created_at.toISOString(),
         expiresAt: invite.expires_at.toISOString(),
+        externalLogin: invite.external_login,
       },
       token,
     }

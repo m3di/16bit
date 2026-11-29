@@ -639,6 +639,11 @@ export const API_ERROR_CODES = [
   'email_taken',
   /** Accepting an invite into a workspace the account already belongs to. */
   'already_member',
+  /**
+   * Accepting an invite through the login gateway as a new account, when an account with that
+   * external login already exists (409, D72). Accept with `{}` instead.
+   */
+  'login_taken',
   /** Deleting a folder or hub that still holds items or folders (D52). */
   'not_empty',
   /** Deleting a hub that a relation attribute in another hub targets (D52). */

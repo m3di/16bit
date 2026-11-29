@@ -75,6 +75,7 @@ import {
 } from './auth/rate-limit.ts'
 import { registerAuthRoutes, registerInviteRoutes } from './auth/routes.ts'
 import { DEFAULT_SESSION_POLICY, type SessionPolicy } from './auth/session.ts'
+import type { TrustedHeaderOptions } from './auth/trusted-header.ts'
 import type { Database } from './db/database.ts'
 import { withScope, workspaceSeq } from './db/scope.ts'
 import { decodeCursor, encodeCursor, HttpError, notFound, nulRefusal, parse } from './http.ts'
@@ -163,6 +164,11 @@ export interface AppOptions {
   viewDataMaxItems?: number
   /** The MCP server at `POST /mcp` (D87, mcp.ts). Without it the route answers 404. */
   mcp?: McpOptions
+  /**
+   * Trusted-header sign-in behind a login gateway (D72, auth/trusted-header.ts), for `/v1` only:
+   * `/mcp` never reads it. Off when absent.
+   */
+  trustedHeader?: TrustedHeaderOptions
 }
 
 /** Default cap on folders and attributes returned by a hub description. */
@@ -200,6 +206,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
     db,
     session: options.session ?? DEFAULT_SESSION_POLICY,
     secureCookies: options.secureCookies ?? true,
+    trustedHeader: options.trustedHeader,
   }
   const emailLimiter = new RateLimiter(
     options.loginPerEmail ?? {
