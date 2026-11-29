@@ -30,7 +30,7 @@ RUN --mount=type=cache,id=pnpm-store,target=/pnpm-store \
 COPY packages/core packages/core
 COPY apps/api apps/api
 
-FROM ${NODE_IMAGE} AS runtime
+FROM ${NODE_IMAGE} AS base
 ENV NODE_ENV=production \
     HOST=0.0.0.0 \
     PORT=3000 \
@@ -46,3 +46,13 @@ EXPOSE 3000
 HEALTHCHECK --interval=5s --timeout=3s --start-period=10s --retries=5 \
   CMD wget -q -O /dev/null "http://127.0.0.1:${PORT}/health" || exit 1
 CMD ["node", "src/server.ts"]
+
+# The team stack's image (compose.team.yaml, D89): the same, plus pg_dump and pg_restore of the
+# server's major version, so `pnpm team:backup` and `team:restore` run in its migrate container.
+FROM base AS team
+USER root
+RUN apk add --no-cache 'postgresql18-client~18'
+USER node
+
+# The default target, last: the image CI builds and a deployment runs, without the client.
+FROM base AS runtime

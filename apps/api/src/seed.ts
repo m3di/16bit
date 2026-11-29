@@ -7,6 +7,7 @@ import { chmod, mkdir, writeFile } from 'node:fs/promises'
 import { dirname } from 'node:path'
 import { fileURLToPath } from 'node:url'
 import { createDb, migrateToLatest } from './db/database.ts'
+import { assertNotTeamDatabase } from './team/guard.ts'
 import { analyzeSeeded } from './seed-analyze.ts'
 import { applySeed } from './demo-seed.ts'
 import { DEV_PASSWORD } from './dev-accounts.ts'
@@ -36,6 +37,8 @@ if (!databaseUrl) {
 
 const db = createDb(databaseUrl)
 try {
+  // Never the team's working hub (D89), even with --force.
+  await assertNotTeamDatabase(db)
   await migrateToLatest(db)
   const { workspaces, itemsCreated, accounts, agentKey } = await applySeed(db)
   console.log(`seed: ${String(workspaces)} workspaces, ${String(itemsCreated)} items created`)

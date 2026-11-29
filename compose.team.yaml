@@ -1,0 +1,74 @@
+# The team stack (D89): the team's working hub, apart from the dev stack in compose.yaml. Its
+# own project, volume and database, so `pnpm dev` (which migrates on start) and the :8080 stack
+# can never reach it. Driven by `pnpm team:*` (scripts/team.ts), always as
+#   docker compose --project-name 16bit-team --file compose.team.yaml --env-file .env.team ...
+# so the dev `.env` is never read. The image is built only from `.worktrees/team-build`, a clean
+# detached worktree of origin/main that `pnpm team:up` refreshes.
+name: 16bit-team
+
+# 2 CPUs and 3 GB per container, as for every container on the maintainer's laptop (CLAUDE.md).
+x-limits: &limits
+  cpus: 2
+  mem_limit: 3g
+
+services:
+  db:
+    <<: *limits
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_USER: sixteenbit
+      POSTGRES_PASSWORD: ${TEAM_POSTGRES_PASSWORD:?set it in .env.team (pnpm team:up makes one)}
+      # The name every team script checks with current_database(); nothing else uses it.
+      POSTGRES_DB: sixteenbit_team
+    # No `ports`: the database is reachable only from the team containers.
+    volumes:
+      - team-db-data:/var/lib/postgresql
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U sixteenbit -d sixteenbit_team']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+
+  # One-shot migrations on `up`, and the one way in for every team script (`run --rm migrate`).
+  migrate:
+    <<: *limits
+    image: 16bit-team:local
+    pull_policy: never
+    command: ['node', 'src/migrate.ts']
+    environment:
+      MIGRATION_DATABASE_URL: postgres://sixteenbit:${TEAM_POSTGRES_PASSWORD:?}@db:5432/sixteenbit_team
+      DATABASE_URL: postgres://sixteenbit_api:${TEAM_API_PASSWORD:?set it in .env.team}@db:5432/sixteenbit_team
+    volumes:
+      # The issues `pnpm team:seed` fetched with gh on the host. Only this folder, read-only.
+      - type: bind
+        source: ./backups/issues
+        target: /issues
+        read_only: true
+        bind:
+          create_host_path: false
+    depends_on:
+      db:
+        condition: service_healthy
+
+  app:
+    <<: *limits
+    image: 16bit-team:local
+    build:
+      context: .worktrees/team-build
+      # The runtime image plus the Postgres client, for pg_dump in the migrate container.
+      target: team
+    environment:
+      # The API's role, under row-level security. No MIGRATION_DATABASE_URL and, unlike the dev
+      # stack, no ALLOW_DEV_PASSWORD.
+      DATABASE_URL: postgres://sixteenbit_api:${TEAM_API_PASSWORD:?}@db:5432/sixteenbit_team
+      MCP_ALLOWED_HOSTS: 'localhost:8090,127.0.0.1:8090'
+    ports:
+      - '127.0.0.1:8090:3000'
+    depends_on:
+      db:
+        condition: service_healthy
+      migrate:
+        condition: service_completed_successfully
+
+volumes:
+  team-db-data:

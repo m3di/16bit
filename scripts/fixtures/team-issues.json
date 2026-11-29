@@ -1,0 +1,33 @@
+[
+  {
+    "number": 205,
+    "title": "M5 contracts and migrations",
+    "state": "OPEN",
+    "url": "https://github.com/m3di/16bit/issues/205",
+    "body": "",
+    "labels": [{ "name": "stage:done" }, { "name": "role:backend" }],
+    "milestone": { "number": 6, "title": "M5 MCP and agent coordination", "dueOn": null }
+  },
+  {
+    "number": 320,
+    "title": "The team stack and the Build hub",
+    "state": "OPEN",
+    "url": "https://github.com/m3di/16bit/issues/320",
+    "body": "- **Role:** infra · **Depends on:** #205, M5-01",
+    "labels": [
+      { "name": "stage:in-progress" },
+      { "name": "role:infra" },
+      { "name": "needs-human" }
+    ],
+    "milestone": { "number": 6, "title": "M5 MCP and agent coordination", "dueOn": null }
+  },
+  {
+    "number": 400,
+    "title": "An outside contributor's issue",
+    "state": "OPEN",
+    "url": "https://github.com/m3di/16bit/issues/400",
+    "body": "",
+    "labels": [],
+    "milestone": null
+  }
+]

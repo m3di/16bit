@@ -4,6 +4,7 @@
 // (project-seed.ts; the M4-04 and M4-12 budgets). DEVELOPMENT ONLY: the dev owner's
 // account has the published password DEV_PASSWORD.
 import { createDb, migrateToLatest } from './db/database.ts'
+import { assertNotTeamDatabase } from './team/guard.ts'
 import { analyzeSeeded } from './seed-analyze.ts'
 import { DEV_OWNER } from './dev-accounts.ts'
 import { applyLargeSeed, LARGE_FOLDER, LARGE_WORKSPACE } from './large-seed.ts'
@@ -29,6 +30,8 @@ if (!databaseUrl) {
 
 const db = createDb(databaseUrl)
 try {
+  // Never the team's working hub (D89), even with --force.
+  await assertNotTeamDatabase(db)
   await migrateToLatest(db)
   const started = performance.now()
   if (process.argv.includes('--project')) {
