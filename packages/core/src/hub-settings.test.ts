@@ -423,6 +423,7 @@ describe('grants and invites', () => {
       createdBy: 'p1',
       createdAt: '2026-11-18T10:00:00.000Z',
       expiresAt: '2026-11-25T10:00:00.000Z',
+      externalLogin: null,
     }
     expect(invitePageSchema.parse({ items: [invite], nextCursor: 'c' }).nextCursor).toBe('c')
     expect(
