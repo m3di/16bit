@@ -12,6 +12,7 @@ const {
   stateMessage = null,
   emptyText = 'Nothing here.',
   creatable,
+  headingLevel = 3,
 } = defineProps<{
   columns: BoardColumnData[]
   state?: DataBlockState
@@ -20,6 +21,9 @@ const {
   /** The board's default for a column without its own empty text. */
   emptyText?: string
   creatable?: boolean
+  /** The column headers' level: 4 where the page title is itself an h2 (the composer's
+   * preview). The look is the same at either level. */
+  headingLevel?: 3 | 4
 }>()
 
 const emit = defineEmits<{ open: [cardId: string]; create: [columnId: string] }>()
@@ -43,6 +47,7 @@ const emit = defineEmits<{ open: [cardId: string]; create: [columnId: string] }>
       :cards="column.cards"
       :empty-text="column.emptyText ?? emptyText"
       :creatable="creatable"
+      :heading-level="headingLevel"
       @open="emit('open', $event)"
       @create="emit('create', column.id)"
     />

@@ -37,7 +37,7 @@ const ready = (only?: string[]): Record<string, BlockLoad> =>
 const view = (
   tree: unknown = homeTree,
   blocks: Record<string, BlockLoad> = ready(),
-  more: { problem?: DataProblem; live?: string | null } = {},
+  more: { problem?: DataProblem; live?: string | null; level?: 1 | 2 } = {},
 ) =>
   render(ViewRenderer, {
     page: readTree(tree).page,
@@ -46,6 +46,7 @@ const view = (
     blocks,
     problem: more.problem ?? null,
     nameOf: (b: { id: string }) => `Name of ${b.id}`,
+    ...(more.level ? { level: more.level } : {}),
   })
 
 const headings = (html: string) =>
@@ -116,6 +117,44 @@ describe('ViewRenderer', () => {
     expect(headings(html)).toEqual(['h1 Home folder', 'h2 Outer', 'h2 Inner', 'h3 Deep'])
     // The list inside is under a titled section: no extra heading for it.
     expect(html).not.toContain('Name of l')
+  })
+
+  it('starts the outline at h2 at level 2 (the composer preview), every heading one deeper', async () => {
+    const normal = await view()
+    const html = await view(homeTree, ready(), { level: 2 })
+    expect(headings(html)).toEqual([
+      'h2 Home',
+      'h3 This week',
+      'h3 Backlog',
+      'h4 Next up',
+      'h3 Name of in-sprint',
+    ])
+    expect(html).not.toMatch(/<h1/)
+    // Same look at either level: each heading keeps its classes.
+    const classes = (s: string) =>
+      [...s.matchAll(/<h[1-6][^>]*class="([^"]*)"/g)].map((m) => m[1] ?? '')
+    expect(classes(html)).toEqual(classes(normal))
+
+    const nested = await view(
+      page([
+        {
+          id: 'outer',
+          type: 'section',
+          config: { title: 'Outer' },
+          children: [
+            {
+              id: 'inner',
+              type: 'section',
+              config: { title: 'Inner' },
+              children: [{ id: 'deep', type: 'heading', config: { text: 'Deep', level: 3 } }],
+            },
+          ],
+        },
+      ]),
+      ready(),
+      { level: 2 },
+    )
+    expect(headings(nested)).toEqual(['h2 Home folder', 'h3 Outer', 'h3 Inner', 'h4 Deep'])
   })
 
   it('keeps line breaks in text and shows no markup from it', async () => {

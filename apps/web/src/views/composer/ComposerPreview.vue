@@ -104,6 +104,7 @@ const nameOf = (block: Block) => {
       :problem="problem"
       :name-of="nameOf"
       :unsaved="unsaved"
+      :level="2"
       @retry="emit('retry')"
     />
   </div>

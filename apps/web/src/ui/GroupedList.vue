@@ -34,6 +34,7 @@ const {
   emptyText = 'Nothing here yet',
   creatable,
   label = '',
+  headingLevel = 3,
 } = defineProps<{
   groups: ListGroup[]
   /** Up to 4 (D77); more are not shown. */
@@ -48,6 +49,9 @@ const {
   creatable?: boolean
   /** Names an ungrouped list that has no section heading around it. */
   label?: string
+  /** The group headers' level: 4 where the page title is itself an h2 (the composer's preview).
+   * The look is the same at either level. */
+  headingLevel?: 3 | 4
 }>()
 
 const emit = defineEmits<{ open: [rowId: string]; create: [groupId: string] }>()
@@ -100,7 +104,8 @@ const rowClass = computed(() => [
   <BlockStatus v-else-if="!hasRows && !creatable" state="empty" :title="emptyText" message="" />
   <div v-else class="flex flex-col" data-block="list" :data-variant="variant">
     <div v-for="(group, gi) in groups" :key="group.id" class="flex flex-col">
-      <h3
+      <component
+        :is="headingLevel === 4 ? 'h4' : 'h3'"
         v-if="group.label"
         :id="`${baseId}-${group.id}`"
         :class="[
@@ -110,7 +115,7 @@ const rowClass = computed(() => [
       >
         <span>{{ group.label }}</span>
         <span v-if="measureText(group.measures)">{{ measureText(group.measures) }}</span>
-      </h3>
+      </component>
       <ul
         v-if="group.rows.length > 0"
         class="m-0 flex list-none flex-col p-0"
