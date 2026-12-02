@@ -409,3 +409,36 @@ test('the hub page links hub admins to settings, and the page fits a phone', asy
   )
   expect(overflow).toBeLessThanOrEqual(0)
 })
+
+test('the composer preview keeps the settings page to one h1: its title is an h2, its blocks one level deeper (BLD-31)', async ({
+  page,
+  as,
+}) => {
+  const owner = as('owner')
+  const hub = await newHub(owner)
+  await page.goto(`/w/${WS}/hubs/${hub.id}/settings/views`)
+  await expect(page.getByLabel('Folder')).toHaveValue(hub.id)
+  const preview = page.getByRole('region', { name: 'Preview', exact: true })
+  await expect(preview.getByRole('heading', { level: 2 })).toHaveCount(1)
+
+  const addToPage = async (type: string) => {
+    await page.locator('[data-outline-block="page"] [data-outline-select]').first().click()
+    await page.getByLabel('Add to Page').selectOption({ label: type })
+    await page.getByRole('button', { name: 'Add block' }).click()
+    const form = page.getByRole('region', { name: `${type} settings`, exact: true })
+    await expect(form).toBeVisible()
+    return form
+  }
+  // A titled section, and a heading set to Large, the size that asks for the top level.
+  await (await addToPage('Section')).getByLabel('Title').fill('Planning')
+  const heading = await addToPage('Heading')
+  await heading.getByLabel('Text').fill('Up next')
+  await heading.getByLabel('Size').selectOption({ label: 'Large' })
+
+  await expect(preview.getByRole('heading', { level: 3, name: 'Planning' })).toBeVisible()
+  await expect(preview.getByRole('heading', { level: 3, name: 'Up next' })).toBeVisible()
+  await expect(preview.getByRole('heading', { level: 2 })).toHaveCount(1)
+  await expect(preview.getByRole('heading', { level: 1 })).toHaveCount(0)
+  await expect(page.getByRole('heading', { level: 1 })).toHaveCount(1)
+  await expect(page.getByRole('heading', { level: 1, name: hub.name })).toBeVisible()
+})
