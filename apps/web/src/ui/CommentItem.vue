@@ -41,7 +41,12 @@ const {
 }>()
 
 const emit = defineEmits<{ react: [kind: ReactionKind, on: boolean] }>()
-defineSlots<{ actions?: () => unknown }>()
+defineSlots<{
+  /** Edit and delete, on the header's right. */
+  actions?: () => unknown
+  /** Replaces the body, as an editor does while its author edits it. Not on a tombstone. */
+  body?: (props: { comment: Comment }) => unknown
+}>()
 
 const author = computed(() => principal(comment.author))
 const nameOf = (id: string) => {
@@ -65,13 +70,25 @@ function add(kind: ReactionKind) {
   focusKind.value = kind
   emit('react', kind, true)
 }
+// The target lasts until the next change to the pills, or until its write ends without a pill
+// (it failed). Otherwise a pill someone else adds later would pull focus, perhaps out of the
+// composer.
 watch(pills, async (next) => {
   const kind = focusKind.value
-  if (!kind || !next.some((p) => p.kind === kind)) return
   focusKind.value = null
+  if (!kind || !next.some((p) => p.kind === kind)) return
   await nextTick()
   pillRefs.get(kind)?.focus()
 })
+watch(
+  () => focusKind.value !== null && pending.includes(focusKind.value),
+  (waiting, was) => {
+    const kind = focusKind.value
+    if (was && !waiting && kind && !pills.value.some((p) => p.kind === kind)) {
+      focusKind.value = null
+    }
+  },
+)
 </script>
 
 <template>
@@ -101,7 +118,9 @@ watch(pills, async (next) => {
       <p v-if="deleted" class="m-0 text-body text-ink3" data-tombstone>
         {{ tombstoneText(comment, nameOf) }}
       </p>
-      <RichTextView v-else :doc="comment.body" mentions :principal="principal" />
+      <slot v-else name="body" :comment="comment">
+        <RichTextView :doc="comment.body" mentions :principal="principal" />
+      </slot>
       <div v-if="pills.length || offer.length" class="flex flex-wrap items-center gap-1.5">
         <ReactionPill
           v-for="pill in pills"

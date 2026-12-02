@@ -27,7 +27,7 @@ import {
 } from 'vue'
 import ActorChip from './ActorChip.vue'
 import { shortId } from './actor.ts'
-import { mentionOptions, type MentionOption } from './comments.ts'
+import { mentionOptions, pickerKey, type MentionOption } from './comments.ts'
 import PixelAvatar from './PixelAvatar.vue'
 import { HEADING_LEVELS, normalizeRichText, safeHref, type RichDoc } from './rich-text.ts'
 import { editorLinkAttributes, RICH_CLASSES as C } from './rich-text-classes.ts'
@@ -107,7 +107,7 @@ const forEditor = (doc: RichDoc): RichDoc =>
 // `aria-activedescendant`, so screen readers hear the active row as the arrows move.
 const listId = `${id}-mentions`
 const optionId = (i: number) => `${id}-mention-${String(i)}`
-type MentionCommand = (attrs: { id: string; label: string | null }) => void
+type MentionCommand = (attrs: { id: string }) => void
 const picker = reactive({
   open: false,
   items: [] as MentionOption[],
@@ -118,8 +118,8 @@ const picker = reactive({
 function choose(i: number) {
   const option = picker.items[i]
   if (!option || !picker.command) return
-  // The label only names the mention while it is edited; `normalize` drops it (Q8).
-  picker.command({ id: option.id, label: option.kind === 'unknown' ? null : option.name })
+  // Only the ID: a mention is named from the candidates or `principal`, never a stored label.
+  picker.command({ id: option.id })
 }
 
 function showPicker(p: SuggestionProps<MentionOption>) {
@@ -143,13 +143,12 @@ const pickerStatus = computed(() => {
   return `${rows}. Up and Down to choose, Enter to mention.`
 })
 
-/** A mention in the editor, named by the candidates, then `principal`, then its label. */
-function mentionActor(mentionId: string, label: unknown): Actor | UnknownActor {
-  const candidate = mentionCandidates?.find((c) => c.id === mentionId)
-  if (candidate) return candidate
-  const named = principal(mentionId)
-  if (named.kind !== 'unknown') return named
-  return typeof label === 'string' && label ? { id: mentionId, name: label, kind: 'person' } : named
+/**
+ * A mention in the editor, named by the candidates, then `principal`. Anything else is its
+ * short ID: a pasted mention's `data-label` is never shown as a name.
+ */
+function mentionActor(mentionId: string): Actor | UnknownActor {
+  return mentionCandidates?.find((c) => c.id === mentionId) ?? principal(mentionId)
 }
 
 const attributes = computed((): Record<string, string> => ({
@@ -168,7 +167,7 @@ const attributes = computed((): Record<string, string> => ({
 
 const mention = Mention.configure({
   renderHTML: ({ options, node }) => {
-    const who = mentionActor(String(node.attrs['id']), node.attrs['label'])
+    const who = mentionActor(String(node.attrs['id']))
     if (who.kind === 'unknown') {
       const attrs = mergeAttributes(options.HTMLAttributes, { class: C.mentionUnknown })
       return ['span', attrs, shortId(who.id)]
@@ -182,7 +181,7 @@ const mention = Mention.configure({
       : ['span', attrs, who.name]
   },
   renderText: ({ node }) => {
-    const who = mentionActor(String(node.attrs['id']), node.attrs['label'])
+    const who = mentionActor(String(node.attrs['id']))
     return `@${who.kind === 'unknown' ? who.id : who.name}`
   },
   suggestion: {
@@ -193,17 +192,11 @@ const mention = Mention.configure({
       onUpdate: showPicker,
       onExit: closePicker,
       onKeyDown: ({ event }) => {
-        const n = picker.items.length
-        if (!n) return false
-        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
-          picker.active = (picker.active + (event.key === 'ArrowDown' ? 1 : n - 1)) % n
-          return true
-        }
-        if (event.key === 'Enter' || event.key === 'Tab') {
-          choose(picker.active)
-          return true
-        }
-        return false
+        const move = pickerKey(picker.active, picker.items.length, event.key)
+        if (!move) return false
+        if (move.kind === 'choose') choose(picker.active)
+        else picker.active = move.active
+        return true
       },
     }),
   },

@@ -5,6 +5,7 @@ import {
   kindsToOffer,
   MAX_MENTION_OPTIONS,
   mentionOptions,
+  pickerKey,
   principalLookup,
   reactionLabel,
   reactionPills,
@@ -113,6 +114,26 @@ describe('commentDate', () => {
 
   it('shows a value that is not a date as it is', () => {
     expect(commentDate('soon', now)).toEqual({ text: 'soon', title: 'soon' })
+  })
+})
+
+describe('pickerKey', () => {
+  it.each([
+    [0, 3, 'ArrowDown', { kind: 'move', active: 1 }],
+    [2, 3, 'ArrowDown', { kind: 'move', active: 0 }],
+    [0, 3, 'ArrowUp', { kind: 'move', active: 2 }],
+    [1, 3, 'ArrowUp', { kind: 'move', active: 0 }],
+    [1, 3, 'Enter', { kind: 'choose' }],
+    [1, 3, 'Tab', { kind: 'choose' }],
+  ] as const)('from row %i of %i, %s gives %j', (active, count, key, move) => {
+    expect(pickerKey(active, count, key)).toEqual(move)
+  })
+
+  it('leaves other keys, and every key with no rows, to the editor', () => {
+    expect(pickerKey(0, 3, 'a')).toBeNull()
+    expect(pickerKey(0, 3, 'Escape')).toBeNull()
+    expect(pickerKey(0, 0, 'Enter')).toBeNull()
+    expect(pickerKey(0, 0, 'ArrowDown')).toBeNull()
   })
 })
 

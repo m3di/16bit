@@ -246,4 +246,54 @@ describe('CommentComposer', () => {
     expect(html).not.toContain('role="textbox"')
     expect(html).toContain('Commenters and up can comment.')
   })
+
+  it('edits a comment in place: its own label, Save, and Cancel', async () => {
+    const props = {
+      candidates: [],
+      modelValue: comment().body,
+      label: 'Edit comment',
+      submitText: 'Save',
+      savingText: 'Saving',
+      cancelable: true,
+    }
+    const html = await render(CommentComposer, props)
+    expect(html).toContain('>Edit comment<')
+    expect(html).toMatch(/<button type="button"[^>]*><!--\[-->Cancel<!--\]--><\/button>/)
+    expect(html).toMatch(/<button type="submit" class="[^"]*"><!--\[-->Save<!--\]--><\/button>/)
+    expect(await render(CommentComposer, { ...props, state: 'saving' })).toMatch(
+      /<button type="button" disabled[^>]*><!--\[-->Cancel[\s\S]*><!--\[-->Saving<!--\]--><\/button>/,
+    )
+    expect(await render(CommentComposer, { candidates: [] })).not.toContain('Cancel')
+  })
+})
+
+describe('the body slot, for editing in place', () => {
+  const editor = ({ comment: c }: { comment: Comment }) =>
+    c.id === 'c1' ? h('div', { 'data-test-editor': c.id }) : null
+
+  it('replaces the body of a CommentItem', async () => {
+    const html = await renderToString(
+      createSSRApp({
+        render: () => h(CommentItem, { comment: comment(), principal, now }, { body: editor }),
+      }),
+    )
+    expect(html).toContain('data-test-editor="c1"')
+    expect(html).not.toContain('data-mention')
+    expect(html).toContain('Agree, 2 reactions')
+  })
+
+  it('passes through CommentList, and a comment it renders nothing for keeps its body', async () => {
+    const html = await renderToString(
+      createSSRApp({
+        render: () =>
+          h(
+            CommentList,
+            { comments: [comment(), comment({ id: 'c2', seq: 11 })], principals, now },
+            { body: editor },
+          ),
+      }),
+    )
+    expect(html.match(/data-test-editor/g)).toHaveLength(1)
+    expect(html.match(/data-mention/g)).toHaveLength(1)
+  })
 })

@@ -14,6 +14,8 @@ import type { Actor, UnknownActor } from './value-types.ts'
 // - saving: the editor is read-only and the button says "Posting", until the screen answers.
 // - error: the post failed; the message shows as a FormNotice and the draft stays.
 // - no-permission: a viewer (D26) sees no editor, only why.
+// The same composer edits a comment in place (CommentItem's `body` slot): "Edit comment",
+// "Save", "Saving", and `cancelable` for a quiet Cancel before it.
 // Imported directly, not from the `ui` barrel: RichTextEditor pulls in Tiptap.
 const draft = defineModel<unknown>()
 
@@ -23,6 +25,11 @@ const {
   candidates,
   principal = (id: string): UnknownActor => ({ id, kind: 'unknown' }),
   reason = 'You can read comments here but not add them. Commenters and up can comment.',
+  label = 'Add a comment',
+  submitText = 'Comment',
+  savingText = 'Posting',
+  savingStatus = 'Posting your comment',
+  cancelable,
 } = defineProps<{
   state?: 'ready' | 'saving' | 'no-permission'
   /** Why the last post failed. Shown until the next one. */
@@ -36,9 +43,19 @@ const {
   principal?: (id: string) => Actor | UnknownActor
   /** The no-permission note. */
   reason?: string
+  /** The editor's label: "Edit comment" while editing one. */
+  label?: string
+  /** The button: "Save" while editing. */
+  submitText?: string
+  /** The button while saving: "Saving" while editing. */
+  savingText?: string
+  /** Read to screen readers while saving: "Saving your comment" while editing. */
+  savingStatus?: string
+  /** A quiet Cancel before the button, which emits `cancel`. For editing in place. */
+  cancelable?: boolean
 }>()
 
-const emit = defineEmits<{ submit: [body: RichDoc] }>()
+const emit = defineEmits<{ submit: [body: RichDoc]; cancel: [] }>()
 
 const editor = useTemplateRef<{ focus: () => void }>('editor')
 defineExpose({ focus: () => editor.value?.focus() })
@@ -67,7 +84,7 @@ function submit() {
     <RichTextEditor
       ref="editor"
       v-model="draft"
-      label="Add a comment"
+      :label="label"
       hint="Type @ to mention someone. Ctrl or Cmd and Enter posts."
       :mention-candidates="candidates"
       :principal="principal"
@@ -77,10 +94,13 @@ function submit() {
       @submit="submit"
     />
     <FormNotice v-if="error && !saving">{{ error }}</FormNotice>
-    <div class="flex items-center justify-end gap-3">
-      <span role="status" class="sr-only">{{ saving ? 'Posting your comment' : '' }}</span>
+    <div class="flex items-center justify-end gap-2">
+      <span role="status" class="sr-only">{{ saving ? savingStatus : '' }}</span>
+      <BaseButton v-if="cancelable" variant="quiet" :disabled="saving" @click="emit('cancel')"
+        >Cancel</BaseButton
+      >
       <BaseButton type="submit" variant="primary" :disabled="saving || empty">{{
-        saving ? 'Posting' : 'Comment'
+        saving ? savingText : submitText
       }}</BaseButton>
     </div>
   </form>

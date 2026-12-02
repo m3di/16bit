@@ -10,6 +10,8 @@
  * anything outside this set before it is rendered or emitted.
  */
 
+import { idSchema } from '@16bit/core'
+
 export type RichMark =
   | { type: 'bold' }
   | { type: 'italic' }
@@ -42,9 +44,7 @@ export interface RichTextOptions {
 }
 
 /** A principal ID as core's `idSchema` takes it. Anything else is no mention. */
-const PRINCIPAL_ID = /^[A-Za-z0-9_-]{1,64}$/
-export const isPrincipalId = (id: unknown): id is string =>
-  typeof id === 'string' && PRINCIPAL_ID.test(id) && id !== '__proto__'
+export const isPrincipalId = (id: unknown): id is string => idSchema.safeParse(id).success
 
 export interface RichParagraph {
   type: 'paragraph'

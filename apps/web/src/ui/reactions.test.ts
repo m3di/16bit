@@ -1,7 +1,7 @@
 // @vitest-environment client-node
-import type { Comment } from '@16bit/core'
+import type { Comment, ReactionKind } from '@16bit/core'
 import { describe, expect, it, vi } from 'vitest'
-import { nextTick } from 'vue'
+import { nextTick, reactive } from 'vue'
 import { activeElement, findAll, fire, mount, type FakeNode } from '../test/fake-dom.ts'
 import CommentItem from './CommentItem.vue'
 import { principalLookup } from './comments.ts'
@@ -94,5 +94,73 @@ describe('CommentItem reactions', () => {
     await nextTick()
     fire(named(view.root, 'React with Seen'), 'click')
     expect(onReact).toHaveBeenCalledWith('seen', true)
+  })
+
+  const withSeen = (by: string[]): Comment => ({
+    ...comment,
+    reactions: [...comment.reactions, { kind: 'seen', by }],
+  })
+
+  async function addSeenThroughReact() {
+    const props = reactive({
+      comment,
+      principal,
+      me: 'kofi',
+      canReact: true,
+      pending: [] as ReactionKind[],
+      onReact: vi.fn(),
+    })
+    const view = mount(CommentItem, props)
+    fire(named(view.root, 'React'), 'click')
+    await nextTick()
+    fire(named(view.root, 'React with Seen'), 'click')
+    props.pending = ['seen']
+    await nextTick()
+    return { props, view }
+  }
+  const settle = async () => {
+    for (let i = 0; i < 3; i++) await nextTick()
+  }
+
+  it('moves focus to the new pill once the reaction is stored', async () => {
+    const { props, view } = await addSeenThroughReact()
+    props.comment = withSeen(['kofi'])
+    props.pending = []
+    await settle()
+    expect(activeElement(view.root)).toBe(named(view.root, 'Seen, 1 reaction'))
+  })
+
+  it('forgets the focus target when the write fails, so a later pill does not take focus', async () => {
+    const { props, view } = await addSeenThroughReact()
+    props.pending = []
+    await settle()
+    const before = activeElement(view.root)
+
+    props.comment = withSeen(['priya'])
+    await settle()
+    expect(activeElement(view.root)).toBe(before)
+    expect(activeElement(view.root)).not.toBe(named(view.root, 'Seen, 1 reaction'))
+  })
+})
+
+describe('ReactControl and Escape', () => {
+  it('leaves Escape alone while closed, so a dialog around it still gets it', () => {
+    const view = mount(ReactControl, { kinds: ['agree'] })
+    const root = findAll(view.root, (n) => n.props['data-react-control'] !== undefined)[0]
+    if (!root) throw new Error('no control')
+    const stopPropagation = vi.fn()
+    fire(root, 'keydown', { key: 'Escape', stopPropagation, preventDefault: () => undefined })
+    expect(stopPropagation).not.toHaveBeenCalled()
+  })
+
+  it('stops Escape while open', async () => {
+    const view = mount(ReactControl, { kinds: ['agree'] })
+    fire(named(view.root, 'React'), 'click')
+    await nextTick()
+    const root = findAll(view.root, (n) => n.props['data-react-control'] !== undefined)[0]
+    if (!root) throw new Error('no control')
+    const stopPropagation = vi.fn()
+    fire(root, 'keydown', { key: 'Escape', stopPropagation, preventDefault: () => undefined })
+    expect(stopPropagation).toHaveBeenCalled()
   })
 })

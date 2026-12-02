@@ -143,3 +143,19 @@ export function mentionOptions(
   if (!out.length && isPrincipalId(typed)) return [{ id: typed, kind: 'unknown' }]
   return out.slice(0, limit)
 }
+
+/** What a key does in the open `@` picker: move the active row, or mention it. */
+export type PickerMove = { kind: 'move'; active: number } | { kind: 'choose' }
+
+/**
+ * The `@` picker's keys (D97): Up and Down move the active row and wrap, Enter and Tab mention
+ * it. Other keys, and every key while there are no rows, stay with the editor. Escape belongs to
+ * the suggestion plugin, which closes the picker.
+ */
+export function pickerKey(active: number, count: number, key: string): PickerMove | null {
+  if (!count) return null
+  if (key === 'ArrowDown') return { kind: 'move', active: (active + 1) % count }
+  if (key === 'ArrowUp') return { kind: 'move', active: (active + count - 1) % count }
+  if (key === 'Enter' || key === 'Tab') return { kind: 'choose' }
+  return null
+}

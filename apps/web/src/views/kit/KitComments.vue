@@ -148,6 +148,27 @@ function post(body: RichDoc) {
   }, 900)
 }
 
+// Editing in place: the body slot swaps the comment's body for a composer.
+const editing = ref<string | null>(null)
+const editDraft = ref<unknown>(null)
+const savingEdit = ref(false)
+function startEdit(comment: Comment) {
+  editDraft.value = comment.body
+  editing.value = comment.id
+}
+function saveEdit(id: string, body: RichDoc) {
+  savingEdit.value = true
+  setTimeout(() => {
+    const c = comments.value.find((x) => x.id === id)
+    if (c) {
+      c.body = body as CommentBody
+      c.editedAt = new Date().toISOString()
+    }
+    savingEdit.value = false
+    editing.value = null
+  }, 600)
+}
+
 const savingDraft = para(text('Pushing the fix for the force-closed case now.'))
 const failedDraft = para(mention('qa-agent'), text(' can you run the Android cases again?'))
 const actions = [
@@ -233,9 +254,26 @@ const kinds = ['agree', 'seen'] as const
       >
         <template #actions="{ comment }">
           <RowActionsMenu
-            v-if="comment.author === me && !comment.deletedAt"
+            v-if="comment.author === me && !comment.deletedAt && editing !== comment.id"
             :label="`Actions for the comment by ${nameOf(comment.author)}`"
             :items="actions"
+            @select="(key) => key === 'edit' && startEdit(comment)"
+          />
+        </template>
+        <template #body="{ comment }">
+          <CommentComposer
+            v-if="editing === comment.id"
+            v-model="editDraft"
+            label="Edit comment"
+            submit-text="Save"
+            saving-text="Saving"
+            saving-status="Saving your comment"
+            cancelable
+            :state="savingEdit ? 'saving' : 'ready'"
+            :candidates="candidates"
+            :principal="principal"
+            @submit="(body) => saveEdit(comment.id, body)"
+            @cancel="editing = null"
           />
         </template>
         <template #composer>

@@ -46,6 +46,11 @@ defineSlots<{
   composer?: () => unknown
   /** Edit and delete for one comment, on its header's right. */
   actions?: (props: { comment: Comment }) => unknown
+  /**
+   * One comment's body, such as a CommentComposer for the comment being edited. Where it renders
+   * nothing (`v-if` false), the comment shows its usual body. Not on a tombstone.
+   */
+  body?: (props: { comment: Comment }) => unknown
   /** "Show more", above the comments, for older ones. */
   more?: () => unknown
 }>()
@@ -96,6 +101,9 @@ const TEXT = {
           >
             <template v-if="$slots.actions" #actions>
               <slot name="actions" :comment="comment" />
+            </template>
+            <template v-if="$slots.body" #body>
+              <slot name="body" :comment="comment" />
             </template>
           </CommentItem>
         </li>

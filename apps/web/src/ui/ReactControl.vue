@@ -40,6 +40,14 @@ function choose(kind: ReactionKind) {
   close(true)
 }
 
+// Escape folds the choices away. While they are folded it is left alone, so it still reaches a
+// dialog or panel around the comment.
+function onEscape(event: KeyboardEvent) {
+  if (!open.value) return
+  event.stopPropagation()
+  close(true)
+}
+
 function onFocusOut(event: FocusEvent) {
   const next = event.relatedTarget
   if (open.value && !(next instanceof Node && root.value?.contains(next))) close(false)
@@ -53,7 +61,7 @@ function onFocusOut(event: FocusEvent) {
     class="inline-flex flex-wrap items-center gap-1.5"
     data-react-control
     @focusout="onFocusOut"
-    @keydown.esc.stop="close(true)"
+    @keydown.esc="onEscape"
   >
     <button
       ref="toggle"
