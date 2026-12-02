@@ -405,7 +405,8 @@ describe('HistoryBlock', () => {
 
   it("says an unreadable change can't be shown, keeping who and when, and no old value behind it", async () => {
     const unreadable: RevisionEntry = {
-      ...rev(7, 2, { op: 'update', values: {} }),
+      ...rev(7, 2, { op: 'update', values: {} }, { note: 'Imported from the old tracker' }),
+      at: '2026-11-21T08:30:00.000Z',
       patch: null,
       unreadable: true,
     }
@@ -416,14 +417,17 @@ describe('HistoryBlock', () => {
         rev(4, 1, { op: 'create', folderId: 'bld', values: { title: 'A' } }),
       ]),
     )
-    const entry = (seq: number) =>
-      text(
-        html.slice(html.indexOf(`data-history-entry="${String(seq)}"`)).split('</li>')[0] ?? '',
-      ).replace(/&#39;/g, "'")
+    const raw = (seq: number) =>
+      html.slice(html.indexOf(`data-history-entry="${String(seq)}"`)).split('</li>')[0] ?? ''
+    const entry = (seq: number) => text(raw(seq)).replace(/&#39;/g, "'")
     expect(entry(7)).toContain('Lea Lead changed')
     expect(entry(7)).toContain('change 7')
     expect(entry(7)).toContain("This change can't be shown")
-    expect(html).toContain('datetime="2026-11-20T10:00:00.000Z"')
+    // Its own time, not one the other entries share.
+    expect(raw(7)).toContain('datetime="2026-11-21T08:30:00.000Z"')
+    // Its cause still shows.
+    expect(raw(7)).toContain('data-history-cause')
+    expect(entry(7)).toContain('Imported from the old tracker')
     expect(html.match(/data-history-unreadable/g)).toHaveLength(1)
     // The title before change 9 is unknown: the unreadable change may have set it.
     expect(entry(9)).toContain('Title C')
