@@ -1,5 +1,5 @@
 import { Readable } from 'node:stream'
-import { MCP_TOOLS, MCP_WAVE_1_TOOLS } from '@16bit/core'
+import { MCP_M6_TOOLS, MCP_TOOLS, MCP_WAVE_1_TOOLS } from '@16bit/core'
 import {
   createMcpHandler,
   McpServer,
@@ -65,9 +65,15 @@ const omit = (args: Args, ...keys: string[]) =>
 
 /**
  * The tools served as one route each: wave 1, plus each later tool once its route exists
- * (search, #210; digest, #319; neighbours, #206).
+ * (search, #210; digest, #319; neighbours, #206), and the comment tools (D103, M6-06).
  */
-const MCP_ROUTE_TOOLS = [...MCP_WAVE_1_TOOLS, 'search', 'digest', 'neighbours'] as const
+const MCP_ROUTE_TOOLS = [
+  ...MCP_WAVE_1_TOOLS,
+  'search',
+  'digest',
+  'neighbours',
+  ...MCP_M6_TOOLS,
+] as const
 
 /** Every tool served: the route tools, and the claim tools over `patch_item`'s route (#207). */
 export const MCP_SERVED_TOOLS = [...MCP_ROUTE_TOOLS, ...MCP_CLAIM_TOOLS] as const
@@ -164,6 +170,50 @@ const ROUTES: Record<
       limit: String(args['limit']),
       cursor: args['cursor'] as string | undefined,
     },
+  }),
+  list_comments: (args) => ({
+    method: 'GET',
+    path: `/items/${seg(args['itemId'])}/comments`,
+    query: { limit: String(args['limit']), cursor: args['cursor'] as string | undefined },
+  }),
+  add_comment: (args) => ({
+    method: 'POST',
+    path: `/items/${seg(args['itemId'])}/comments`,
+    body: omit(args, 'itemId'),
+  }),
+  edit_comment: (args) => ({
+    method: 'PATCH',
+    path: `/comments/${seg(args['commentId'])}`,
+    body: omit(args, 'commentId'),
+  }),
+  delete_comment: (args) => ({
+    method: 'DELETE',
+    path: `/comments/${seg(args['commentId'])}`,
+    ...(args['cause'] !== undefined && { body: { cause: args['cause'] } }),
+  }),
+  react: (args) => ({
+    method: 'PUT',
+    path: `/comments/${seg(args['commentId'])}/reactions/${seg(args['kind'])}`,
+  }),
+  unreact: (args) => ({
+    method: 'DELETE',
+    path: `/comments/${seg(args['commentId'])}/reactions/${seg(args['kind'])}`,
+  }),
+  get_activity: (args) => ({
+    method: 'GET',
+    path: `/items/${seg(args['itemId'])}/activity`,
+    query: {
+      limit: String(args['limit']),
+      cursor: args['cursor'] as string | undefined,
+      include: list(args['include']),
+    },
+  }),
+  // The route reads only the caller's own mention rows, one range of comment_mention's key,
+  // so unlike get_changes it has no scan cap (#373): `limit` alone bounds it.
+  list_mentions: (args) => ({
+    method: 'GET',
+    path: '/mentions',
+    query: { after: String(args['after']), limit: String(args['limit']) },
   }),
 }
 
