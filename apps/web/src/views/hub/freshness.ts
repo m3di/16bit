@@ -61,8 +61,13 @@ export function durationText(ms: number): string {
 
 /** "Stale: older than 2 hours" for a value past `freshFor`. */
 export function staleLabel(attribute: Attribute): string {
+  return `Stale${staleDetail(attribute)}`
+}
+
+/** What follows "Stale" in the label: ": older than 2 hours", or nothing without `freshFor`. */
+export function staleDetail(attribute: Attribute): string {
   const fresh = freshForOf(attribute)
-  return fresh === null ? 'Stale' : `Stale: older than ${durationText(fresh)}`
+  return fresh === null ? '' : `: older than ${durationText(fresh)}`
 }
 
 /** The "Fresh for" fields: a whole number and a unit. Blank amount means no freshness. */

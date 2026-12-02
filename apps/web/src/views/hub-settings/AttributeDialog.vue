@@ -321,7 +321,7 @@ async function saveExisting(confirm?: number) {
         :aria-describedby="`${formId}-fresh-hint`"
         data-fresh-for
       >
-        <legend class="mb-1 p-0 text-body font-medium">Fresh for (optional)</legend>
+        <legend class="mb-1 p-0 text-secondary text-ink3">Fresh for (optional)</legend>
         <div class="flex flex-wrap items-start gap-2">
           <BaseInput
             v-model="draft.freshFor.amount"
