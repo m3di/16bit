@@ -60,8 +60,9 @@ const atLeastOneChange =
 /**
  * `PATCH /hubs/:hubId`, hub admins (`hub.rename`). Returns the hub (`hubSchema`). At least
  * one field besides `version`. `titleAttributeId` must name a `text` attribute of this hub
- * (400 otherwise), or `null` to clear it. `opensOnFolderId` (D76, `hub.manageSchema`) must
- * name a folder of this hub (400 otherwise), or `null` to open on the hub root.
+ * (400 otherwise), or `null` to clear it. `descriptionAttributeId` (M6, D101) likewise names a
+ * `rich_text` attribute of this hub, or `null`. `opensOnFolderId` (D76, `hub.manageSchema`)
+ * must name a folder of this hub (400 otherwise), or `null` to open on the hub root.
  */
 export const updateHubSchema = z
   .strictObject({
@@ -69,11 +70,22 @@ export const updateHubSchema = z
     name: schemaNameSchema.optional(),
     color: paletteColorSchema.optional(),
     titleAttributeId: idSchema.nullable().optional(),
+    descriptionAttributeId: idSchema.nullable().optional(),
     opensOnFolderId: idSchema.nullable().optional(),
   })
-  .refine(atLeastOneChange(['name', 'color', 'titleAttributeId', 'opensOnFolderId']), {
-    message: 'At least one of name, color, titleAttributeId or opensOnFolderId is required',
-  })
+  .refine(
+    atLeastOneChange([
+      'name',
+      'color',
+      'titleAttributeId',
+      'descriptionAttributeId',
+      'opensOnFolderId',
+    ]),
+    {
+      message:
+        'At least one of name, color, titleAttributeId, descriptionAttributeId or opensOnFolderId is required',
+    },
+  )
 export type UpdateHub = z.infer<typeof updateHubSchema>
 
 /**
@@ -185,7 +197,8 @@ export type UpdateAttribute = z.infer<typeof updateAttributeSchema>
  * Query string of `DELETE /attributes/:attributeId`. 204 on success. If items hold a value for
  * it, `confirm` must be their number, as with `updateAttributeSchema`. The values are stripped
  * from those items with a revision each, the attribute leaves every folder, and if it was the
- * hub's title attribute the hub's `titleAttributeId` becomes `null` (D50).
+ * hub's title attribute the hub's `titleAttributeId` becomes `null` (D50), and likewise its
+ * `descriptionAttributeId` (D101).
  */
 export const deleteAttributeQuerySchema = z.strictObject({
   version: z.coerce.number().int().min(0),

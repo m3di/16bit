@@ -112,6 +112,7 @@ async function sourceHub(): Promise<void> {
     },
     { id: 'owner', name: 'Owner', type: 'actor', indexed: true },
     { id: 'num', name: 'Number', type: 'auto_id', indexed: true },
+    { id: 'details', name: 'Details', type: 'rich_text' },
   ]
   for (const a of attributes) await ok('own', 'POST', '/hubs/h1/attributes', { config: {}, ...a })
   await ok('own', 'POST', '/hubs/h1/folders', {
@@ -146,6 +147,7 @@ async function sourceHub(): Promise<void> {
   await ok('own', 'PATCH', '/hubs/h1', {
     version: 1,
     titleAttributeId: 'title',
+    descriptionAttributeId: 'details',
     opensOnFolderId: 'home',
   })
   await ok('own', 'PUT', '/folders/tasks/view', { version: 0, tree: tasksTree })
@@ -346,6 +348,7 @@ describe('export', () => {
         color: 'blue',
         idPrefix: 'SRC',
         titleAttributeId: 'title',
+        descriptionAttributeId: 'details',
         opensOnFolderId: 'home',
         attributes: [
           { attributeId: 'title', required: false },
@@ -486,6 +489,7 @@ describe('import', () => {
     })
     expect(copy.hub).toMatchObject({
       titleAttributeId: newId('title'),
+      descriptionAttributeId: newId('details'),
       opensOnFolderId: newId('home'),
     })
     const home = viewSchema.parse((await ok('own', 'GET', `/folders/${newId('home')}/view`)).json())
@@ -647,7 +651,7 @@ describe('import', () => {
     expect(res.json()).toMatchObject({ error: 'prefix_taken' })
     expect(await hubCount()).toBe(1)
     const attributes = await db.selectFrom('attribute').select('id').execute()
-    expect(attributes).toHaveLength(8)
+    expect(attributes).toHaveLength(9)
   })
 
   it('is for owners and admins only: members, viewers and agent keys get 403', async () => {

@@ -65,7 +65,11 @@ describe('0018_external_login up and down', () => {
                                   expires_at)
               VALUES ('w1', 'i1', 'hash-i1', 'member', 'p1', now() + interval '1 day')`.execute(db)
 
-    expect(await migrateToLatest(db)).toEqual(['0018_external_login', '0019_hidden_neighbours'])
+    expect(await migrateToLatest(db)).toEqual([
+      '0018_external_login',
+      '0019_hidden_neighbours',
+      '0020_comments',
+    ])
     const row = await db
       .selectFrom('account')
       .select(['password_hash', 'external_login'])
@@ -88,7 +92,11 @@ describe('0018_external_login up and down', () => {
     // 0004's redeem_invite is back: it ignores logins, so it still spends the old invite.
     expect((await redeem('i1', 'a2')).rows).toHaveLength(1)
 
-    expect(await migrateToLatest(db)).toEqual(['0018_external_login', '0019_hidden_neighbours'])
+    expect(await migrateToLatest(db)).toEqual([
+      '0018_external_login',
+      '0019_hidden_neighbours',
+      '0020_comments',
+    ])
   })
 
   it('stops going down while an account has no password or a pending invite is bound', async () => {

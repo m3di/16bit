@@ -42,6 +42,26 @@ export const principalSchema = z.strictObject({
 })
 export type Principal = z.infer<typeof principalSchema>
 
+/**
+ * A principal a response names (M6, D106): its ID, its name, and whether it is a person or an
+ * agent. A response that names principals (comments, mentions, activity, the single-item read)
+ * lists each one it names once, and only those, so a reader learns no name it hasn't met on
+ * something it can read. Removed members are named too: their principal row stays (0007).
+ * Mentions are the exception that matters: a comment names every principal it mentions, so a
+ * commenter who knows any principal ID of the workspace learns its name and kind by mentioning
+ * it (D106, docs/ROLES.md).
+ */
+export const principalRefSchema = z.strictObject({
+  id: idSchema,
+  name: z.string().min(1).max(200),
+  kind: z.enum(PRINCIPAL_KINDS),
+})
+export type PrincipalRef = z.infer<typeof principalRefSchema>
+
+/** At most this many principals named in one response, as `principal_refs()` takes (0020). */
+export const MAX_PRINCIPAL_REFS = 1000
+export const principalRefsSchema = z.array(principalRefSchema).max(MAX_PRINCIPAL_REFS)
+
 /** A hub is a folder with `parentId === null` and `hubId === id` (D2). */
 export const folderSchema = z.strictObject({
   workspaceId: idSchema,
@@ -71,6 +91,13 @@ export type Folder = z.infer<typeof folderSchema>
 export const hubSchema = folderSchema.extend({
   parentId: z.null(),
   titleAttributeId: idSchema.nullable(),
+  /**
+   * The hub's description attribute (M6, D101): one of its `rich_text` attributes, which the
+   * item page shows as the long-form "Description" (a document block) instead of as a field.
+   * Absent when the hub has none. Set by hub admins (`PATCH /hubs/:hubId`, `null` clears it),
+   * built like `titleAttributeId` (D50), and cleared when that attribute is removed.
+   */
+  descriptionAttributeId: idSchema.optional(),
   /**
    * The folder of this hub the hub opens on (D76), set by hub admins. Absent when it opens on
    * the hub root. Cleared when that folder is deleted.

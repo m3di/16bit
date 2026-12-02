@@ -1,4 +1,5 @@
 import { z } from 'zod'
+import { idSchema } from '../ids.ts'
 import { hasNul, NUL_MESSAGE } from '../nul.ts'
 
 // The closed node set for rich text values (D44). The shape is ProseMirror JSON, so the
@@ -32,42 +33,62 @@ export interface RichTextHardBreak {
   type: 'hardBreak'
 }
 export type RichTextInline = RichTextText | RichTextHardBreak
-
-export interface RichTextParagraph {
-  type: 'paragraph'
-  content?: RichTextInline[]
+/**
+ * A mention of a principal (M6, Q5). Inline, and allowed in comment bodies only, never in a
+ * rich text attribute's value. Only the ID is stored: readers show the principal's name now.
+ */
+export interface RichTextMention {
+  type: 'mention'
+  attrs: { id: string }
 }
-export interface RichTextHeading {
+/** The inline nodes of a comment body: rich text's, plus mentions. */
+export type CommentInline = RichTextInline | RichTextMention
+
+// The block types take the inline node type `I`: `RichTextInline` for attribute values, and
+// `CommentInline` for comment bodies (comment.ts).
+
+export interface RichTextParagraph<I = RichTextInline> {
+  type: 'paragraph'
+  content?: I[]
+}
+export interface RichTextHeading<I = RichTextInline> {
   type: 'heading'
   attrs: { level: (typeof RICH_TEXT_HEADING_LEVELS)[number] }
-  content?: RichTextInline[]
+  content?: I[]
 }
-export interface RichTextListItem {
+export interface RichTextListItem<I = RichTextInline> {
   type: 'listItem'
   /** Starts with a paragraph, as ProseMirror's list schema requires. */
-  content: [RichTextParagraph, ...(RichTextParagraph | RichTextBulletList | RichTextOrderedList)[]]
+  content: [
+    RichTextParagraph<I>,
+    ...(RichTextParagraph<I> | RichTextBulletList<I> | RichTextOrderedList<I>)[],
+  ]
 }
-export interface RichTextBulletList {
+export interface RichTextBulletList<I = RichTextInline> {
   type: 'bulletList'
-  content: RichTextListItem[]
+  content: RichTextListItem<I>[]
 }
-export interface RichTextOrderedList {
+export interface RichTextOrderedList<I = RichTextInline> {
   type: 'orderedList'
   attrs?: { start: number }
-  content: RichTextListItem[]
+  content: RichTextListItem<I>[]
 }
 export interface RichTextCodeBlock {
   type: 'codeBlock'
   /** Plain text only: no marks, no hard breaks (newlines are kept in the text). */
   content?: { type: 'text'; text: string }[]
 }
-export type RichTextBlock =
-  RichTextParagraph | RichTextHeading | RichTextBulletList | RichTextOrderedList | RichTextCodeBlock
+export type RichTextBlock<I = RichTextInline> =
+  | RichTextParagraph<I>
+  | RichTextHeading<I>
+  | RichTextBulletList<I>
+  | RichTextOrderedList<I>
+  | RichTextCodeBlock
 
-export interface RichTextDoc {
+export interface RichTextDoc<I = RichTextInline> {
   type: 'doc'
   /** An empty list, or only blocks without text, is an empty value. */
-  content: RichTextBlock[]
+  content: RichTextBlock<I>[]
 }
 
 export const RICH_TEXT_BLOCK_TYPES = [
@@ -91,6 +112,23 @@ class Invalid extends Error {
 }
 
 type Path = (string | number)[]
+
+/** What a document may hold, and how big it may be. */
+export interface RichTextLimits {
+  /** UTF-8 bytes of the document's JSON. */
+  maxBytes: number
+  /** Node nesting, counted as for `RICH_TEXT_MAX_DEPTH`. */
+  maxDepth: number
+  /** Whether `mention` nodes are allowed (comment bodies only). */
+  mentions: boolean
+}
+
+/** A rich text attribute's value (D44). */
+export const RICH_TEXT_LIMITS: RichTextLimits = {
+  maxBytes: RICH_TEXT_MAX_BYTES,
+  maxDepth: RICH_TEXT_MAX_DEPTH,
+  mentions: false,
+}
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>
   typeof v === 'object' && v !== null && !Array.isArray(v)
@@ -158,7 +196,7 @@ function checkText(node: Record<string, unknown>, path: Path, marksAllowed: bool
   }
 }
 
-function checkInline(node: unknown, path: Path) {
+function checkInline(node: unknown, path: Path, limits: RichTextLimits) {
   if (!isRecord(node)) throw new Invalid(path, 'Expected a node')
   if (node.type === 'text') {
     checkText(node, path, true)
@@ -168,17 +206,26 @@ function checkInline(node: unknown, path: Path) {
     keysOnly(node, ['type'], path)
     return
   }
+  if (node.type === 'mention' && limits.mentions) {
+    keysOnly(node, ['type', 'attrs'], path)
+    const a = attrs(node, path, true) ?? {}
+    keysOnly(a, ['id'], [...path, 'attrs'])
+    if (!idSchema.safeParse(a.id).success) {
+      throw new Invalid([...path, 'attrs', 'id'], 'Expected a principal ID')
+    }
+    return
+  }
   throw new Invalid([...path, 'type'], `"${String(node.type)}" is not allowed inline`)
 }
 
-function checkBlocks(nodes: unknown[], path: Path, depth: number) {
-  for (const [i, node] of nodes.entries()) checkBlock(node, [...path, i], depth)
+function checkBlocks(nodes: unknown[], path: Path, depth: number, limits: RichTextLimits) {
+  for (const [i, node] of nodes.entries()) checkBlock(node, [...path, i], depth, limits)
 }
 
 const LIST_ITEM_CHILDREN: readonly unknown[] = ['paragraph', 'bulletList', 'orderedList']
 
-function checkListItems(nodes: unknown[], path: Path, depth: number) {
-  if (depth > RICH_TEXT_MAX_DEPTH) throw new Invalid(path, 'Nested too deeply')
+function checkListItems(nodes: unknown[], path: Path, depth: number, limits: RichTextLimits) {
+  if (depth > limits.maxDepth) throw new Invalid(path, 'Nested too deeply')
   for (const [i, node] of nodes.entries()) {
     const itemPath = [...path, i]
     if (!isRecord(node) || node.type !== 'listItem') {
@@ -197,20 +244,20 @@ function checkListItems(nodes: unknown[], path: Path, depth: number) {
             : 'A list item holds paragraphs and lists only',
         )
       }
-      checkBlock(child, childPath, depth + 1)
+      checkBlock(child, childPath, depth + 1, limits)
     }
   }
 }
 
-function checkBlock(node: unknown, path: Path, depth: number): void {
-  if (depth > RICH_TEXT_MAX_DEPTH) throw new Invalid(path, 'Nested too deeply')
+function checkBlock(node: unknown, path: Path, depth: number, limits: RichTextLimits): void {
+  if (depth > limits.maxDepth) throw new Invalid(path, 'Nested too deeply')
   if (!isRecord(node)) throw new Invalid(path, 'Expected a node')
   const content = [...path, 'content']
   switch (node.type) {
     case 'paragraph':
       keysOnly(node, ['type', 'content'], path)
       for (const [i, child] of list(node, 'content', path, false).entries()) {
-        checkInline(child, [...content, i])
+        checkInline(child, [...content, i], limits)
       }
       return
     case 'heading': {
@@ -221,13 +268,13 @@ function checkBlock(node: unknown, path: Path, depth: number): void {
         throw new Invalid([...path, 'attrs', 'level'], 'Heading level must be 3 or 4')
       }
       for (const [i, child] of list(node, 'content', path, false).entries()) {
-        checkInline(child, [...content, i])
+        checkInline(child, [...content, i], limits)
       }
       return
     }
     case 'bulletList':
       keysOnly(node, ['type', 'content'], path)
-      checkListItems(list(node, 'content', path, true), content, depth + 1)
+      checkListItems(list(node, 'content', path, true), content, depth + 1, limits)
       return
     case 'orderedList': {
       keysOnly(node, ['type', 'attrs', 'content'], path)
@@ -238,7 +285,7 @@ function checkBlock(node: unknown, path: Path, depth: number): void {
           throw new Invalid([...path, 'attrs', 'start'], 'Expected a positive integer')
         }
       }
-      checkListItems(list(node, 'content', path, true), content, depth + 1)
+      checkListItems(list(node, 'content', path, true), content, depth + 1, limits)
       return
     }
     case 'codeBlock': {
@@ -271,35 +318,61 @@ function utf8Length(text: string): number {
   return bytes
 }
 
-function checkDoc(value: unknown) {
+function checkDoc(value: unknown, limits: RichTextLimits) {
   if (!isRecord(value) || value.type !== 'doc') throw new Invalid([], 'Expected a doc node')
   keysOnly(value, ['type', 'content'], [])
   // Required, but may be empty: `{ type: 'doc', content: [] }` is the empty value.
   if (!Array.isArray(value.content)) throw new Invalid(['content'], 'Expected an array')
-  checkBlocks(value.content as unknown[], ['content'], 2)
+  checkBlocks(value.content as unknown[], ['content'], 2, limits)
   // After the walk, so the depth cap bounds what is serialised.
-  if (utf8Length(JSON.stringify(value)) > RICH_TEXT_MAX_BYTES) {
-    throw new Invalid([], `Rich text is limited to ${String(RICH_TEXT_MAX_BYTES)} bytes of JSON`)
+  if (utf8Length(JSON.stringify(value)) > limits.maxBytes) {
+    throw new Invalid([], `Rich text is limited to ${String(limits.maxBytes)} bytes of JSON`)
   }
 }
 
-/** A rich text document in the closed node set, within the size and depth caps. */
-export const richTextDocSchema = z.custom<RichTextDoc>().superRefine((value, ctx) => {
-  try {
-    checkDoc(value)
-  } catch (error) {
-    if (!(error instanceof Invalid)) throw error
-    const where = error.path.length > 0 ? ` at ${error.path.join('.')}` : ''
-    ctx.addIssue({ code: 'custom', message: `${error.message}${where}`, path: error.path })
-  }
-})
+/**
+ * A schema for documents in the closed node set within `limits`. `richTextDocSchema` is the
+ * attribute value's; comment.ts builds the comment body's, with mentions.
+ */
+export function richTextSchemaWith<I = RichTextInline>(
+  limits: RichTextLimits,
+  /** A further check of a well-formed document: a message, or null when it passes. */
+  also?: (doc: RichTextDoc<I>) => string | null,
+) {
+  return z.custom<RichTextDoc<I>>().superRefine((value, ctx) => {
+    try {
+      checkDoc(value, limits)
+    } catch (error) {
+      if (!(error instanceof Invalid)) throw error
+      const where = error.path.length > 0 ? ` at ${error.path.join('.')}` : ''
+      ctx.addIssue({ code: 'custom', message: `${error.message}${where}`, path: error.path })
+      return
+    }
+    const message = also?.(value)
+    if (message) ctx.addIssue({ code: 'custom', message, path: [] })
+  })
+}
 
-// Renderings. Both expect a validated document.
+/**
+ * A rich text document in the closed node set, within the size and depth caps. A `mention`
+ * node is refused: mentions belong to comment bodies only (M6, Q5).
+ */
+export const richTextDocSchema = richTextSchemaWith(RICH_TEXT_LIMITS)
 
-const inlineText = (nodes: readonly RichTextInline[] | undefined) =>
-  (nodes ?? []).map((n) => (n.type === 'text' ? n.text : '\n')).join('')
+// Renderings. Both expect a validated document: an attribute value or a comment body.
 
-function blockLines(block: RichTextBlock): string[] {
+/** A mention as an agent reads and writes it (M6, Q11): `<@principal-id>`. */
+export const mentionText = (id: string): string => `<@${id}>`
+
+const inlineText = (nodes: readonly CommentInline[] | undefined) =>
+  (nodes ?? [])
+    .map((n) => {
+      if (n.type === 'text') return n.text
+      return n.type === 'mention' ? mentionText(n.attrs.id) : '\n'
+    })
+    .join('')
+
+function blockLines(block: RichTextBlock<CommentInline>): string[] {
   switch (block.type) {
     case 'paragraph':
     case 'heading':
@@ -312,8 +385,11 @@ function blockLines(block: RichTextBlock): string[] {
   }
 }
 
-/** The document's text without markup, one line per block. Used for the index projection. */
-export function richTextPlainText(doc: RichTextDoc): string {
+/**
+ * The document's text without markup, one line per block. Used for the index projection, and
+ * for a comment's `body_text` (mentions as `<@id>`).
+ */
+export function richTextPlainText(doc: RichTextDoc<CommentInline>): string {
   return doc.content.flatMap(blockLines).join('\n')
 }
 
@@ -337,10 +413,12 @@ function codeSpan(text: string): string {
 const linkDestination = (href: string) =>
   `<${href.replace(/[\s<>\\]/g, (c) => encodeURIComponent(c))}>`
 
-function markdownInline(nodes: readonly RichTextInline[] | undefined): string {
+function markdownInline(nodes: readonly CommentInline[] | undefined): string {
   return (nodes ?? [])
     .map((node) => {
       if (node.type === 'hardBreak') return '  \n'
+      // Not escaped: `<@` and ID characters are neither a link nor HTML in Markdown.
+      if (node.type === 'mention') return mentionText(node.attrs.id)
       const marks = node.marks ?? []
       // Text is escaped so it can never produce a link that skips the href allowlist.
       let text = marks.some((m) => m.type === 'code')
@@ -360,7 +438,7 @@ function markdownInline(nodes: readonly RichTextInline[] | undefined): string {
 const indent = (lines: string[], prefix: string, rest: string) =>
   lines.map((line, i) => (line === '' ? line : `${i === 0 ? prefix : rest}${line}`))
 
-function markdownBlock(block: RichTextBlock): string[] {
+function markdownBlock(block: RichTextBlock<CommentInline>): string[] {
   switch (block.type) {
     case 'paragraph':
       return [markdownInline(block.content)]
@@ -384,11 +462,11 @@ function markdownBlock(block: RichTextBlock): string[] {
   }
 }
 
-function markdownBlocks(blocks: readonly RichTextBlock[]): string[] {
+function markdownBlocks(blocks: readonly RichTextBlock<CommentInline>[]): string[] {
   return blocks.flatMap((block, i) => (i === 0 ? [] : ['']).concat(markdownBlock(block)))
 }
 
-/** The document as Markdown, the plain-text agent form. */
-export function richTextToMarkdown(doc: RichTextDoc): string {
+/** The document as Markdown, the plain-text agent form. Mentions are written `<@id>`. */
+export function richTextToMarkdown(doc: RichTextDoc<CommentInline>): string {
   return markdownBlocks(doc.content).join('\n')
 }

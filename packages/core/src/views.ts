@@ -8,6 +8,7 @@ import {
   measureSchema,
   type Measure,
 } from './aggregate.ts'
+import { ACTIVITY_KINDS } from './comment.ts'
 import { idSchema, timestampSchema, type Attribute } from './entities.ts'
 import { hasNul, noNul, NUL_MESSAGE } from './nul.ts'
 import { blockReferences, checkFilterOperands, countConditions } from './operands.ts'
@@ -362,6 +363,109 @@ export const BLOCK_TYPES = {
     bindings: ['item'],
   },
 } as const satisfies { [T in BlockTypeName]: BlockTypeDefinition }
+
+// ----------------------------------------------------------------------------------------
+// The M6 blocks (D101; D15 and D77 amended)
+//
+// `document`, `comments` and `activity` show one item's description, comments and activity, so
+// each is bound to one item like `fields`. Their shapes are decided here (M6-01). They join
+// `BLOCK_TYPE_NAMES`, `BLOCK_TYPES` and `blockSchema` in M6-09, together with view data and the
+// digest that serve them, so no view can be saved with a block nothing renders. Once joined they
+// are data blocks and count against `MAX_VIEW_DATA_BLOCKS`.
+
+/** Fewest and most entries a `comments` or `activity` block shows (D101). */
+export const MIN_ENTRY_BLOCK_LIMIT = 5
+export const MAX_ENTRY_BLOCK_LIMIT = 50
+const entryLimitSchema = z.int().min(MIN_ENTRY_BLOCK_LIMIT).max(MAX_ENTRY_BLOCK_LIMIT).default(20)
+
+/** One item's rich text attribute, long form (the item page's "Description"). */
+export const documentBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  /** A `rich_text` attribute shown on the binding's folder (`checkEntryBlock`). */
+  attribute: idSchema,
+})
+
+/** One item's newest `limit` comments, with the composer unless `composer` is false. */
+export const commentsBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  composer: z.boolean().default(true),
+  limit: entryLimitSchema,
+})
+
+/** One item's newest `limit` activity entries: revisions, comments or both (`include`). */
+export const activityBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  include: z
+    .array(z.enum(ACTIVITY_KINDS))
+    .min(1)
+    .max(ACTIVITY_KINDS.length)
+    .refine((k) => new Set(k).size === k.length, { message: 'Each kind once' })
+    .default([...ACTIVITY_KINDS]),
+  limit: entryLimitSchema,
+})
+
+export const M6_BLOCK_TYPE_NAMES = ['document', 'comments', 'activity'] as const
+export type M6BlockTypeName = (typeof M6_BLOCK_TYPE_NAMES)[number]
+
+/** Their registry entries, as `BLOCK_TYPES` will hold them: leaves, data, bound to one item. */
+export const M6_BLOCK_TYPES = {
+  document: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: documentBlockConfigSchema,
+    bindings: ['item'],
+  },
+  comments: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: commentsBlockConfigSchema,
+    bindings: ['item'],
+  },
+  activity: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: activityBlockConfigSchema,
+    bindings: ['item'],
+  },
+} as const satisfies { [T in M6BlockTypeName]: BlockTypeDefinition }
+
+export type M6Block = {
+  [T in M6BlockTypeName]: {
+    id: string
+    type: T
+    config: z.output<(typeof M6_BLOCK_TYPES)[T]['configSchema']>
+  }
+}[M6BlockTypeName]
+
+/**
+ * The schema checks of an M6 block beyond its binding's folder, which `checkViewTree` checks
+ * for every bound block: a `document` block's attribute is a `rich_text` attribute shown on
+ * that folder. `comments` and `activity` need nothing more. Paths are from the block.
+ */
+export function checkEntryBlock(block: M6Block, attributes: readonly Attribute[]): QueryError[] {
+  if (block.type !== 'document') return []
+  const a = attributes.find((x) => x.id === block.config.attribute)
+  if (!a) {
+    return [
+      {
+        path: 'config.attribute',
+        message: `Attribute "${block.config.attribute}" is not an attribute of this folder`,
+      },
+    ]
+  }
+  if (a.type !== 'rich_text') {
+    return [
+      {
+        path: 'config.attribute',
+        message: `Attribute "${a.id}" is a ${a.type} attribute, not rich_text`,
+      },
+    ]
+  }
+  return []
+}
 
 export type BlockConfig<T extends BlockTypeName> = z.output<(typeof BLOCK_TYPES)[T]['configSchema']>
 export type BlockConfigInput<T extends BlockTypeName> = z.input<

@@ -1,14 +1,19 @@
 import { z } from 'zod'
 import { aggregateGroupSchema, timeZoneSchema } from './aggregate.ts'
 import { linkedItemSchema } from './api.ts'
-import { idSchema, itemSchema } from './entities.ts'
-import { MAX_VIEW_BLOCKS, viewErrorSchema } from './views.ts'
+import { activityEntrySchema, commentSchema } from './comment.ts'
+import { idSchema, itemSchema, principalRefsSchema } from './entities.ts'
+import { MAX_ENTRY_BLOCK_LIMIT, MAX_VIEW_BLOCKS, viewErrorSchema } from './views.ts'
 
 // View data (D83): `GET /v1/workspaces/:workspaceId/folders/:folderId/view/data`, every data
 // block of the folder's view (stored, or the default at version 0) in one read-only snapshot
 // with one `seq`, read as the caller under row-level security (D79).
 
-/** Items one view-data response carries across all its blocks. */
+/**
+ * Items one view-data response carries across all its blocks. From M6 (D101) the comments and
+ * activity entries of `comments` and `activity` blocks count toward it too, so one answer holds
+ * at most this many things whatever mix of blocks the page has.
+ */
 export const MAX_VIEW_DATA_ITEMS = 1_000
 /** One deadline for the whole request; blocks not run by then answer `error: timeout`. */
 export const VIEW_DATA_DEADLINE_MS = 5_000
@@ -105,6 +110,36 @@ export const itemBlockDataSchema = z.strictObject({
   ...linked,
 })
 
+/**
+ * `comments` (M6, D101): the bound item, or `null` when the binding found none, its newest
+ * `limit` comments oldest first, tombstones in place, and `more` when older ones exist (the
+ * page's "Show more" reads `GET /items/:itemId/comments`). `principals` names their authors,
+ * deleters, mentions and reactors (D106). A `document` block answers `itemBlockDataSchema`: its
+ * text is the item's value for the block's attribute.
+ */
+export const commentsBlockDataSchema = z.strictObject({
+  kind: z.literal('comments'),
+  item: itemSchema.nullable(),
+  comments: z.array(commentSchema).max(MAX_ENTRY_BLOCK_LIMIT),
+  more: z.boolean(),
+  principals: principalRefsSchema,
+})
+
+/**
+ * `activity` (M6, D101): the bound item, or `null`, its newest `limit` entries newest first, as
+ * `GET /items/:itemId/activity` gives them with the block's `include`, and `more` when older
+ * ones exist. `principals` as for `comments`.
+ */
+export const activityBlockDataSchema = z.strictObject({
+  kind: z.literal('activity'),
+  item: itemSchema.nullable(),
+  entries: z.array(activityEntrySchema).max(MAX_ENTRY_BLOCK_LIMIT),
+  more: z.boolean(),
+  principals: principalRefsSchema,
+})
+
+// `commentsBlockDataSchema` and `activityBlockDataSchema` join this union with the M6 block
+// types, in M6-09 (views.ts).
 export const blockDataSchema = z.discriminatedUnion('kind', [
   itemsBlockDataSchema,
   boardBlockDataSchema,

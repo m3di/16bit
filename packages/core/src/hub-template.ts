@@ -85,7 +85,9 @@ export const templateViewSchema = z.strictObject({
 /**
  * A hub template, version 1. An unknown `format` or `version` is refused, never guessed at.
  * `hub.titleAttributeId` names a `text` attribute of the template or is `null` (D50);
- * `hub.opensOnFolderId` names one of its folders (D76). Folders are listed parents first.
+ * `hub.descriptionAttributeId`, absent when the hub has none, names a `rich_text` attribute of
+ * it (D101, D71 amended); `hub.opensOnFolderId` names one of its folders (D76). Folders are
+ * listed parents first.
  */
 export const hubTemplateSchema = z.strictObject({
   format: z.literal(HUB_TEMPLATE_FORMAT),
@@ -98,6 +100,7 @@ export const hubTemplateSchema = z.strictObject({
     color: paletteColorSchema,
     idPrefix: folderSchema.shape.idPrefix,
     titleAttributeId: idSchema.nullable(),
+    descriptionAttributeId: idSchema.optional(),
     opensOnFolderId: idSchema.optional(),
     attributes: shownAttributesSchema.default([]),
   }),
@@ -210,6 +213,13 @@ export function checkHubTemplate(raw: unknown): CheckHubTemplateResult {
     errors.push({
       path: 'hub.titleAttributeId',
       message: `"${title}" must be a text attribute of the template`,
+    })
+  }
+  const description = template.hub.descriptionAttributeId
+  if (description !== undefined && attributeById.get(description)?.type !== 'rich_text') {
+    errors.push({
+      path: 'hub.descriptionAttributeId',
+      message: `"${description}" must be a rich text attribute of the template`,
     })
   }
   const opensOn = template.hub.opensOnFolderId

@@ -157,9 +157,12 @@ describe('0016_views up, down and up again', () => {
       '0017_item_index_hub',
       '0018_external_login',
       '0019_hidden_neighbours',
+      '0020_comments',
     ])
     expect(await guard()).not.toEqual(guard0009)
-    expect(await folderUpdateGrant()).toEqual([...grant0009, 'opens_on_folder_id'].sort())
+    expect(await folderUpdateGrant()).toEqual(
+      [...grant0009, 'description_attribute_id', 'opens_on_folder_id'].sort(),
+    )
     const folders = await db
       .selectFrom('folder')
       .select(['id', 'views_only', 'opens_on_folder_id'])
@@ -194,6 +197,7 @@ describe('0016_views up, down and up again', () => {
       '0017_item_index_hub',
       '0018_external_login',
       '0019_hidden_neighbours',
+      '0020_comments',
     ])
     expect(await guard()).not.toEqual(guard0009)
     await editorStillGuarded()

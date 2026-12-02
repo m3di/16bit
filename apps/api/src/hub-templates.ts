@@ -175,6 +175,9 @@ export async function exportHubTemplate(
       color: toFolder(hub).color,
       idPrefix: hub.id_prefix,
       titleAttributeId: hub.title_attribute_id,
+      ...(hub.description_attribute_id !== null && {
+        descriptionAttributeId: hub.description_attribute_id,
+      }),
       ...(hub.opens_on_folder_id !== null && { opensOnFolderId: hub.opens_on_folder_id }),
       attributes: shownBy.get(hub.id) ?? [],
     },
@@ -310,12 +313,16 @@ export async function importHubTemplate(
 
   // No version bump: nobody has seen this hub yet, and it stays at 0 as `POST /hubs` leaves it.
   const title = template.hub.titleAttributeId
+  const description = template.hub.descriptionAttributeId
   const opensOn = template.hub.opensOnFolderId
-  if (title !== null || opensOn !== undefined) {
+  if (title !== null || description !== undefined || opensOn !== undefined) {
     const row = await trx
       .updateTable('folder')
       .set({
         ...(title !== null && { title_attribute_id: attributeId(title) }),
+        ...(description !== undefined && {
+          description_attribute_id: attributeId(description),
+        }),
         ...(opensOn !== undefined && { opens_on_folder_id: folderId(opensOn) }),
       })
       .where('workspace_id', '=', workspaceId)

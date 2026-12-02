@@ -300,9 +300,41 @@ const HUB_ROWS: RowSpec[] = [
     probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'item.write', onHub(c)) }],
   },
   {
+    key: 'comment.read',
+    label: 'Read comments, reactions and activity',
+    probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'hub.read', onHub(c)) }],
+  },
+  {
     key: 'comment.create',
-    label: 'Comment (when comments exist)',
-    probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'comment.create', onHub(c)) }],
+    label: 'Comment, and react to comments',
+    probes: [
+      { limit: '', decide: (ask, c) => ask(c.actor, 'comment.create', onHub(c)) },
+      { limit: '', decide: (ask, c) => ask(c.actor, 'comment.react', onHub(c)) },
+    ],
+  },
+  {
+    key: 'comment.editOwn',
+    label: 'Edit or delete one’s own comment',
+    probes: [
+      {
+        limit: '',
+        decide: (ask, c) => ask(c.actor, 'comment.editOwn', { ...onHub(c), authorId: c.actor.id }),
+      },
+      {
+        limit: '',
+        decide: (ask, c) => ask(c.actor, 'comment.delete', { ...onHub(c), authorId: c.actor.id }),
+      },
+    ],
+  },
+  {
+    key: 'comment.delete',
+    label: 'Delete anyone’s comment',
+    probes: [
+      {
+        limit: '',
+        decide: (ask, c) => ask(c.actor, 'comment.delete', { ...onHub(c), authorId: 'other' }),
+      },
+    ],
   },
   {
     key: 'relation.target',
