@@ -53,6 +53,7 @@ function fakeIo(
     root,
     calls,
     logs,
+    interactive: true,
     now: () => new Date('2026-11-29T10:15:00.123Z'),
     log: (line) => logs.push(line),
     prompt: () => {
@@ -401,6 +402,15 @@ describe('team:owner', () => {
     ready(io.root)
     await expect(owner(io, ['me@example.test'])).rejects.toThrow('do not match')
     expect(io.calls.some((c) => c.args.includes('src/team-owner.ts'))).toBe(false)
+  })
+
+  it('refuses up front when stdin is not a terminal', async () => {
+    const io = { ...fakeIo(withData, ['a long password', 'a long password']), interactive: false }
+    ready(io.root)
+    await expect(owner(io, ['me@example.test'])).rejects.toThrow(
+      new TeamError('run this in a terminal: node scripts/team.ts owner me@example.test'),
+    )
+    expect(io.calls).toEqual([])
   })
 })
 
