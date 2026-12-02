@@ -297,6 +297,51 @@ describe('tools', () => {
     }
   })
 
+  it('returns comment changes from get_changes, the mutation ID to their author (D96)', async () => {
+    const item = await db
+      .selectFrom('item')
+      .select('id')
+      .where('workspace_id', '=', WS)
+      .where('hub_id', '=', HUB)
+      .executeTakeFirstOrThrow()
+    const mutation = crypto.randomUUID()
+    const res = await app.inject({
+      method: 'POST',
+      url: `/v1/workspaces/${WS}/items/${item.id}/comments`,
+      headers: { authorization: `Bearer ${editorKey}` },
+      payload: { body: 'Picked up.', clientMutationId: mutation },
+    })
+    expect(res.statusCode, res.body).toBe(201)
+    const { comment } = res.json<{ comment: { id: string; seq: number } }>()
+
+    for (const [key, echoed] of [
+      [editorKey, true],
+      [viewerKey, false],
+    ] as const) {
+      const client = await connect(key)
+      try {
+        const changes = await call(client, 'get_changes', { after: comment.seq - 1 })
+        expect(changes.isError, changes.text).toBe(false)
+        expect(changes.body['comments']).toEqual([
+          expect.objectContaining({
+            seq: comment.seq,
+            itemId: item.id,
+            commentId: comment.id,
+            comment: expect.objectContaining({ markdown: 'Picked up.' }) as unknown,
+            ...(echoed && { clientMutationId: mutation }),
+          }),
+        ])
+        if (!echoed) {
+          expect(
+            (changes.body['comments'] as Record<string, unknown>[])[0]?.['clientMutationId'],
+          ).toBeUndefined()
+        }
+      } finally {
+        await client.close()
+      }
+    }
+  })
+
   it('reads a view: 409 stale answers the version, 422 for an unknown zone', async () => {
     const client = await connect(editorKey)
     try {

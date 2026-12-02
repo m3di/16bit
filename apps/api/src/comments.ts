@@ -35,8 +35,8 @@ import { principalRefs } from './principal-refs.ts'
 //   4. the comment row, then its mentions and reactions.
 //
 // Mentions are checked before step 3, so the workspace row is held only for the write itself.
-// Each write sends the `revision` NOTIFY with its number, as item writes do; the feed reads the
-// comment changes from M6-03 (D96).
+// Each write sends the `revision` NOTIFY with its number, as item writes do, and the change
+// reader (changes.ts) reads the comment by its `changed_seq` (D96).
 
 type Trx = Transaction<Database>
 type CommentRow = Selectable<CommentTable>
@@ -112,8 +112,12 @@ function toComment(row: CommentRow, reactions: Comment['reactions']): Comment {
   }
 }
 
-/** The comments of `rows`, in their order, with their reactions. */
-async function toComments(trx: Trx, workspaceId: string, rows: CommentRow[]): Promise<Comment[]> {
+/** The comments of `rows`, in their order, with their reactions (also the change reader's). */
+export async function toComments(
+  trx: Trx,
+  workspaceId: string,
+  rows: CommentRow[],
+): Promise<Comment[]> {
   const reactions = await reactionsOf(
     trx,
     workspaceId,

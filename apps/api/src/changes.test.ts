@@ -1,6 +1,7 @@
 import {
   apiErrorSchema,
   changesPageSchema,
+  commentWriteResultSchema,
   hubDescriptionSchema,
   itemQueryResultSchema,
   itemReadSchema,
@@ -406,6 +407,205 @@ describe('GET /changes (D58)', () => {
       seq: 0,
       more: false,
     })
+  })
+})
+
+async function comment(who: string, item: Item, body: string, clientMutationId?: string) {
+  const res = await as(who, 'POST', `/items/${item.id}/comments`, {
+    body,
+    ...(clientMutationId && { clientMutationId }),
+  })
+  expect(res.statusCode, res.body).toBe(201)
+  return commentWriteResultSchema.parse(res.json()).comment
+}
+
+/** Adds `who`'s reaction, as `set_reaction` writes it (D98); answers its `seq`. */
+async function react(who: string, commentId: string, kind: 'agree' | 'seen' = 'agree') {
+  const { rows } = await withScope(appDb, { workspaceId: WS, principalId: who }, (trx) =>
+    sql<{ seq: number }>`SELECT set_reaction(${commentId}, ${kind}, true) AS seq`.execute(trx),
+  )
+  return Number(rows[0]?.seq)
+}
+
+describe('comment changes on GET /changes (D96, Q4)', () => {
+  it('sends a comment, an edit, a reaction and a delete once each, collapsed per comment', async () => {
+    const a = await create('ed', 'h1', 'A')
+    const mutation = crypto.randomUUID()
+    const c = await comment('ed', a, 'First', mutation)
+    expect(c.seq).toBe(a.seq + 1)
+
+    // The create: to the author with its mutation ID, to everyone else without.
+    const created = await changes('vw', a.seq)
+    expect(created).toEqual({
+      changes: [],
+      comments: [{ seq: c.seq, hubId: 'h1', itemId: a.id, commentId: c.id, comment: c }],
+      seq: c.seq,
+      more: false,
+    })
+    expect((await changes('ed', a.seq)).comments).toEqual([
+      {
+        seq: c.seq,
+        hubId: 'h1',
+        itemId: a.id,
+        commentId: c.id,
+        comment: c,
+        clientMutationId: mutation,
+      },
+    ])
+
+    // A reaction is a change of the comment; the mutation ID is no longer echoed, to anyone.
+    const reacted = await react('own', c.id)
+    for (const who of ['vw', 'ed']) {
+      const page = await changes(who, c.seq)
+      expect(page.comments).toEqual([
+        {
+          seq: reacted,
+          hubId: 'h1',
+          itemId: a.id,
+          commentId: c.id,
+          comment: { ...c, reactions: [{ kind: 'agree', by: ['own'] }] },
+        },
+      ])
+      expect(page.seq).toBe(reacted)
+    }
+
+    const edit = await as('ed', 'PATCH', `/comments/${c.id}`, { body: 'Second' })
+    expect(edit.statusCode, edit.body).toBe(200)
+    const edited = commentWriteResultSchema.parse(edit.json())
+    const afterEdit = await changes('ed', reacted)
+    expect(afterEdit.comments).toEqual([
+      { seq: edited.seq, hubId: 'h1', itemId: a.id, commentId: c.id, comment: edited.comment },
+    ])
+    expect(afterEdit.comments?.[0]?.comment?.markdown).toBe('Second')
+
+    const del = await as('ed', 'DELETE', `/comments/${c.id}`, {})
+    expect(del.statusCode, del.body).toBe(204)
+    const tombstone = await changes('vw', edited.seq)
+    expect(tombstone.comments).toHaveLength(1)
+    expect(tombstone.comments?.[0]).toMatchObject({
+      seq: await counter(),
+      commentId: c.id,
+      comment: { id: c.id, body: null, markdown: null, deletedBy: 'ed', reactions: [] },
+    })
+
+    // From the start: the item once, and the comment once, as it is now (the tombstone).
+    const all = await changes('ed', 0)
+    expect(all.changes.map((ch) => ch.itemId)).toEqual([a.id])
+    expect(all.comments).toEqual(tombstone.comments)
+    expect(all).toMatchObject({ seq: await counter(), more: false })
+  })
+
+  it('never shows a hidden hub’s comments, and moves the high-water mark past them', async () => {
+    const shown = await create('ed', 'h1', 'shown')
+    const hidden = await create('ed', 'h2', 'hidden')
+    await comment('ed', hidden, 'in h2')
+    const c = await comment('ed', shown, 'in h1')
+    await react('ed', (await comment('ed', hidden, 'in h2 again')).id)
+
+    const page = await changes('vw', 0)
+    expect(page.changes.map((ch) => ch.itemId)).toEqual([shown.id])
+    expect(page.comments?.map((ch) => ch.commentId)).toEqual([c.id])
+    expect(page.seq).toBe(await counter())
+    // Only hidden comment changes since: nothing to show, but `after` still moves on.
+    expect(await changes('vw', c.seq)).toEqual({ changes: [], seq: await counter(), more: false })
+    // The editor sees both hubs; a feed's subscription reads only its own.
+    expect((await changes('ed', 0)).comments?.map((ch) => ch.hubId)).toEqual(['h2', 'h1', 'h2'])
+    const onlyH2 = await withScope(appDb, { workspaceId: WS, principalId: 'ed' }, (trx) =>
+      readChanges(trx, WS, { principalId: 'ed', after: 0, limit: 10, hubIds: ['h2'] }),
+    )
+    expect(onlyH2.changes.map((ch) => ch.hubId)).toEqual(['h2'])
+    expect(onlyH2.comments?.map((ch) => ch.hubId)).toEqual(['h2', 'h2'])
+  })
+
+  it('counts both kinds toward limit, and follows a cut page with what it left out', async () => {
+    const a = await create('ed', 'h1', 'a') // 1
+    const c1 = await comment('ed', a, 'one') // 2
+    const b = await create('ed', 'h1', 'b') // 3
+    const c2 = await comment('ed', b, 'two') // 4
+    const c3 = await comment('ed', a, 'three') // 5
+
+    const first = await changes('vw', 0, 2)
+    expect(first.changes.map((ch) => ch.seq)).toEqual([1])
+    expect(first.comments?.map((ch) => ch.commentId)).toEqual([c1.id])
+    expect(first).toMatchObject({ seq: 2, more: true })
+    const second = await changes('vw', first.seq, 2)
+    expect(second.changes.map((ch) => ch.itemId)).toEqual([b.id])
+    expect(second.comments?.map((ch) => ch.commentId)).toEqual([c2.id])
+    expect(second).toMatchObject({ seq: 4, more: true })
+    const third = await changes('vw', second.seq, 2)
+    expect(third).toEqual({
+      changes: [],
+      comments: [expect.objectContaining({ seq: 5, commentId: c3.id })],
+      seq: 5,
+      more: false,
+    })
+  })
+
+  it('bounds the scan over both tables, and the high-water mark still moves past hidden comments', async () => {
+    const hidden = await create('ed', 'h2', 'hidden') // 1
+    for (let i = 0; i < 4; i++) await comment('ed', hidden, `hidden ${String(i)}`) // 2 to 5
+    const shown = await create('ed', 'h1', 'shown') // 6
+    const c = await comment('ed', shown, 'shown') // 7
+    const read = (after: number) =>
+      withScope(
+        appDb,
+        { workspaceId: WS, principalId: 'vw' },
+        (trx) => readChanges(trx, WS, { principalId: 'vw', after, limit: 100, maxScan: 2 }),
+        { snapshot: true },
+      )
+    expect(await read(0)).toEqual({ changes: [], seq: 2, more: true })
+    expect(await read(2)).toEqual({ changes: [], seq: 4, more: true })
+    const third = await read(4)
+    expect(third).toMatchObject({ seq: 6, more: true })
+    expect(third.changes.map((ch) => ch.seq)).toEqual([6])
+    expect(third.comments).toBeUndefined()
+    const last = await read(6)
+    expect(last.comments?.map((ch) => ch.commentId)).toEqual([c.id])
+    expect(last).toMatchObject({ seq: 7, more: false })
+
+    // The editor's scan is capped the same way, both kinds counted in one range.
+    const ed = await withScope(appDb, { workspaceId: WS, principalId: 'ed' }, (trx) =>
+      readChanges(trx, WS, { principalId: 'ed', after: 0, limit: 100, maxScan: 3 }),
+    )
+    expect(ed.changes.map((ch) => ch.seq)).toEqual([1])
+    expect(ed.comments?.map((ch) => ch.seq)).toEqual([2, 3])
+    expect(ed).toMatchObject({ seq: 3, more: true })
+  })
+
+  it('cuts a page by bytes across both kinds, in seq order', () => {
+    const item = (seq: number, size: number): ChangesPage['changes'][number] => ({
+      seq,
+      hubId: 'h1',
+      itemId: `i${String(seq)}`,
+      item: null,
+      cause: { note: 'x'.repeat(size) },
+    })
+    const gone = (seq: number): NonNullable<ChangesPage['comments']>[number] => ({
+      seq,
+      hubId: 'h1',
+      itemId: 'i1',
+      commentId: `c${String(seq)}`,
+      comment: null,
+    })
+    const page: ChangesPage = {
+      changes: [item(1, 10), item(4, 500)],
+      comments: [gone(2), gone(3), gone(5)],
+      seq: 9,
+      more: false,
+    }
+    expect(boundPageBytes(page, 400)).toEqual({
+      changes: [item(1, 10)],
+      comments: [gone(2), gone(3)],
+      seq: 3,
+      more: true,
+    })
+    // A comment-free part leaves `comments` out.
+    expect(boundPageBytes({ ...page, comments: [gone(5)] }, 100)).toEqual({
+      changes: [item(1, 10)],
+      seq: 1,
+      more: true,
+    })
+    expect(boundPageBytes(page, MAX_CHANGES_PAGE_BYTES)).toBe(page)
   })
 })
 
