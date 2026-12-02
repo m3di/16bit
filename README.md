@@ -97,7 +97,7 @@ Run them from the main checkout: they refuse a worktree, and the compose file th
 | `pnpm team:seed [--dry-run] [--no-fetch]` | Fetches the open issues with `gh issue list` on the host into `backups/issues/issues.json` (the only folder the container sees, read-only), then builds the Build hub (Tasks, Sprints, and a views-only Board it opens on) and imports them as the importer agent "GitHub import". Each task is keyed by its issue number and each sprint by its milestone, so a re-run updates instead of duplicating. Stage, role, sprint, the flag and Depends on come from GitHub only when a task is created; after that a re-run updates only Title and Issue, and never writes what the hub has changed or emptied. Sprints are imported without a Start: the lead sets Start when a sprint opens and End when it closes, and the Board shows the open sprint with the latest Start. A task deleted in the hub stays deleted. `--dry-run` lists what it would create and change and writes nothing; `--no-fetch` reuses the last fetched file. |
 | `pnpm build-hub:keys [role ...]` | Creates or rotates the editor agent keys of `lead`, `backend`, `frontend`, `design-system`, `infra`, `qa` and `reviewer` on the Build hub (all of them, or the ones named), into the gitignored `.env.build-hub` (mode 0600; names in `.env.build-hub.example`). A rotated key stops working at once. The secrets are never printed. |
 
-An agent reaches its role's server at `http://127.0.0.1:8090/mcp` with `"headersHelper": "node scripts/build-hub-headers.ts <role>"`, which prints only that role's `Authorization` header from `.env.build-hub` and reads it again on every call, so a rotated key is picked up without a restart. Start Claude Code at the repository root of the main checkout, where `.env.build-hub` lives. The per-role keys are hygiene, not a security boundary: every key is an editor of this one hub (D28).
+An agent reaches its role's server at `http://127.0.0.1:8090/mcp` with `"headersHelper": "node scripts/build-hub-headers.ts <role>"`, which prints only that role's `Authorization` header from `.env.build-hub` and reads it again on every call, so a rotated key is picked up without a restart. Start Claude Code at the repository root of the main checkout, where `.env.build-hub` lives. The lead's server, `build-lead`, is in `.mcp.json`; each file in `.claude/agents/` declares its own role's server inline. Claude Code asks once to approve the project server, and loads the agent files' servers only once the folder is trusted. The per-role keys are hygiene, not a security boundary: every key is an editor of this one hub (D28).
 
 ### Installing Node.js and pnpm
 
@@ -113,7 +113,7 @@ Open a new shell, then check that `pnpm -v` prints `12.21.0`. If `pnpm` fails wi
 
 ## How this repository is built
 
-A team of Claude Code subagents builds 16bit.info, coordinated by a lead session and reviewed by the maintainer. The approach is described in [docs/WORKFLOW.md](docs/WORKFLOW.md). Until the product can host its own backlog, the team coordinates through GitHub issues and pull requests.
+A team of Claude Code subagents builds 16bit.info, coordinated by a lead session and reviewed by the maintainer. The approach is described in [docs/WORKFLOW.md](docs/WORKFLOW.md). Since M5 the team's backlog lives in the Build hub, inside 16bit.info itself (see "The team stack" above); code review stays on GitHub pull requests.
 
 ## Documentation
 

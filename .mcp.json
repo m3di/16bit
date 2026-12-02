@@ -1,0 +1,9 @@
+{
+  "mcpServers": {
+    "build-lead": {
+      "type": "http",
+      "url": "http://127.0.0.1:8090/mcp",
+      "headersHelper": "node scripts/build-hub-headers.ts lead"
+    }
+  }
+}
