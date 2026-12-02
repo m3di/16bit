@@ -193,6 +193,28 @@ describe('NewHubDialog from a template', () => {
     expect(dialog.done).toEqual([])
   })
 
+  it('empties the fields on Blank, where the prefix follows the name again', async () => {
+    const dialog = mountDialog([])
+    fire(dialog.tab('From template'), 'click')
+    await flush()
+    await dialog.pick(JSON.stringify(sampleTemplate()))
+    expect(dialog.nameField().value).toBe('Parcel Tracker')
+
+    fire(dialog.tab('Blank'), 'click')
+    await flush()
+    expect(dialog.nameField().value).toBe('')
+    expect(dialog.prefixField().value).toBe('')
+    type(dialog.nameField(), 'Engineering')
+    await flush()
+    expect(dialog.prefixField().value).toBe('ENG')
+
+    // Back on From template, the file read earlier fills them in again.
+    fire(dialog.tab('From template'), 'click')
+    await flush()
+    expect(dialog.nameField().value).toBe('Parcel Tracker')
+    expect(dialog.prefixField().value).toBe('PT')
+  })
+
   it('still creates a blank hub from the Blank tab', async () => {
     const dialog = mountDialog([{ ok: true, hub: importedHub }])
     type(dialog.nameField(), 'Engineering')

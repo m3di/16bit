@@ -24,7 +24,12 @@ import {
   type CreateHubResult,
   type HubDraftErrors,
 } from './newHub.ts'
-import { errorLines, readTemplateFile, type TemplateRead } from './hubTemplate.ts'
+import {
+  errorLines,
+  readTemplateFile,
+  type TemplatePreview as TemplatePreviewData,
+  type TemplateRead,
+} from './hubTemplate.ts'
 import TemplatePreview from './TemplatePreview.vue'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -81,15 +86,29 @@ const templateErrors = computed(() =>
 /** The fields show for a blank hub, and for a template once one has been read. */
 const showFields = computed(() => !fromTemplate.value || template.value?.ok === true)
 
+function resetFields() {
+  name.value = ''
+  idPrefix.value = ''
+  prefixEdited.value = false
+  color.value = nextHubColor(usedColors, PALETTE_COLORS)
+  errors.value = {}
+}
+
+// The template's own name, prefix and colour to start from. The prefix is kept as exported, not
+// one that follows the name; a hub of the workspace may have it already (409, D56).
+function fillFrom(preview: TemplatePreviewData) {
+  prefixEdited.value = true
+  name.value = preview.name
+  idPrefix.value = preview.idPrefix
+  color.value = preview.color
+  errors.value = {}
+}
+
 watch(
   open,
   (isOpen) => {
     if (!isOpen) return
-    name.value = ''
-    idPrefix.value = ''
-    prefixEdited.value = false
-    color.value = nextHubColor(usedColors, PALETTE_COLORS)
-    errors.value = {}
+    resetFields()
     error.value = ''
     errorList.value = []
     start.value = 'blank'
@@ -99,10 +118,14 @@ watch(
   { immediate: true },
 )
 
-watch(start, () => {
-  // A refusal belongs to the way it was sent.
+// Blank starts empty, with the prefix following the name again; From template shows the read
+// template's values again. A refusal belongs to the way it was sent.
+watch(start, (next) => {
   error.value = ''
   errorList.value = []
+  const read = template.value
+  if (next === 'blank') resetFields()
+  else if (read?.ok) fillFrom(read.preview)
 })
 
 watch(name, (next) => {
@@ -134,14 +157,7 @@ async function onFile(event: Event) {
   const read = await readTemplateFile(file)
   reading.value = false
   template.value = read
-  if (!read.ok) return
-  // The template's own name, prefix and colour to start from. The prefix is kept as exported,
-  // not one that follows the name; a hub of the workspace may have it already (409, D56).
-  prefixEdited.value = true
-  name.value = read.preview.name
-  idPrefix.value = read.preview.idPrefix
-  color.value = read.preview.color
-  errors.value = {}
+  if (read.ok) fillFrom(read.preview)
 }
 
 async function submit() {
@@ -247,7 +263,7 @@ async function submit() {
                 class="m-0 flex flex-col gap-1 pl-4 font-mono text-secondary break-words text-ink2"
                 data-template-errors
               >
-                <li v-for="line in templateErrors" :key="line">{{ line }}</li>
+                <li v-for="(line, i) in templateErrors" :key="i">{{ line }}</li>
               </ul>
             </template>
             <TemplatePreview v-else-if="template" :preview="template.preview" />
@@ -285,7 +301,7 @@ async function submit() {
         class="m-0 flex flex-col gap-1 pl-4 font-mono text-secondary break-words text-ink2"
         data-new-hub-errors
       >
-        <li v-for="line in listedErrors" :key="line">{{ line }}</li>
+        <li v-for="(line, i) in listedErrors" :key="i">{{ line }}</li>
       </ul>
     </form>
     <template #footer>

@@ -61,7 +61,7 @@ async function run() {
         class="m-0 flex flex-col gap-1 pl-4 font-mono text-secondary break-words text-ink2"
         data-export-errors
       >
-        <li v-for="line in lines" :key="line">{{ line }}</li>
+        <li v-for="(line, i) in lines" :key="i">{{ line }}</li>
       </ul>
       <div>
         <BaseButton :disabled="busy" data-export-template @click="run">{{

@@ -144,9 +144,10 @@ test('a hub exported from its settings is imported from the dashboard, as a new 
     const preview = dialog.locator('[data-template-preview]')
     await expect(preview).toContainText('1 folder, 2 attributes and 0 root views. No items.')
     await expect(preview.locator('[data-template-folders]')).toHaveText('Backlog')
+    // Export lists attributes by name, then ID, so Stage comes before Title.
     await expect(preview.locator('[data-template-attributes] li')).toHaveText([
-      /Title\s+Text/,
       /Stage\s+Select/,
+      /Title\s+Text/,
     ])
     await expect(dialog.getByLabel('Name')).toHaveValue(sourceName)
     await expect(dialog.getByLabel('ID prefix')).toHaveValue(exported.hub.idPrefix)
@@ -222,6 +223,12 @@ test('a file that is not an importable template is explained, and nothing is sen
     'This file is not a hub template. It is not valid JSON.',
   )
   await dialog.getByRole('button', { name: 'Create hub' }).click()
+  // The click leaves the dialog as it was: still open, still saying why, with no fields.
+  await expect(dialog.getByRole('alert')).toHaveText(
+    'This file is not a hub template. It is not valid JSON.',
+  )
+  await expect(dialog.getByLabel('Name')).toHaveCount(0)
+  await expect(dialog.getByRole('button', { name: 'Create hub' })).toBeEnabled()
   expect(posts).toEqual([])
 })
 
