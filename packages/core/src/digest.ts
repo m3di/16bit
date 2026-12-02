@@ -10,6 +10,8 @@ import { utf8ByteLength } from './cursor.ts'
 
 /** The most a digest's `markdown` holds, in UTF-8 bytes. */
 export const MAX_DIGEST_BYTES = 32 * 1024
+/** The most of one `document` block's Markdown a digest holds, in UTF-8 bytes (D101). */
+export const MAX_DIGEST_DOCUMENT_BYTES = 2 * 1024
 
 /**
  * Query string. `version` is optional, unlike view data's (D86): without it the digest renders
@@ -32,7 +34,10 @@ export type DigestQuery = z.input<typeof digestQuerySchema>
  * block one line ("Points done: 16 of 34"); list and table rows one line each
  * ("- PT-12 Title · Stage: In QA · Points: 3"); a board one list per column; a chart a small
  * table of its series; a block's `error`, `invalid`, `not_found` or `unresolved` status one line
- * saying so. "+N more" is kept, and a date past its attribute's `freshFor` gets " (stale)"
+ * saying so. From M6-09 (D101, D86 amended), the M6 blocks render from the same view data: a
+ * `document` block as its attribute's Markdown, cut to `MAX_DIGEST_DOCUMENT_BYTES`; a `comments`
+ * block one line per comment, `- <name>, <date>: <markdown on one line>` ("Comment deleted" for
+ * a tombstone); an `activity` block one line per entry, as the item page's history reads. "+N more" is kept, and a date past its attribute's `freshFor` gets " (stale)"
  * (D69).
  *
  * `markdown` is at most `MAX_DIGEST_BYTES`. Past that it is cut after the last whole block

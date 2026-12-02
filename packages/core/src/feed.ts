@@ -1,5 +1,6 @@
 import { z } from 'zod'
 import { clientMutationIdSchema, itemCauseSchema, seqSchema } from './api.ts'
+import { commentSchema } from './comment.ts'
 import { utf8ByteLength } from './cursor.ts'
 import { idSchema, itemSchema } from './entities.ts'
 
@@ -48,6 +49,28 @@ export const changeSchema = z.strictObject({
 })
 export type Change = z.infer<typeof changeSchema>
 
+/**
+ * One comment's change, as it is now (M6, D96): its create, an edit, its delete (a tombstone),
+ * or a reaction added or removed. `seq` is the comment's `changed_seq`, taken from the same
+ * workspace counter as revisions, so one `after` covers both kinds. Several changes of one
+ * comment in a batch collapse to the latest. `comment` is `null` only when the comment is gone
+ * with its item (D94). `clientMutationId` is the ID its author sent with the create, sent only
+ * to the author and only on the create itself (`seq` equal to the comment's own `seq`), never
+ * after an edit or a reaction.
+ *
+ * Neither kind of change names principals (D106): a client that meets a principal it can't
+ * name reads the comments or the item again.
+ */
+export const commentChangeSchema = z.strictObject({
+  seq: seqSchema,
+  hubId: idSchema,
+  itemId: idSchema,
+  commentId: idSchema,
+  comment: commentSchema.nullable(),
+  clientMutationId: clientMutationIdSchema.optional(),
+})
+export type CommentChange = z.infer<typeof commentChangeSchema>
+
 // Client to server.
 
 /**
@@ -89,6 +112,11 @@ export const changesMessageSchema = z.strictObject({
   seq: seqSchema,
   hubIds: z.array(idSchema).min(1).max(MAX_SUBSCRIPTIONS_PER_SOCKET),
   changes: z.array(changeSchema),
+  /**
+   * Comment changes in the same range (D96), in `seq` order; absent when there are none. Both
+   * lists count toward `MAX_MISSED_CHANGES` and the high-water mark together.
+   */
+  comments: z.array(commentChangeSchema).optional(),
 })
 /**
  * The hub's schema or settings changed (folders, attributes, the hub row): reload
@@ -225,10 +253,12 @@ export type ChangesQuery = z.input<typeof changesQuerySchema>
 /**
  * The response of `GET /changes`. `seq` is the high-water mark, as in a `changes` message: ask
  * again with `after=seq`. `more` is true when `limit` cut the page short, so the next page
- * already has changes waiting; false means the caller is caught up as of `seq`.
+ * already has changes waiting; false means the caller is caught up as of `seq`. `comments`, as
+ * in a `changes` message, is absent when there are none; `limit` counts both lists together.
  */
 export const changesPageSchema = z.strictObject({
   changes: z.array(changeSchema).max(MAX_CHANGES_LIMIT),
+  comments: z.array(commentChangeSchema).max(MAX_CHANGES_LIMIT).optional(),
   seq: seqSchema,
   more: z.boolean(),
 })

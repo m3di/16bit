@@ -83,6 +83,15 @@ export interface ActionScopes {
   'hub.read': HubScope
   'item.write': HubScope
   'comment.create': HubScope
+  /** Add or remove one's own reaction on a comment (D95, D98): commenter and up. */
+  'comment.react': HubScope
+  /** Edit a comment (D94, D95): its author only, commenter and up. */
+  'comment.editOwn': HubScope & { authorId: string }
+  /**
+   * Delete a comment, leaving a tombstone (D94, D95): its author, commenter and up, or a hub
+   * admin as moderation. Agents are never hub admins (D28), so they delete only their own.
+   */
+  'comment.delete': HubScope & { authorId: string }
   /** Folders, attributes and root views (D78): hub admins. Agents never (D28). */
   'hub.manageSchema': HubScope
   /**
@@ -118,6 +127,9 @@ export const ACTIONS = [
   'hub.read',
   'item.write',
   'comment.create',
+  'comment.react',
+  'comment.editOwn',
+  'comment.delete',
   'hub.manageSchema',
   'relation.target',
 ] as const satisfies readonly Action[]
@@ -276,7 +288,16 @@ function decide(actor: Subject, action: Action, scope: ActionScopes[Action]): De
     case 'item.write':
       return allowIf(atLeast(hubRole, 'editor'))
     case 'comment.create':
+    case 'comment.react':
       return allowIf(atLeast(hubRole, 'commenter'))
+    case 'comment.editOwn': {
+      const c = scope as ActionScopes['comment.editOwn']
+      return allowIf(atLeast(hubRole, 'commenter') && c.authorId === actor.id)
+    }
+    case 'comment.delete': {
+      const c = scope as ActionScopes['comment.delete']
+      return allowIf(hubAdmin || (atLeast(hubRole, 'commenter') && c.authorId === actor.id))
+    }
     case 'hub.manageSchema':
       return allowIf(hubAdmin)
     case 'relation.target':

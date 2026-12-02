@@ -110,6 +110,8 @@ export interface FolderTable {
   version: Generated<number>
   next_seq: Generated<number>
   title_attribute_id: Generated<string | null>
+  /** Hub rows only: the hub's description attribute, a rich text one (0020, D101). */
+  description_attribute_id: Generated<string | null>
   /** Set at creation, never changed (0016, D76). */
   views_only: Generated<boolean>
   /** Hub rows only: the folder the hub opens on, null for the root (0016, D76). */
@@ -199,6 +201,50 @@ export interface RevisionTable {
   client_mutation_id: string | null
 }
 
+/**
+ * A comment on an item (0020, D93, D94). `seq` is its place among the item's changes, fixed;
+ * `changed_seq` the latest change, which the feed reads (D96). A tombstone has no body.
+ */
+export interface CommentTable {
+  workspace_id: string
+  id: string
+  hub_id: string
+  item_id: string
+  seq: number
+  changed_seq: number
+  author: string
+  /** The body document (`commentBodyDocSchema`); null on a tombstone. */
+  body: Json<Record<string, unknown>> | null
+  body_text: string | null
+  created_at: Generated<Timestamp>
+  edited_at: Timestamp | null
+  deleted_at: Timestamp | null
+  deleted_by: string | null
+  /** Why it was deleted, a cause's shape (D63); only on a tombstone. */
+  deleted_cause: Json<ItemCause> | null
+  /** The author's ID for the create (D59), unique per workspace and author where set. */
+  client_mutation_id: string | null
+}
+
+/** One principal a comment mentions (0020, D97), at the change that added the mention. */
+export interface CommentMentionTable {
+  workspace_id: string
+  principal_id: string
+  seq: number
+  comment_id: string
+  /** The comment's hub (a composite foreign key holds it). */
+  hub_id: string
+}
+
+/** One principal's reaction of one kind (0020, D98). Written only by `set_reaction()`. */
+export interface CommentReactionTable {
+  workspace_id: string
+  comment_id: string
+  kind: 'agree' | 'seen'
+  principal_id: string
+  at: Generated<Timestamp>
+}
+
 /** IDs of deleted hubs (D52, #111). Written by delete_hub() only; the API role can't read it. */
 export interface DeletedHubTable {
   workspace_id: string
@@ -234,6 +280,9 @@ export interface Database {
   deleted_hub: DeletedHubTable
   deleted_attribute: DeletedAttributeTable
   view: ViewTable
+  comment: CommentTable
+  comment_mention: CommentMentionTable
+  comment_reaction: CommentReactionTable
 }
 
 // bigint (int8) columns hold versions, counters, and sequence numbers, all far below 2^53.

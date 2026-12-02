@@ -50,7 +50,10 @@ A person's **effective hub role** is their hub grant, capped by their workspace 
 |---|---|---|---|---|
 | Describe the hub, read and query items, read root views and their data | ✓ | ✓ | ✓ | ✓ |
 | Create, edit and delete items | ✓ | ✓ | — | — |
-| Comment (when comments exist) | ✓ | ✓ | ✓ | — |
+| Read comments, reactions and activity (D95) | ✓ | ✓ | ✓ | ✓ |
+| Comment, and react to comments | ✓ | ✓ | ✓ | — |
+| Edit or delete one's own comment | ✓ | ✓ | ✓ | — |
+| Delete anyone's comment (it stays as a tombstone, D94) | ✓ | — | — | — |
 | Rename the hub, manage folders and attributes | ✓ | — | — | — |
 | Edit root views (compose, save, reset; D78) | ✓ | — | — | — |
 | List who holds a grant on this hub | ✓ | — | — | — |
@@ -68,6 +71,9 @@ A person's **effective hub role** is their hub grant, capped by their workspace 
 - They see their own workspace's ID, name and creation date (every path needs the ID), never its member list.
 - Shown once when created and stored hashed. They can be revoked, and an optional expiry date can be set. Creating or revoking a key is recorded in `access_log`.
 - Writes are recorded with the key's principal as `updated_by`.
+- A key's name and kind are shown to readers of items it acted on, commented on, was mentioned in, or is an actor value of (D106). That is how "qa-agent · Agent" appears on an item; listing a hub's agent keys stays with hub admins.
+- In the other direction, a key sees the names and kinds of the people and agents who did so on items of its hub (comment, activity and mention responses, and the single-item read), though never the member list.
+- A key can mention any principal of the workspace by ID; an unknown or removed ID is refused alike, so this tells it no more than an actor value already does (D97).
 
 ## Relations across hubs
 

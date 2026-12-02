@@ -3,6 +3,7 @@ import { aggregateRequestSchema, timeZoneSchema } from './aggregate.ts'
 import {
   clientMutationIdSchema,
   createItemSchema,
+  cursorSchema,
   itemCauseSchema,
   itemQuerySchema,
   patchItemFields,
@@ -17,6 +18,15 @@ import {
   batchUpsertSchema,
   MAX_BATCH_OPERATIONS,
 } from './batch.ts'
+import {
+  ACTIVITY_KINDS,
+  COMMENT_MAX_BYTES,
+  DEFAULT_COMMENT_PAGE_LIMIT,
+  DEFAULT_MENTIONS_LIMIT,
+  MAX_COMMENT_PAGE_LIMIT,
+  MAX_MENTIONS_LIMIT,
+  reactionKindSchema,
+} from './comment.ts'
 import { idSchema } from './entities.ts'
 import { externalKeySchema } from './external-key.ts'
 import { DEFAULT_CHANGES_LIMIT, MAX_CHANGES_LIMIT } from './feed.ts'
@@ -34,8 +44,10 @@ import { MAX_VIEW_BLOCKS } from './views.ts'
 // Inputs are Zod object schemas, which the MCP TypeScript SDK v2 takes as `inputSchema` and
 // turns into the JSON Schema it lists. This file depends on Zod only, never on the SDK. No
 // input has a `workspaceId` or `hubId`: an agent key belongs to exactly one hub (D28, D47), and
-// the server fills them in. Every write takes `clientMutationId` (D59) and `cause` (D63).
-// Query strings become JSON here: numbers as numbers and lists as arrays.
+// the server fills them in. Every item write takes `clientMutationId` (D59) and `cause` (D63);
+// of the comment tools (D103, D88 amended) only `add_comment` takes `clientMutationId`, and only
+// `delete_comment` takes `cause`. Query strings become JSON here: numbers as numbers and lists
+// as arrays.
 
 const writeFields = {
   clientMutationId: clientMutationIdSchema.optional(),
@@ -133,7 +145,35 @@ export const MCP_LATER_TOOLS = [
   'release_claim',
 ] as const
 
-export const MCP_TOOL_NAMES = [...MCP_WAVE_1_TOOLS, ...MCP_LATER_TOOLS] as const
+/** M6 (D103): comments, reactions, mentions and activity, served from M6-06. */
+export const MCP_M6_TOOLS = [
+  'list_comments',
+  'add_comment',
+  'edit_comment',
+  'delete_comment',
+  'react',
+  'unreact',
+  'get_activity',
+  'list_mentions',
+] as const
+
+export const MCP_TOOL_NAMES = [...MCP_WAVE_1_TOOLS, ...MCP_LATER_TOOLS, ...MCP_M6_TOOLS] as const
+
+/**
+ * A comment body as a tool takes it (D103): a plain string, where blank lines separate
+ * paragraphs and `<@principal-id>` mentions someone, or a comment body document. Only the
+ * outline is stated here, so the tool lists a JSON Schema; the route checks the body in full
+ * with `commentBodyInputSchema`, so both forms answer exactly as over HTTP.
+ */
+const commentBodyToolInput = z.union([
+  z.string().min(1).max(COMMENT_MAX_BYTES),
+  z.looseObject({ type: z.literal('doc'), content: z.array(z.unknown()) }),
+])
+
+const commentPageFields = {
+  limit: z.int().min(1).max(MAX_COMMENT_PAGE_LIMIT).default(DEFAULT_COMMENT_PAGE_LIMIT),
+  cursor: cursorSchema.optional(),
+}
 export type McpToolName = (typeof MCP_TOOL_NAMES)[number]
 
 export const MCP_TOOLS = {
@@ -275,5 +315,73 @@ export const MCP_TOOLS = {
       'Clears both claim attributes, if the claim is yours (D68); otherwise 412 `precondition_failed` with the item.',
     input: z.strictObject({ ...claimFields, ...writeFields }),
     annotations: write(true, false),
+  },
+  list_comments: {
+    title: 'List comments',
+    description:
+      "An item's comments, oldest first, with deleted ones in place, each with `markdown` (mentions as `<@id>`) and its reactions, and `principals` naming everyone in them. `GET /items/:itemId/comments`. Page with `cursor`.",
+    input: z.strictObject({ itemId: idSchema, ...commentPageFields }),
+    annotations: read,
+  },
+  add_comment: {
+    title: 'Comment on an item',
+    description:
+      'Adds a comment to an item. `POST /items/:itemId/comments`. `body` is a plain string (blank lines separate paragraphs; `<@principal-id>` mentions someone, who finds it with `list_mentions`) or a rich text document. Send a `clientMutationId` so a retry is safe. Needs commenter or above.',
+    input: z.strictObject({
+      itemId: idSchema,
+      body: commentBodyToolInput,
+      clientMutationId: clientMutationIdSchema.optional(),
+    }),
+    annotations: write(false, false),
+  },
+  edit_comment: {
+    title: 'Edit a comment',
+    description:
+      "Replaces the body of your own comment (last write wins). `PATCH /comments/:commentId`. Someone else's comment is 403; a deleted one is 409 `deleted`. Mentions follow the new body.",
+    input: z.strictObject({ commentId: idSchema, body: commentBodyToolInput }),
+    // Replaces the body; a repeat takes another `seq`, as a patch does.
+    annotations: write(true, false),
+  },
+  delete_comment: {
+    title: 'Delete a comment',
+    description:
+      'Deletes your own comment, leaving "Comment deleted" in its place. `DELETE /comments/:commentId`. `cause` is kept on it as the reason. Someone else\'s comment is 403.',
+    input: z.strictObject({ commentId: idSchema, cause: itemCauseSchema.optional() }),
+    annotations: write(true, true),
+  },
+  react: {
+    title: 'React to a comment',
+    description:
+      'Adds your reaction, `agree` or `seen`, to a comment. `PUT /comments/:commentId/reactions/:kind`. Doing it twice changes nothing. A deleted comment is 409 `deleted`.',
+    input: z.strictObject({ commentId: idSchema, kind: reactionKindSchema }),
+    annotations: write(false, true),
+  },
+  unreact: {
+    title: 'Remove a reaction',
+    description:
+      'Removes your reaction of that kind from a comment. `DELETE /comments/:commentId/reactions/:kind`. Removing one you never added changes nothing.',
+    input: z.strictObject({ commentId: idSchema, kind: reactionKindSchema }),
+    annotations: write(true, true),
+  },
+  get_activity: {
+    title: "Read an item's activity",
+    description:
+      "An item's writes (with their causes) and comments in one list, newest first, in the order they happened. `GET /items/:itemId/activity`. `include` narrows it to `revisions` or `comments`. Page with `cursor`.",
+    input: z.strictObject({
+      itemId: idSchema,
+      ...commentPageFields,
+      include: z.array(z.enum(ACTIVITY_KINDS)).min(1).max(ACTIVITY_KINDS.length).optional(),
+    }),
+    annotations: read,
+  },
+  list_mentions: {
+    title: 'List your mentions',
+    description:
+      "Comments that mention you, oldest first, after a sequence number: your inbox. `GET /mentions`. Ask again with `after` set to the answer's `seq`; `more` says more are waiting. A mention added by an edit comes after the edit's `seq`.",
+    input: z.strictObject({
+      after: seqSchema,
+      limit: z.int().min(1).max(MAX_MENTIONS_LIMIT).default(DEFAULT_MENTIONS_LIMIT),
+    }),
+    annotations: read,
   },
 } as const satisfies Record<McpToolName, McpToolContract>

@@ -224,6 +224,33 @@ describe('hub actions (ROLES.md "Hub actions")', () => {
       [Y, Y, F, F],
     ],
     ['comment', (g) => check(actor, 'comment.create', { hubGrant: g }), [Y, Y, Y, F]],
+    // D95: the M6 rows.
+    [
+      'read comments, reactions and activity',
+      (g) => check(actor, 'hub.read', { hubGrant: g }),
+      [Y, Y, Y, Y],
+    ],
+    ['react to comments', (g) => check(actor, 'comment.react', { hubGrant: g }), [Y, Y, Y, F]],
+    [
+      "edit one's own comment",
+      (g) => check(actor, 'comment.editOwn', { hubGrant: g, authorId: actor.id }),
+      [Y, Y, Y, F],
+    ],
+    [
+      "delete one's own comment",
+      (g) => check(actor, 'comment.delete', { hubGrant: g, authorId: actor.id }),
+      [Y, Y, Y, F],
+    ],
+    [
+      "delete anyone's comment",
+      (g) => check(actor, 'comment.delete', { hubGrant: g, authorId: 'someone-else' }),
+      [Y, F, F, F],
+    ],
+    [
+      "edit someone else's comment (nobody: only the author edits, D94)",
+      (g) => check(actor, 'comment.editOwn', { hubGrant: g, authorId: 'someone-else' }),
+      [F, F, F, F],
+    ],
     ['rename the hub', (g) => check(actor, 'hub.rename', { hubGrant: g }), [Y, F, F, F]],
     [
       'manage folders and attributes',
@@ -280,6 +307,11 @@ describe('hub actions (ROLES.md "Hub actions")', () => {
       expect(check(a, 'hub.read', { hubGrant: 'hub_admin' })).toBe(Y)
       expect(check(a, 'item.write', { hubGrant: 'hub_admin' })).toBe(F)
       expect(check(a, 'comment.create', { hubGrant: 'hub_admin' })).toBe(F)
+      expect(check(a, 'comment.react', { hubGrant: 'hub_admin' })).toBe(F)
+      expect(check(a, 'comment.editOwn', { hubGrant: 'hub_admin', authorId: a.id })).toBe(F)
+      expect(check(a, 'comment.delete', { hubGrant: 'hub_admin', authorId: 'someone-else' })).toBe(
+        F,
+      )
       expect(check(a, 'hub.manageSchema', { hubGrant: 'hub_admin' })).toBe(F)
       expect(
         check(a, 'grant.set', { hubGrant: 'hub_admin', target: other('member'), role: 'viewer' }),
@@ -302,6 +334,9 @@ describe('hidden resources are not found, not forbidden (D27, D45)', () => {
     'hub.read',
     'item.write',
     'comment.create',
+    'comment.react',
+    'comment.editOwn',
+    'comment.delete',
     'hub.manageSchema',
     'relation.target',
   ] as const
@@ -316,7 +351,7 @@ describe('hidden resources are not found, not forbidden (D27, D45)', () => {
 
   for (const action of inside) {
     it(`${action} without a grant is not found for every principal, owners included`, () => {
-      expect(everyone.map((a) => check(a, action, { hubGrant: null }))).toEqual(
+      expect(everyone.map((a) => check(a, action, { hubGrant: null, authorId: a.id }))).toEqual(
         everyone.map(() => N),
       )
     })
@@ -566,6 +601,22 @@ describe('agent keys (ROLES.md "Agent keys", D28, D47)', () => {
     ['read', (g) => check(agent, 'hub.read', { hubGrant: g }), [Y, Y, Y]],
     ['write items', (g) => check(agent, 'item.write', { hubGrant: g }), [Y, F, F]],
     ['comment', (g) => check(agent, 'comment.create', { hubGrant: g }), [Y, Y, F]],
+    ['react to comments', (g) => check(agent, 'comment.react', { hubGrant: g }), [Y, Y, F]],
+    [
+      'edit its own comment',
+      (g) => check(agent, 'comment.editOwn', { hubGrant: g, authorId: agent.id }),
+      [Y, Y, F],
+    ],
+    [
+      'delete its own comment',
+      (g) => check(agent, 'comment.delete', { hubGrant: g, authorId: agent.id }),
+      [Y, Y, F],
+    ],
+    [
+      "delete another's comment",
+      (g) => check(agent, 'comment.delete', { hubGrant: g, authorId: 'someone-else' }),
+      [F, F, F],
+    ],
     ['rename the hub', (g) => check(agent, 'hub.rename', { hubGrant: g }), [F, F, F]],
     [
       'manage folders and attributes',
@@ -596,6 +647,10 @@ describe('agent keys (ROLES.md "Agent keys", D28, D47)', () => {
   it('an agent holding a stray hub admin grant still cannot manage the hub', () => {
     expect(check(agent, 'item.write', { hubGrant: 'hub_admin' })).toBe(Y)
     expect(check(agent, 'hub.manageSchema', { hubGrant: 'hub_admin' })).toBe(F)
+    // Agents are never hub admins (D28), so they never moderate comments (D94).
+    expect(
+      check(agent, 'comment.delete', { hubGrant: 'hub_admin', authorId: 'someone-else' }),
+    ).toBe(F)
     expect(
       check(agent, 'grant.set', { hubGrant: 'hub_admin', target: other('member'), role: 'viewer' }),
     ).toBe(F)

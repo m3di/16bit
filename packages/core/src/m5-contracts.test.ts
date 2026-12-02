@@ -19,6 +19,7 @@ import {
   MAX_HUB_TEMPLATE_BYTES,
   MAX_NEIGHBOUR_NODES,
   MCP_LATER_TOOLS,
+  MCP_M6_TOOLS,
   MCP_TOOL_NAMES,
   MCP_TOOLS,
   MCP_WAVE_1_TOOLS,
@@ -530,10 +531,11 @@ describe('MCP tools (D88)', () => {
       properties?: Record<string, unknown>
     }
 
-  it('lists the 12 wave 1 tools and the 6 later ones, once each', () => {
+  it('lists the 12 wave 1 tools, the 6 later ones and the 8 of M6, once each', () => {
     expect(MCP_WAVE_1_TOOLS).toHaveLength(12)
     expect(MCP_LATER_TOOLS).toHaveLength(6)
-    expect(new Set(MCP_TOOL_NAMES).size).toBe(18)
+    expect(MCP_M6_TOOLS).toHaveLength(8)
+    expect(new Set(MCP_TOOL_NAMES).size).toBe(26)
     expect(Object.keys(MCP_TOOLS).sort()).toEqual([...MCP_TOOL_NAMES].sort())
   })
 
@@ -562,12 +564,13 @@ describe('MCP tools (D88)', () => {
   )
 
   it('marks reads read-only and lets every single-item write carry a mutation ID and cause', () => {
+    const comments: readonly string[] = MCP_M6_TOOLS
     for (const name of MCP_TOOL_NAMES) {
       const { annotations } = MCP_TOOLS[name]
       const properties = Object.keys(jsonSchema(name).properties ?? {})
       if (annotations.readOnlyHint) {
         expect(properties).not.toContain('clientMutationId')
-      } else if (name !== 'batch_write') {
+      } else if (name !== 'batch_write' && !comments.includes(name)) {
         expect(properties).toEqual(expect.arrayContaining(['clientMutationId', 'cause']))
       }
     }

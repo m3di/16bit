@@ -27,6 +27,9 @@ const SCOPED = [
   'revision',
   'hub_grant',
   'view',
+  'comment',
+  'comment_mention',
+  'comment_reaction',
 ] as const
 type Scoped = (typeof SCOPED)[number]
 

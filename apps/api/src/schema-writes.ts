@@ -154,19 +154,35 @@ export async function updateHub(
   }
   await notifyHub(trx, workspaceId, hubId)
 
-  if (input.titleAttributeId) {
-    // Step 3, before the hub row: an attribute delete holds the attribute and then takes the
-    // hub row to clear the title.
-    const attribute = await trx
+  // Step 3, before the hub row: an attribute delete holds the attribute and then takes the hub
+  // row to clear the title or description. Locked in ID order, so two of these never deadlock.
+  const named = [
+    { id: input.titleAttributeId, type: 'text', field: 'titleAttributeId', what: 'text' },
+    {
+      id: input.descriptionAttributeId,
+      type: 'rich_text',
+      field: 'descriptionAttributeId',
+      what: 'rich text',
+    },
+  ].filter((n): n is typeof n & { id: string } => typeof n.id === 'string')
+  if (named.length > 0) {
+    const rows = await trx
       .selectFrom('attribute')
-      .select('type')
+      .select(['id', 'type'])
       .where('workspace_id', '=', workspaceId)
       .where('hub_id', '=', hubId)
-      .where('id', '=', input.titleAttributeId)
+      .where(
+        'id',
+        'in',
+        named.map((n) => n.id),
+      )
+      .orderBy('id')
       .forKeyShare()
-      .executeTakeFirst()
-    if (attribute?.type !== 'text') {
-      throw invalid('titleAttributeId: must be a text attribute of this hub')
+      .execute()
+    for (const n of named) {
+      if (rows.find((r) => r.id === n.id)?.type !== n.type) {
+        throw invalid(`${n.field}: must be a ${n.what} attribute of this hub`)
+      }
     }
   }
 
@@ -196,6 +212,9 @@ export async function updateHub(
         ...(input.color !== undefined && { color: input.color }),
         ...(input.titleAttributeId !== undefined && {
           title_attribute_id: input.titleAttributeId,
+        }),
+        ...(input.descriptionAttributeId !== undefined && {
+          description_attribute_id: input.descriptionAttributeId,
         }),
         ...(opensOn !== undefined && { opens_on_folder_id: opensOn }),
         version: sql`version + 1`,
@@ -1040,7 +1059,9 @@ export async function deleteAttribute(
     .where('attribute_id', '=', attributeId)
     .execute()
   const folderIds = new Set(attached.map((r) => r.folder_id))
-  if (hub.title_attribute_id === attributeId) folderIds.add(hubId)
+  const named = hub.title_attribute_id === attributeId
+  const described = hub.description_attribute_id === attributeId
+  if (named || described) folderIds.add(hubId)
   const others = [...folderIds].filter((id) => id !== hubId).sort()
   if (others.length > 0) {
     await trx
@@ -1057,7 +1078,8 @@ export async function deleteAttribute(
       .updateTable('folder')
       .set({
         version: sql`version + 1`,
-        ...(id === hubId && hub.title_attribute_id === attributeId && { title_attribute_id: null }),
+        ...(id === hubId && named && { title_attribute_id: null }),
+        ...(id === hubId && described && { description_attribute_id: null }),
       })
       .where('workspace_id', '=', workspaceId)
       .where('id', '=', id)

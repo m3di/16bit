@@ -7,6 +7,7 @@ import {
   idSchema,
   itemSchema,
   itemValuesSchema,
+  principalRefSchema,
   principalSchema,
   timestampSchema,
   workspaceSchema,
@@ -360,10 +361,15 @@ export type GetItemQuery = z.input<typeof getItemQuerySchema>
  * value with no `linked` entry (and `linkedTruncated` false) no longer exists; `{ access:
  * "none" }` means it exists in a hub the caller cannot read. Without `expand`, the item and
  * `seq` (D58).
+ *
+ * `principals` (M6, D106) names the principals in the item's actor values and its `updatedBy`,
+ * each once, so the item page shows an agent or a removed member by name. Absent until a route
+ * serves it; once served, always present on this read.
  */
 export const itemReadSchema = itemSchema.extend({
   linked: z.record(idSchema, linkedItemSchema).optional(),
   linkedTruncated: z.boolean().optional(),
+  principals: z.array(principalRefSchema).optional(),
   ...responseSeq,
 })
 export type ItemRead = z.infer<typeof itemReadSchema>
@@ -679,6 +685,15 @@ export const API_ERROR_CODES = [
    * `errors: [{ path, message }]`.
    */
   'invalid_template',
+  /**
+   * A comment body mentioning an ID that is not an active principal of the workspace: unknown
+   * and removed alike (422, D97).
+   */
+  'invalid_mention',
+  /**
+   * Editing, deleting or reacting to a deleted comment (409, D94, D98): it stays a tombstone.
+   */
+  'deleted',
   'internal',
 ] as const
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

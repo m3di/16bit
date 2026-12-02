@@ -40,13 +40,20 @@ export const toFolder = (row: Selectable<FolderTable>): Folder => ({
   ...(row.views_only && { viewsOnly: true as const }),
 })
 
-/** A hub row with its title attribute (D50) and the folder it opens on (D76). Hub rows only. */
+/**
+ * A hub row with its title and description attributes (D50, D101) and the folder it opens on
+ * (D76). Hub rows only.
+ */
 export const toHub = (row: Selectable<FolderTable>): Hub => {
   if (row.parent_id !== null) throw new Error(`folder ${row.id} is not a hub`)
   return {
     ...toFolder(row),
     parentId: null,
     titleAttributeId: row.title_attribute_id,
+    // Absent when the hub has none, never null (D101).
+    ...(row.description_attribute_id !== null && {
+      descriptionAttributeId: row.description_attribute_id,
+    }),
     // Absent when the hub opens on its root, never null.
     ...(row.opens_on_folder_id !== null && { opensOnFolderId: row.opens_on_folder_id }),
   }

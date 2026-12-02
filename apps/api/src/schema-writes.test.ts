@@ -363,6 +363,46 @@ describe('PATCH /hubs/:hubId', () => {
     expect((await folderRow('build'))?.title_attribute_id).toBeNull()
   })
 
+  it('sets and clears the description attribute, a rich text attribute of the hub (D101)', async () => {
+    const created = await person('ha', 'POST', '/hubs/build/attributes', {
+      id: 'desc',
+      name: 'Description',
+      type: 'rich_text',
+      config: {},
+    })
+    expect(created.statusCode, created.body).toBe(201)
+    for (const descriptionAttributeId of ['title', 'missing']) {
+      const res = await person('ha', 'PATCH', '/hubs/build', { version: 0, descriptionAttributeId })
+      expect(res.statusCode, descriptionAttributeId).toBe(400)
+      expect(res.json()).toMatchObject({ error: 'invalid_request' })
+    }
+    expect(
+      (await person('ed', 'PATCH', '/hubs/build', { version: 0, descriptionAttributeId: 'desc' }))
+        .statusCode,
+    ).toBe(403)
+
+    const res = await person('ha', 'PATCH', '/hubs/build', {
+      version: 0,
+      descriptionAttributeId: 'desc',
+    })
+    expect(res.statusCode, res.body).toBe(200)
+    expect(hubSchema.parse(res.json())).toMatchObject({
+      descriptionAttributeId: 'desc',
+      version: 1,
+    })
+    const described = hubDescriptionSchema.parse((await person('vw', 'GET', '/hubs/build')).json())
+    expect(described.hub.descriptionAttributeId).toBe('desc')
+
+    const cleared = await person('ha', 'PATCH', '/hubs/build', {
+      version: 1,
+      descriptionAttributeId: null,
+    })
+    expect(cleared.statusCode, cleared.body).toBe(200)
+    // Absent, never null, when the hub has none.
+    expect(cleared.json()).not.toHaveProperty('descriptionAttributeId')
+    expect((await folderRow('build'))?.description_attribute_id).toBeNull()
+  })
+
   it('is a 409 with the current hub on a stale version', async () => {
     await person('ha', 'PATCH', '/hubs/build', { version: 0, name: 'First' })
     const res = await person('ha', 'PATCH', '/hubs/build', { version: 0, name: 'Second' })
@@ -1280,6 +1320,25 @@ describe('deleting attributes', () => {
     const stage = await person('ha', 'DELETE', '/attributes/stage?version=0&confirm=3')
     expect(stage.statusCode).toBe(204)
     expect(await indexRows('stage')).toEqual([])
+  })
+
+  it('clears the hub description when its attribute goes (D101)', async () => {
+    const created = await person('ha', 'POST', '/hubs/build/attributes', {
+      id: 'desc',
+      name: 'Description',
+      type: 'rich_text',
+      config: {},
+    })
+    expect(created.statusCode, created.body).toBe(201)
+    const set = await person('ha', 'PATCH', '/hubs/build', {
+      version: 0,
+      descriptionAttributeId: 'desc',
+    })
+    expect(set.statusCode, set.body).toBe(200)
+    expect((await person('ha', 'DELETE', '/attributes/desc?version=0')).statusCode).toBe(204)
+    const hub = await folderRow('build')
+    expect(hub?.description_attribute_id).toBeNull()
+    expect(hub?.version).toBe(2)
   })
 
   it('needs no confirm when no item holds a value, and checks the version', async () => {
