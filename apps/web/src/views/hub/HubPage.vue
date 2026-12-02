@@ -35,6 +35,8 @@ import ItemDetails from './ItemDetails.vue'
 import ItemPanelBody from './ItemPanelBody.vue'
 import ItemsBlock from './ItemsBlock.vue'
 import NewItemForm from './NewItemForm.vue'
+import StaleFilter from './StaleFilter.vue'
+import { staleFilterChoices } from './freshness.ts'
 import { provideValueContext } from './context.ts'
 import { folderItemsOpener } from './folderItems.ts'
 import { folderColumns, ownItemCount, truncatedNote, useHub } from './useHub.ts'
@@ -275,6 +277,8 @@ const nameOfBlock = (block: Block) => {
 const columns = computed(() =>
   description.value ? folderColumns(description.value, openFolderId.value) : [],
 )
+// The table's "is stale" filter, for indexed dates with `freshFor` among the columns (D69).
+const staleChoices = computed(() => staleFilterChoices(columns.value))
 
 // The items directly in the open folder; for the hub, its total less its folders'.
 const countLine = computed(() => {
@@ -565,6 +569,14 @@ async function submitCreate(values: ItemValues) {
                 >
               </template>
             </FormNotice>
+
+            <StaleFilter
+              v-if="staleChoices.length > 0"
+              :choices="staleChoices"
+              :where="items.where.value"
+              :disabled="list.state !== 'ready'"
+              @change="items.setFilter($event)"
+            />
 
             <ItemsBlock
               :folder-name="folder.name"

@@ -162,6 +162,10 @@ describe('buildCreateAttribute', () => {
       currency: 'EUR',
     })
     expect(body(draft('date', { includeTime: true }))?.config).toEqual({ includeTime: true })
+    // D69: a "Fresh for" amount becomes `freshFor`; blank sends none.
+    expect(
+      body(draft('date', { indexed: true, freshFor: { amount: '2', unit: 'hours' } }))?.config,
+    ).toEqual({ includeTime: false, freshFor: 'PT2H' })
     expect(body(draft('actor', { multiple: true }))?.config).toEqual({ multiple: true })
     expect(body(draft('auto_id', { prefix: 'bld' }))?.config).toEqual({ prefix: 'BLD' })
     expect(body(draft('auto_id'))?.config).toEqual({})
@@ -198,6 +202,9 @@ describe('buildCreateAttribute', () => {
       /three-letter/,
     )
     expect(errors(draft('auto_id', { prefix: '1X' })).prefix).toMatch(/letter/)
+    expect(errors(draft('date', { freshFor: { amount: '400', unit: 'days' } })).freshFor).toBe(
+      'From 1 minute to 366 days.',
+    )
     expect(
       errors(
         draft('select', {

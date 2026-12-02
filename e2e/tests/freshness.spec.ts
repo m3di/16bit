@@ -9,13 +9,16 @@ import {
   uniqueHubName,
   uniquePrefix,
   uniqueTitle,
+  WS,
   type Client,
 } from './support/roles.ts'
 
 // Freshness (D69, issue 208): the composer offers "is stale" on a date attribute with a
 // `freshFor`, and not on one without, and a list filtered on it shows only the stale items:
-// empty, or older than the server clock minus `freshFor`. `freshFor` has no UI yet, so it is
-// set through the API. On a hub of this test's own, so no other spec sees its view or items.
+// empty, or older than the server clock minus `freshFor`. The first test sets `freshFor` through
+// the API; the second through the attribute dialog (issue 209), and checks the stale flag in the
+// table and on the item page, and the table's "is stale" filter. Each test has a hub of its own,
+// so no other spec sees its views or items.
 
 test.use({ timezoneId: 'UTC' })
 
@@ -168,4 +171,105 @@ test('a hub admin filters a list on "is stale", offered only on a date with fres
     'ready',
   )
   await expect(page.locator('[data-block-broken]')).toHaveCount(0)
+})
+
+test('a hub admin sets "Fresh for"; stale dates are flagged and the table filters on them', async ({
+  as,
+  page,
+}) => {
+  const owner = as('owner')
+  const hub = await created(
+    owner.post('/hubs', {
+      name: uniqueHubName('stale flag'),
+      color: 'amber',
+      idPrefix: uniquePrefix(),
+    }),
+    hubListEntrySchema,
+  )
+  const attr = (body: Record<string, unknown>) =>
+    created(owner.post(`/hubs/${hub.id}/attributes`, body), attributeSchema)
+  const title = await attr({ name: 'Title', type: 'text', config: {} })
+  const checked = await attr({
+    name: 'Checked',
+    type: 'date',
+    indexed: true,
+    config: { includeTime: true },
+  })
+  await expectStatus(
+    await owner.put(`/folders/${hub.id}/attributes`, {
+      version: await hubVersion(owner, hub.id),
+      attributes: [{ attributeId: title.id }, { attributeId: checked.id }],
+    }),
+    200,
+  )
+  await expectStatus(
+    await owner.patch(`/hubs/${hub.id}`, {
+      version: await hubVersion(owner, hub.id),
+      titleAttributeId: title.id,
+    }),
+    200,
+  )
+  // Far from the 2 h boundary, so the test does not depend on how long it runs.
+  const now = Date.now()
+  const fresh = uniqueTitle('fresh')
+  const old = uniqueTitle('old')
+  const never = uniqueTitle('never checked')
+  await owner.createItem(hub.id, {
+    [title.id]: fresh,
+    [checked.id]: new Date(now - 10 * 60_000).toISOString(),
+  })
+  const oldItem = await owner.createItem(hub.id, {
+    [title.id]: old,
+    [checked.id]: new Date(now - 72 * HOUR).toISOString(),
+  })
+  await owner.createItem(hub.id, { [title.id]: never })
+
+  // 1. Without freshFor nothing is flagged and the table offers no "is stale" filter.
+  await page.goto(hubPath(hub.id))
+  const rows = page.getByRole('row')
+  await expect(rows.filter({ hasText: old })).toBeVisible()
+  await expect(page.locator('[data-stale]')).toHaveCount(0)
+  await expect(page.locator('[data-stale-filter]')).toHaveCount(0)
+
+  // 2. "Fresh for" 2 hours in the attribute dialog.
+  await page.goto(`/w/${WS}/hubs/${hub.id}/settings/attributes`)
+  await page.getByRole('button', { name: 'Actions for Checked', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit' }).click()
+  const dialog = page.getByRole('dialog', { name: 'Edit Checked' })
+  const freshFor = dialog.getByRole('group', { name: 'Fresh for (optional)' })
+  await freshFor.getByLabel('Amount').fill('2')
+  await freshFor.getByLabel('Unit').selectOption({ label: 'Hours' })
+  await dialog.getByRole('button', { name: 'Save attribute' }).click()
+  await expect(dialog).toBeHidden()
+  await expect
+    .poll(async () =>
+      (await describeHub(owner, hub.id)).attributes.find((a) => a.id === checked.id),
+    )
+    .toMatchObject({ config: { includeTime: true, freshFor: 'PT2H' } })
+
+  // 3. The table flags the old value only; an empty one has nothing to flag.
+  await page.goto(hubPath(hub.id))
+  await expect(rows.filter({ hasText: old }).locator('[data-stale]')).toHaveText('Stale')
+  await expect(rows.filter({ hasText: fresh })).toBeVisible()
+  await expect(rows.filter({ hasText: fresh }).locator('[data-stale]')).toHaveCount(0)
+  await expect(rows.filter({ hasText: never }).locator('[data-stale]')).toHaveCount(0)
+
+  // 4. "Show: Stale Checked": the server's is_stale, so the empty one is in and the fresh one out.
+  const show = page.locator('[data-stale-filter]').getByLabel('Show')
+  await show.selectOption({ label: 'Stale Checked' })
+  await expect(rows.filter({ hasText: fresh })).toHaveCount(0)
+  await expect(rows.filter({ hasText: old })).toBeVisible()
+  await expect(rows.filter({ hasText: never })).toBeVisible()
+  await show.selectOption({ label: 'All items' })
+  await expect(rows.filter({ hasText: fresh })).toBeVisible()
+
+  // 5. The item page flags the field and says by how much.
+  await page.goto(`/w/${WS}/items/${oldItem.id}`)
+  await expect(page.locator('[data-stale]')).toHaveText('Stale: older than 2 hours')
+
+  // 6. At phone width the filter is there and usable.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(hubPath(hub.id))
+  await expect(page.locator('[data-stale-filter]').getByLabel('Show')).toBeVisible()
+  await expect(rows.filter({ hasText: old }).locator('[data-stale]')).toBeVisible()
 })

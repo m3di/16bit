@@ -5,6 +5,7 @@ import {
   type ApiErrorCode,
   type Page,
 } from '@16bit/core'
+import { noteServerDate } from '../sync/server-clock.ts'
 
 /** Anything with a zod-style `parse`. Responses are checked against the `@16bit/core` schemas. */
 export interface Schema<T> {
@@ -139,6 +140,8 @@ async function requestJson<T>(
   } catch {
     throw new ApiRequestError('network', 'The server could not be reached.')
   }
+  // The server's clock, for staleness (D69). Test fakes may send no headers at all.
+  noteServerDate((response.headers as Headers | undefined)?.get('date'))
 
   const body: unknown = await response.json().catch(() => undefined)
 

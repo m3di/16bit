@@ -22,6 +22,7 @@ import {
   type DraftField,
 } from './schema.ts'
 import { usageNote, useOptionUsage } from './optionUsage.ts'
+import { FRESH_FOR_UNITS, buildFreshFor, freshForDraft, sameFreshFor } from '../hub/freshness.ts'
 import type { HubSettings } from './useHubSettings.ts'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -56,6 +57,13 @@ function fill() {
   if (a.type === 'select' || a.type === 'multi_select') {
     draft.value.options = a.config.options.map((o) => ({ ...o }))
   }
+  if (a.type === 'date') draft.value.freshFor = freshForDraft(a.config.freshFor)
+}
+
+const freshUnits = FRESH_FOR_UNITS.map((u) => ({ value: u.value, label: u.label }))
+function setFreshUnit(value: string) {
+  const unit = FRESH_FOR_UNITS.find((u) => u.value === value)
+  if (unit) draft.value.freshFor.unit = unit.value
 }
 
 // How many items use each option (`GET /attributes/:id/usage`), so removing a used option
@@ -151,13 +159,20 @@ async function create() {
   }
 }
 
-function change(a: Attribute): { name?: string; options?: SelectOption[] } {
+type AttributeChange = { name?: string; options?: SelectOption[]; freshFor?: string | null }
+
+function change(a: Attribute): AttributeChange {
   const name = draft.value.name.trim()
-  const out: { name?: string; options?: SelectOption[] } = {}
+  const out: AttributeChange = {}
   if (name !== a.name) out.name = name
   if (a.type === 'select' || a.type === 'multi_select') {
     const options = draft.value.options.map((o) => ({ ...o, label: o.label.trim() }))
     if (JSON.stringify(options) !== JSON.stringify(a.config.options)) out.options = options
+  }
+  if (a.type === 'date') {
+    // Checked in saveExisting first, so it is a valid duration or none here.
+    const fresh = buildFreshFor(draft.value.freshFor)
+    if (fresh.ok && !sameFreshFor(fresh.value, a.config.freshFor)) out.freshFor = fresh.value
   }
   return out
 }
@@ -168,6 +183,10 @@ async function saveExisting(confirm?: number) {
   errors.value = draft.value.name.trim() ? {} : { name: 'Name the attribute.' }
   if (hasOptions.value && Object.keys(optionErrors(draft.value.options)).length > 0) {
     errors.value = { ...errors.value, options: 'Fix the options marked above.' }
+  }
+  if (a.type === 'date') {
+    const fresh = buildFreshFor(draft.value.freshFor)
+    if (!fresh.ok) errors.value = { ...errors.value, freshFor: fresh.message }
   }
   if (Object.keys(errors.value).length > 0) return
   const body = change(a)
@@ -286,10 +305,50 @@ async function saveExisting(confirm?: number) {
       </template>
       <p v-else class="m-0 text-secondary text-ink3">
         Filter and sort: {{ attribute.indexed ? 'on' : 'off' }}. Only the name{{
-          hasOptions ? ' and the options' : ''
+          hasOptions
+            ? ' and the options'
+            : draft.type === 'date'
+              ? ' and how long values stay fresh'
+              : ''
         }}
         can change now.
       </p>
+
+      <!-- D69: set at creation or later; changing it rewrites no value. -->
+      <fieldset
+        v-if="draft.type === 'date'"
+        class="m-0 flex min-w-0 flex-col gap-1 border-0 p-0"
+        :aria-describedby="`${formId}-fresh-hint`"
+        data-fresh-for
+      >
+        <legend class="mb-1 p-0 text-body font-medium">Fresh for (optional)</legend>
+        <div class="flex flex-wrap items-start gap-2">
+          <BaseInput
+            v-model="draft.freshFor.amount"
+            class="w-28"
+            label="Amount"
+            type="number"
+            min="1"
+            step="1"
+            inputmode="numeric"
+            :error="errors.freshFor ?? ''"
+            data-fresh-amount
+          />
+          <BaseSelect
+            :model-value="draft.freshFor.unit"
+            class="w-36"
+            label="Unit"
+            :options="freshUnits"
+            data-fresh-unit
+            @update:model-value="setFreshUnit"
+          />
+        </div>
+        <span :id="`${formId}-fresh-hint`" class="text-secondary text-ink3"
+          >Values older than this are marked stale, by the server's clock, and the table can show
+          only stale items. Leave the amount blank for no freshness. From 1 minute to 366
+          days.</span
+        >
+      </fieldset>
 
       <div v-if="hasOptions" class="flex flex-col gap-1">
         <OptionsEditor v-model="draft.options" :usage="usageCounts" />

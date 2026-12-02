@@ -1,7 +1,9 @@
 import type { Attribute, ItemValues } from '@16bit/core'
 import { h, type FunctionalComponent, type VNodeChild } from 'vue'
-import { ChipList, PaletteChip, UrlLink } from '../../ui/index.ts'
+import { serverNow } from '../../sync/server-clock.ts'
+import { ChipList, PaletteChip, StatusDot, UrlLink } from '../../ui/index.ts'
 import ActorValue from './ActorValue.vue'
+import { freshForOf, isStaleValue, staleLabel } from './freshness.ts'
 import { listValue } from './relations.ts'
 import RelationValue from './RelationValue.vue'
 import { formatValue, selectedOption } from './values.ts'
@@ -59,6 +61,17 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
       })
     case 'auto_id':
       return h('span', { class: 'font-mono text-secondary' }, formatValue(attribute, value))
+    case 'date': {
+      const text = formatValue(attribute, value)
+      // Only a date with `freshFor` reads the clock, so other tables never re-render on its tick.
+      if (freshForOf(attribute) === null || !isStaleValue(attribute, value, serverNow())) {
+        return text
+      }
+      return h('span', { class: 'inline-flex min-w-0 items-center gap-2', 'data-stale': '' }, [
+        h('span', { class: 'truncate' }, text),
+        h(StatusDot, { tone: 'warning', label: 'Stale', title: staleLabel(attribute) }),
+      ])
+    }
     case 'rich_text': {
       // Rich text in a row is its plain text on one line.
       const text = formatValue(attribute, value)

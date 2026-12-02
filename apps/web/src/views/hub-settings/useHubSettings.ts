@@ -312,10 +312,13 @@ export function useHubSettings(
     return result
   }
 
-  /** Name and options only (D51). `confirm` is the count from a `confirm` answer. */
+  /**
+   * Name, options, and a date's `freshFor` (`null` clears it) only (D51, D69). `confirm` is the
+   * count from a `confirm` answer.
+   */
   async function updateAttribute(
     attribute: Attribute,
-    change: { name?: string; options?: SelectOption[] },
+    change: { name?: string; options?: SelectOption[]; freshFor?: string | null },
     confirm?: number,
   ) {
     const path = `${ws}/attributes/${encodeURIComponent(attribute.id)}`
