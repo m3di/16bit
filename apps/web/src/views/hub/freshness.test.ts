@@ -191,9 +191,16 @@ describe('is stale filter', () => {
 
   it('lists "All items" and one choice per attribute, with the rule under the chosen one', async () => {
     const all = await ssr(StaleFilter, { choices: [checked, due], where: null })
-    // The label is inline: the select's own label for screen readers, "Show" beside it on screen.
-    expect(all).toMatch(/<label[^>]*class="sr-only"[^>]*>Show<\/label>/)
-    expect(all).toMatch(/<span aria-hidden="true"[^>]*>Show<\/span>/)
+    // The label is BaseSelect's own, inline and visible (BLD-53): "Show" is written once, and a
+    // click on it focuses the select.
+    const id = /<select[^>]* id="([^"]+)"/.exec(all)?.[1]
+    expect(all).toContain('data-label-position="inline"')
+    expect(all).toMatch(
+      new RegExp(`<label for="${String(id)}" class="[^"]*min-h-7[^"]*">Show</label>`),
+    )
+    expect(all.match(/>Show</g)).toHaveLength(1)
+    expect(all).not.toContain('aria-hidden="true">Show')
+    expect(all).not.toContain('sr-only')
     expect(all).toContain('All items')
     expect(all).toContain('Stale Checked')
     expect(all).toContain('Stale Due')

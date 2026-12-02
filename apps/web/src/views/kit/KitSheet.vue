@@ -267,6 +267,51 @@ onScopeDispose(() => {
           :options="[{ value: '', label: 'Choose' }, ...roles]"
         />
       </div>
+      <!-- Inline label, for toolbars and title rows: the label beside the select, the hint and
+        error under it. Fixed widths, as a title row gives it. -->
+      <div class="flex flex-wrap items-start gap-4">
+        <div class="w-56">
+          <BaseSelect
+            v-model="role"
+            label="Show"
+            label-position="inline"
+            size="sm"
+            :options="roles"
+          />
+        </div>
+        <div class="w-56">
+          <BaseSelect
+            v-model="role"
+            label="Show"
+            label-position="inline"
+            size="sm"
+            hint="Members with this role, in every hub of the workspace."
+            :options="roles"
+          />
+        </div>
+        <div class="w-56">
+          <BaseSelect v-model="role" label="Role" label-position="inline" :options="roles" />
+        </div>
+        <div class="w-56">
+          <BaseSelect
+            v-model="role"
+            label="Show"
+            label-position="inline"
+            size="sm"
+            disabled
+            :options="roles"
+          />
+        </div>
+        <div class="w-56">
+          <BaseSelect
+            model-value=""
+            label="Role"
+            label-position="inline"
+            error="Pick a role."
+            :options="[{ value: '', label: 'Choose' }, ...roles]"
+          />
+        </div>
+      </div>
     </section>
 
     <section class="flex flex-col gap-3">

@@ -515,6 +515,13 @@ test('the stale filter sits in the folder title row, and turning it on moves not
       expect(at.y).toBeLessThan(name.y + name.height + 40)
     }
 
+    // BLD-53: "Show" is the select's own visible label, so clicking the word focuses the select.
+    const showLabel = filter.getByText('Show', { exact: true })
+    await expect(showLabel).toBeVisible()
+    await expect(show).not.toBeFocused()
+    await showLabel.click()
+    await expect(show).toBeFocused()
+
     // 2. Turning the filter on shows the hint; the select and the folder name do not move.
     await expect(hint).toHaveCount(0)
     const before = {

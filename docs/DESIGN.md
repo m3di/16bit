@@ -115,6 +115,7 @@ One 28px quiet icon button in the brand bar (AppShell, AuthLayout, SettingsLayou
 |---|---|
 | Button | Primary (accent fill), outline, quiet. Heights 28 and 32px. An optional leading icon (`icon` slot), hidden from the name (see Icons). |
 | Input, Select | 32px, `--line3` border |
+| Select, inline label | `labelPosition="inline"`, for toolbars and title rows: the label (12px `--ink3`) sits beside the select, as tall as it (28px at `sm`, 32px at `md`) so the words are level, and stays a real `<label>`, so a click on it focuses the select. The hint and error go under the select, in its column, so they wrap at its width. Give it a fixed width where its hint appears and disappears, so the select does not grow. Ignored with `labelHidden`. |
 | StatusDot | 6px dot plus label |
 | Avatar | 5 by 5 pixel sprite generated deterministically from the principal ID, in a palette tint |
 | SizeMeter | Four 6px squares. 0 items fills none, 1 to 9 fills one, under 100 two, under 1,000 three, and 1,000 or more four |
@@ -204,7 +205,7 @@ The settings mockups have no tabs, dialogs, menus, type picker, or options edito
 
 - **Stale flag.** A `--warning` StatusDot "Stale" after the date, in table cells and on the item page. The item page's label carries the duration ("Stale: older than 2 hours"); the table cell shows "Stale" and puts the duration in an `sr-only` span, never in `title`, which keyboard and touch readers never see. Only current values are flagged, never history entries.
 - **Fresh for.** In the attribute dialog, for date attributes: a fieldset whose legend is styled as the other legends and labels (12px, `--ink3`, as in AttributeTypePicker), with a number input and a unit select side by side, and a hint under them. A blank amount means no freshness.
-- **The folder's "is stale" filter.** One native select at the `sm` size in the folder's title row, before "New item", with its label "Show" inline, at a fixed 224px. Its hint shows only while a stale filter is on and wraps inside that width; the title row is top-aligned, so turning the filter on moves neither the select nor the folder name, and "New item" stays beside it at 390px. The row wraps at narrower widths. The row is not a `role="toolbar"`: a toolbar's arrow keys would clash with the select's own.
+- **The folder's "is stale" filter.** One native select at the `sm` size in the folder's title row, before "New item", with its label "Show" inline (Select, inline label), at a fixed 224px. Its hint shows only while a stale filter is on and wraps inside that width; the title row is top-aligned, so turning the filter on moves neither the select nor the folder name, and "New item" stays beside it at 390px. The row wraps at narrower widths. The row is not a `role="toolbar"`: a toolbar's arrow keys would clash with the select's own.
 
 ## Layout
 
