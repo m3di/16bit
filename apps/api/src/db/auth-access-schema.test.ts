@@ -68,6 +68,7 @@ describe('upgrading a database already migrated with 0001', () => {
       '0016_views',
       '0017_item_index_hub',
       '0018_external_login',
+      '0019_hidden_neighbours',
     ])
 
     const principals = await db

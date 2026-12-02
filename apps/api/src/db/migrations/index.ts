@@ -17,6 +17,7 @@ import * as m0015 from './0015_item_external_key.ts'
 import * as m0016 from './0016_views.ts'
 import * as m0017 from './0017_item_index_hub.ts'
 import * as m0018 from './0018_external_login.ts'
+import * as m0019 from './0019_hidden_neighbours.ts'
 
 // Listed explicitly instead of read from disk, so migrations survive bundling into the image.
 // Names sort in run order.
@@ -39,4 +40,5 @@ export const migrations: Record<string, Migration> = {
   '0016_views': m0016,
   '0017_item_index_hub': m0017,
   '0018_external_login': m0018,
+  '0019_hidden_neighbours': m0019,
 }
