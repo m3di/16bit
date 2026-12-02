@@ -24,11 +24,14 @@ import {
 } from '@16bit/core'
 import { sql, type Transaction } from 'kysely'
 import { checkHub } from './access.ts'
+import { itemActivity } from './activity.ts'
 import { aggregate } from './aggregate.ts'
+import { namedIn, toComments } from './comments.ts'
 import type { Database } from './db/database.ts'
 import { workspaceSeq } from './db/scope.ts'
 import { HttpError, sqlState } from './http.ts'
 import { expandItem, folderDefinitions, getItem, queryItems } from './items.ts'
+import { principalRefs } from './principal-refs.ts'
 import { checkTimeZone, resolveReadFilters, Unresolved } from './read-operands.ts'
 import { folderRef, readView, viewContext } from './views.ts'
 
@@ -47,7 +50,11 @@ import { folderRef, readView, viewContext } from './views.ts'
 //   operand it can't resolve) answers its own status and the others still run in the snapshot.
 // - One deadline for the request (5 s): each block's statements get what is left of it as their
 //   timeout, and blocks not reached in time answer `error: timeout`. At most 1,000 items in the
-//   response: a block that would pass it answers `error: item_cap`.
+//   response, comments and activity entries included (D101): a block that would pass it answers
+//   `error: item_cap`.
+// - `document`, `comments` and `activity` blocks (D101) resolve their item like `fields`; the
+//   last two also carry the item's newest comments or activity entries, as the comments and
+//   activity routes read them, with the principals they name (D106).
 // - Sets, boards and item reads go through `/query`'s code; numbers, charts and list group
 //   measures through the aggregate engine (aggregate.ts), so every number is the one those
 //   routes answer for the same binding.
@@ -414,6 +421,51 @@ async function blockData(run: Run, block: Block): Promise<BlockData> {
       if (expand.length > 0) await beforeStatement(run)
       const linked = item ? await linkedFor(run, item, expand) : undefined
       return { kind: 'item', item, ...(linked && { linked }) }
+    }
+    case 'document': {
+      // The item, whose value for the block's attribute is the text (D101).
+      const item = run.items.get(block.id) ?? null
+      if (item) spend(run, 1)
+      return { kind: 'item', item }
+    }
+    case 'comments': {
+      const item = run.items.get(block.id) ?? null
+      if (!item) return { kind: 'comments', item, comments: [], more: false, principals: [] }
+      // The newest `limit`, shown oldest first as the list route pages them (comments.ts).
+      await beforeStatement(run)
+      const rows = await run.trx
+        .selectFrom('comment')
+        .selectAll()
+        .where('workspace_id', '=', run.workspaceId)
+        .where('item_id', '=', item.id)
+        .orderBy('seq', 'desc')
+        .limit(block.config.limit + 1)
+        .execute()
+      const shown = rows.slice(0, block.config.limit).reverse()
+      spend(run, 1 + shown.length)
+      await beforeStatement(run)
+      const comments = await toComments(run.trx, run.workspaceId, shown)
+      await beforeStatement(run)
+      const principals = await principalRefs(run.trx, namedIn(comments))
+      return { kind: 'comments', item, comments, more: rows.length > shown.length, principals }
+    }
+    case 'activity': {
+      const item = run.items.get(block.id) ?? null
+      if (!item) return { kind: 'activity', item, entries: [], more: false, principals: [] }
+      // The activity route's first page, in this snapshot (activity.ts).
+      await beforeStatement(run)
+      const page = await itemActivity(run.trx, run.workspaceId, run.me, item.id, {
+        limit: block.config.limit,
+        include: block.config.include,
+      })
+      spend(run, 1 + page.items.length)
+      return {
+        kind: 'activity',
+        item,
+        entries: page.items,
+        more: page.nextCursor !== null,
+        principals: page.principals,
+      }
     }
     default:
       throw new Error(`Not a data block: ${block.type}`)

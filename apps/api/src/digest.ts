@@ -2,17 +2,22 @@ import {
   attributeTypes,
   freshForMs,
   MAX_DIGEST_BYTES,
+  MAX_DIGEST_DOCUMENT_BYTES,
   richTextPlainText,
+  richTextToMarkdown,
   utf8ByteLength,
+  type ActivityEntry,
   type AggregateGroupKey,
   type Attribute,
   type Block,
   type BlockStatus,
+  type Comment,
   type Digest,
   type Item,
   type LinkedItem,
   type Measure,
   type MeasureValue,
+  type PrincipalRef,
   type RichTextDoc,
   type Subject,
 } from '@16bit/core'
@@ -39,11 +44,18 @@ import { readViewData, type ViewDataOptions } from './view-data.ts'
 //   "+N more" past the rows shown;
 // - a chart a small table: one row per group ("11 of 12"), or per day of a burndown;
 // - fields one line (inline) or one line per field (stacked);
+// - a document its attribute's Markdown, headings moved below the block's outline, cut at a line
+//   to 2 KiB (D101);
+// - comments one line each, oldest first, `- <name>, <date>: <markdown on one line>`, and
+//   activity one line per entry, newest first: a comment as that, a revision as
+//   `- <name>, <date>: Updated Stage: In QA; Points: 3 · <cause note>`; each line's text at most
+//   500 characters, and a line saying so when older ones are not shown;
 // - a block whose status is not `ok` one line saying so;
 // - a date past its attribute's `freshFor` gets " (stale)" (D69), by the snapshot's clock.
 //
 // Actors are their principal IDs, never names: the digest answers agents, who never read the
-// member list (ROLES.md, D80). Every name or label a hub admin wrote (attribute, option, block
+// member list (ROLES.md, D80). Comment and activity lines are the exception: their view data
+// names the principals in them (D106), and each line starts with that name. Every name or label a hub admin wrote (attribute, option, block
 // label, empty text) passes `label`, so none can break a line or start Markdown structure; text
 // blocks keep their lines, each with a leading marker escaped. Each block is one chunk; past
 // `MAX_DIGEST_BYTES` of UTF-8 the digest ends after the last whole chunk that fits, with
@@ -70,6 +82,9 @@ const MAX_TARGETS = 1000
 
 /** Longest text a value shows in one line; longer is cut with "…". */
 const MAX_VALUE_CHARS = 200
+
+/** Longest text a comment or activity line shows; the whole text is on the comments route. */
+const MAX_ENTRY_CHARS = 500
 
 interface HubRef {
   idPrefix: string
@@ -101,8 +116,8 @@ const escapeLead = (line: string) =>
   line.replace(/^(\s*)([#>|*+\-=~`_])/, '$1\\$2').replace(/^(\s*)(\d+)([.)])/, '$1$2\\$3')
 /** Any authored name or label, as it reaches the output: one line, no leading marker. */
 const label = (text: string) => escapeLead(oneLine(text))
-const clip = (text: string) =>
-  text.length > MAX_VALUE_CHARS ? `${text.slice(0, MAX_VALUE_CHARS - 1)}…` : text
+const clip = (text: string, max = MAX_VALUE_CHARS) =>
+  text.length > max ? `${text.slice(0, max - 1)}…` : text
 const cell = (text: string) => text.replace(/\|/g, '\\|')
 const quote = (id: string) => `"${id}"`
 const number = new Intl.NumberFormat('en')
@@ -344,6 +359,9 @@ const TYPE_NAMES: Record<string, string> = {
   number: 'Number',
   chart: 'Chart',
   fields: 'Fields',
+  document: 'Document',
+  comments: 'Comments',
+  activity: 'Activity',
 }
 
 /** How a status line names its block: its label, else its type and ID. */
@@ -374,6 +392,95 @@ function statusLine(block: Block, status: BlockStatus | undefined): string {
 }
 
 const heading = (level: number, text: string) => `${'#'.repeat(level)} ${oneLine(text)}`
+
+/**
+ * `markdown` cut after its last whole line within `maxBytes` of UTF-8, with a last line saying
+ * so; a code fence the cut leaves open is closed. A first line longer than that is cut inside.
+ */
+export function cutMarkdown(markdown: string, maxBytes: number = MAX_DIGEST_DOCUMENT_BYTES) {
+  if (utf8ByteLength(markdown) <= maxBytes) return markdown
+  const tail = `… (cut at ${String(maxBytes / 1024)} KiB)`
+  const lines: string[] = []
+  let fence: string | null = null
+  // Room for the closing fence and the tail after what is kept.
+  const fits = (extra: string, open: string | null) =>
+    utf8ByteLength([...lines, extra, ...(open ? [open] : []), tail].join('\n')) <= maxBytes
+  for (const line of markdown.split('\n')) {
+    const marker = /^(`{3,})/.exec(line)?.[1]
+    const next: string | null =
+      marker === undefined ? fence : fence === null ? marker : line === fence ? null : fence
+    if (!fits(line, next)) {
+      if (lines.length === 0) {
+        let cut = line
+        while (cut.length > 0 && !fits(`${cut}…`, null)) cut = cut.slice(0, -1)
+        if (cut.length > 0) lines.push(`${cut}…`)
+      }
+      break
+    }
+    lines.push(line)
+    fence = next
+  }
+  return [...lines, ...(fence ? [fence] : []), tail].join('\n')
+}
+
+/**
+ * A rich text document with its headings (levels 3 and 4) moved just below `outline`, so they
+ * nest in the page's: a level 3 heading under a section's `##` becomes `###`.
+ */
+function nested(doc: RichTextDoc, outline: number): RichTextDoc {
+  return {
+    ...doc,
+    content: doc.content.map((block) =>
+      block.type === 'heading'
+        ? ({
+            ...block,
+            attrs: { ...block.attrs, level: Math.min(6, outline + block.attrs.level - 2) },
+          } as typeof block)
+        : block,
+    ),
+  }
+}
+
+/** Whoever an entry names, by the names its block's view data carries (D106), else the ID. */
+const nameOf = (id: string, principals: readonly PrincipalRef[]) => {
+  const ref = principals.find((p) => p.id === id)
+  return ref ? label(ref.name) : id
+}
+
+/** `- <name>, <date>: <text>`, the text on one line and clipped. */
+const entryLine = (who: string, at: string, text: string, ctx: Context) =>
+  `- ${who}, ${instant(at, ctx.tz)}: ${clip(oneLine(text), MAX_ENTRY_CHARS)}`
+
+function commentLine(comment: Comment, principals: readonly PrincipalRef[], ctx: Context) {
+  const who = nameOf(comment.author, principals)
+  return entryLine(who, comment.createdAt, comment.markdown ?? 'Comment deleted', ctx)
+}
+
+const VERBS = { create: 'Created', update: 'Updated', delete: 'Deleted' } as const
+
+/** A revision as one line: what it did, the values it wrote, and its cause's note. */
+function revisionLine(
+  entry: Extract<ActivityEntry, { kind: 'revision' }>,
+  principals: readonly PrincipalRef[],
+  ctx: Context,
+) {
+  const parts: string[] = [VERBS[entry.op]]
+  const patch = entry.patch
+  if (patch && patch.op !== 'delete') {
+    // In the hub's attribute order; an attribute removed since, or one a create left empty,
+    // shows nothing.
+    const values = [...ctx.attributes.values()].flatMap((a) => {
+      if (!Object.hasOwn(patch.values, a.id)) return []
+      const value = patch.values[a.id]
+      if (patch.op === 'create' && isEmpty(value)) return []
+      return [`${label(a.name)}: ${valueText(a, value, ctx) ?? 'Empty'}`]
+    })
+    if (values.length > 0) parts.push(values.join('; '))
+  }
+  const note = entry.cause?.note
+  const text = parts.join(' ') + (note ? ` · ${note}` : '')
+  return entryLine(nameOf(entry.actor, principals), entry.at, text, ctx)
+}
 
 /** A data block's text, from its `ok` data. `outline` is the level of the heading above it. */
 function dataBlock(block: Block, status: BlockStatus | undefined, outline: number, ctx: Context) {
@@ -496,6 +603,37 @@ function dataBlock(block: Block, status: BlockStatus | undefined, outline: numbe
       return block.config.layout === 'inline'
         ? fields.join(' · ')
         : fields.map((f) => `- ${f}`).join('\n')
+    }
+    case 'document': {
+      if (data.kind !== 'item') break
+      if (!data.item) return `${blockName(block)}: no item matches.`
+      const value = data.item.values[block.config.attribute]
+      // `checkViewTree` made it a rich text attribute, so a value is a document.
+      const doc = value && typeof value === 'object' && !Array.isArray(value) ? value : null
+      const markdown = doc ? richTextToMarkdown(nested(doc, outline)).trim() : ''
+      return markdown ? cutMarkdown(markdown) : 'Empty.'
+    }
+    case 'comments': {
+      if (data.kind !== 'comments') break
+      if (!data.item) return `${blockName(block)}: no item matches.`
+      if (data.comments.length === 0) return 'No comments yet.'
+      if (data.more) lines.push('Older comments are not shown.')
+      lines.push(...data.comments.map((c) => commentLine(c, data.principals, ctx)))
+      return lines.join('\n')
+    }
+    case 'activity': {
+      if (data.kind !== 'activity') break
+      if (!data.item) return `${blockName(block)}: no item matches.`
+      if (data.entries.length === 0) return 'No activity yet.'
+      for (const entry of data.entries) {
+        lines.push(
+          entry.kind === 'comment'
+            ? commentLine(entry.comment, data.principals, ctx)
+            : revisionLine(entry, data.principals, ctx),
+        )
+      }
+      if (data.more) lines.push('Older activity is not shown.')
+      return lines.join('\n')
     }
     default:
       break

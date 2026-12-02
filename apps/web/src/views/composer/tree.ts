@@ -41,6 +41,9 @@ export const BLOCK_LABELS: Record<BlockTypeName, string> = {
   number: 'Number',
   chart: 'Chart',
   fields: 'Fields',
+  document: 'Document',
+  comments: 'Comments',
+  activity: 'Activity',
 }
 
 const isRecord = (v: unknown): v is Record<string, unknown> =>

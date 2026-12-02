@@ -85,6 +85,8 @@ export function shownItemIds(status: BlockStatus | undefined): string[] {
     case 'board':
       return data.columns.flatMap((c) => c.items.map((i) => i.id))
     case 'item':
+    case 'comments':
+    case 'activity':
       return data.item ? [data.item.id] : []
     default:
       return []

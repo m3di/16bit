@@ -1,8 +1,11 @@
 import type { BlockTypeName } from '@16bit/core'
 import type { Component } from 'vue'
 import BoardForm from './forms/BoardForm.vue'
+import ActivityForm from './forms/ActivityForm.vue'
 import ChartForm from './forms/ChartForm.vue'
 import ColumnsForm from './forms/ColumnsForm.vue'
+import CommentsForm from './forms/CommentsForm.vue'
+import DocumentForm from './forms/DocumentForm.vue'
 import FieldsForm from './forms/FieldsForm.vue'
 import HeadingForm from './forms/HeadingForm.vue'
 import ListForm from './forms/ListForm.vue'
@@ -28,6 +31,9 @@ export const BLOCK_FORMS: { readonly [T in BlockTypeName]: Component } = {
   number: NumberForm,
   chart: ChartForm,
   fields: FieldsForm,
+  document: DocumentForm,
+  comments: CommentsForm,
+  activity: ActivityForm,
 }
 
 export const blockForm = (type: BlockTypeName): Component | undefined =>

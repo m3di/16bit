@@ -532,6 +532,18 @@ export function rewriteTree(tree: ViewTree, folder: Rename, attribute: Rename): 
             fields: b.config.fields.map(attribute),
           },
         }
+      case 'document':
+        return {
+          ...b,
+          config: {
+            ...b.config,
+            binding: item(b.config.binding),
+            attribute: attribute(b.config.attribute),
+          },
+        }
+      case 'comments':
+      case 'activity':
+        return { ...b, config: { ...b.config, binding: item(b.config.binding) } } as Block
       default: {
         const never: never = b
         throw new Error(`no ID rewrite for block ${JSON.stringify(never)}`)
