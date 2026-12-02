@@ -39,7 +39,7 @@ import StaleFilter from './StaleFilter.vue'
 import { staleFilterChoices } from './freshness.ts'
 import { provideValueContext } from './context.ts'
 import { folderItemsOpener } from './folderItems.ts'
-import { folderColumns, ownItemCount, truncatedNote, useHub } from './useHub.ts'
+import { countLine, folderColumns, ownItemCount, truncatedNote, useHub } from './useHub.ts'
 import { useHubDirectory } from './useHubDirectory.ts'
 import { opensHubSettings } from '../home/hubSettings.ts'
 import { canWriteItems } from './newItem.ts'
@@ -280,13 +280,12 @@ const columns = computed(() =>
 // The table's "is stale" filter, for indexed dates with `freshFor` among the columns (D69).
 const staleChoices = computed(() => staleFilterChoices(columns.value))
 
-// The items directly in the open folder; for the hub, its total less its folders'.
-const countLine = computed(() => {
+// The items directly in the open folder (for the hub, its total less its folders'), or the
+// filtered total while the "is stale" filter is on.
+const countText = computed(() => {
   const f = folder.value
   const d = description.value
-  const count = f && d ? ownItemCount(d, f) : null
-  if (count === null) return ''
-  return `${new Intl.NumberFormat('en').format(count)} ${count === 1 ? 'item' : 'items'}`
+  return countLine(f && d ? ownItemCount(d, f) : null, list.value)
 })
 
 // The server caps the hub description. Say so rather than show a partial list as complete.
@@ -543,7 +542,7 @@ async function submitCreate(values: ItemValues) {
                 <h1 class="m-0 font-display text-page-title font-medium tracking-[-0.01em]">
                   {{ folder.name }}
                 </h1>
-                <span v-if="countLine" class="text-ink2" data-count>{{ countLine }}</span>
+                <span v-if="countText" class="text-ink2" data-count>{{ countText }}</span>
                 <span v-if="truncated" class="text-secondary text-ink3" data-truncated>{{
                   truncated
                 }}</span>

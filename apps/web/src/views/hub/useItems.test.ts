@@ -11,6 +11,7 @@ import {
 } from './fixtures.test-utils.ts'
 import { ApiRequestError } from '../../api/client.ts'
 import { resetWorkspaceStores } from '../../sync/store.ts'
+import { countLine } from './useHub.ts'
 import {
   canSort,
   inHub,
@@ -434,6 +435,22 @@ describe('useItems: sorting', () => {
     expect(s.notice.value).toBe(
       'The items could not be filtered. where: needs a freshFor. The items are shown as before.',
     )
+  })
+
+  it('counts the filtered total while the filter is on, and the folder total after (BLD-34)', async () => {
+    const api = fakeApi((call) =>
+      (call.body as { where?: unknown }).where
+        ? page([item('i1', 1), item('i2', 2)])
+        : page([item('i1', 1), item('i2', 2), item('i3', 3)]),
+    )
+    const s = useItems('w', () => 'BLD', api.fetchFn)
+    await s.openFolder('bld')
+    expect(countLine(3, s.list.value)).toBe('3 items')
+    await s.setFilter({ attribute: 'checked', op: 'is_stale' })
+    expect(s.list.value).toMatchObject({ state: 'ready', data: { total: 2 } })
+    expect(countLine(3, s.list.value)).toBe('2 items')
+    await s.setFilter(null)
+    expect(countLine(3, s.list.value)).toBe('3 items')
   })
 
   it('keeps the order on retry, and starts another folder in the default order', async () => {
