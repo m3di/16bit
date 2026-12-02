@@ -1,5 +1,6 @@
 import { readFile } from 'node:fs/promises'
 import {
+  defaultViewTree,
   HUB_TEMPLATE_FORMAT,
   hubDescriptionSchema,
   hubListEntrySchema,
@@ -12,6 +13,7 @@ import {
   expect,
   expectStatus,
   hubPath,
+  people,
   test,
   uniqueHubName,
   uniquePrefix,
@@ -134,6 +136,9 @@ test('a hub exported from its settings is imported from the dashboard, as a new 
     const exported = hubTemplateSchema.parse(JSON.parse(await readFile(file, 'utf8')))
     expect(exported.hub.name).toBe(sourceName)
     expect(exported.folders.map((f) => f.name)).toEqual(['Backlog'])
+    expect(download.suggestedFilename()).toBe(
+      `${exported.hub.idPrefix.toLowerCase()}-template.json`,
+    )
     await expect(page.locator('[data-settings-status]')).toHaveText(
       `Exported ${sourceName} as ${download.suggestedFilename()}.`,
     )
@@ -245,4 +250,103 @@ test('the template preview fits a phone screen', async ({ pageAs }) => {
   expect(box?.width ?? 0).toBeLessThanOrEqual(PHONE.width)
   const scrollWidth = await page.evaluate(() => document.documentElement.scrollWidth)
   expect(scrollWidth).toBeLessThanOrEqual(PHONE.width)
+})
+
+/** The source template with a folder nested under Backlog, a views-only folder and two views. */
+function nestedTemplate(name: string, idPrefix: string): HubTemplateInput {
+  const base = sourceTemplate(name, idPrefix)
+  return {
+    ...base,
+    folders: [
+      ...base.folders,
+      { id: 'sprint', parentId: 'backlog', name: 'Sprint 1', color: 'blue', attributes: [] },
+      { id: 'overview', parentId: 'src', name: 'Overview', color: 'grey', viewsOnly: true },
+    ],
+    views: [
+      { folderId: 'src', tree: defaultViewTree('src', { viewsOnly: false }) },
+      { folderId: 'overview', tree: defaultViewTree('overview', { viewsOnly: true }) },
+    ],
+  }
+}
+
+test('the preview shows nested and views-only folders and root views, and the hub keeps them', async ({
+  page,
+  as,
+}) => {
+  const owner = as('owner')
+  const dialog = await openFromTemplate(page)
+  await dialog.getByLabel('Template file').setInputFiles({
+    name: 'nested.json',
+    mimeType: 'application/json',
+    buffer: Buffer.from(JSON.stringify(nestedTemplate('Nested', uniquePrefix()), null, 2)),
+  })
+  const preview = dialog.getByRole('region', { name: 'What the hub starts with' })
+  await expect(preview).toContainText('3 folders, 2 attributes and 2 root views. No items.')
+  const folders = preview.locator('[data-template-folders] li')
+  await expect(folders).toHaveText(['Backlog', 'Sprint 1', /Overview\s+views only/])
+  // Sprint 1 sits under Backlog: it is indented further.
+  const backlogIndent = await folders.nth(0).evaluate((li) => getComputedStyle(li).paddingLeft)
+  const sprintIndent = await folders.nth(1).evaluate((li) => getComputedStyle(li).paddingLeft)
+  expect(parseFloat(sprintIndent)).toBeGreaterThan(parseFloat(backlogIndent))
+
+  const name = uniqueHubName('template nested')
+  await dialog.getByLabel('Name').fill(name)
+  const answer = page.waitForResponse(isImport)
+  await dialog.getByRole('button', { name: 'Create hub' }).click()
+  const response = await answer
+  expect(response.status()).toBe(201)
+  const hubId = hubListEntrySchema.parse(await response.json()).id
+  try {
+    await expect(page).toHaveURL(
+      new RegExp(`/w/${WS}/hubs/${encodeURIComponent(hubId)}/settings/general$`),
+    )
+    const { folders: created } = await describeHub(owner, hubId)
+    const byName = new Map(created.map((f) => [f.name, f]))
+    expect(byName.get('Backlog')?.parentId).toBe(hubId)
+    expect(byName.get('Sprint 1')?.parentId).toBe(byName.get('Backlog')?.id)
+    expect(byName.get('Overview')).toMatchObject({ parentId: hubId, viewsOnly: true })
+  } finally {
+    await cleanUp(() => removeHub(owner, hubId))
+  }
+})
+
+test('a hub viewer exports a template, and a member is not offered a new hub from it', async ({
+  pageAs,
+  as,
+}) => {
+  const owner = as('owner')
+  const prefix = uniquePrefix()
+  const sourceName = uniqueHubName('template viewer')
+  const seeded = await owner.post('/hubs/import', { template: sourceTemplate(sourceName, prefix) })
+  await expectStatus(seeded, 201)
+  const hubId = hubListEntrySchema.parse(await seeded.json()).id
+  try {
+    await expectStatus(
+      await owner.put(`/hubs/${hubId}/grants/${people.leo.id}`, { hubRole: 'viewer' }),
+      200,
+    )
+    const page = await pageAs('leo')
+    await page.goto(`${hubPath(hubId)}/settings/general`)
+    const section = page.getByRole('region', { name: 'Template', exact: true })
+    const downloaded = page.waitForEvent('download')
+    await section.getByRole('button', { name: 'Export template' }).click()
+    const download = await downloaded
+    expect(download.suggestedFilename()).toBe(`${prefix.toLowerCase()}-template.json`)
+    const exported = hubTemplateSchema.parse(
+      JSON.parse(await readFile(await download.path(), 'utf8')),
+    )
+    expect(exported.hub).toMatchObject({ name: sourceName, idPrefix: prefix })
+    await expect(page.locator('[data-settings-status]')).toHaveText(
+      `Exported ${sourceName} as ${download.suggestedFilename()}.`,
+    )
+
+    // A member may not create hubs (hub.create), so there is no New hub to import into.
+    await page.goto('/')
+    await expect(workspaceSection(page)).toBeVisible()
+    await expect(
+      workspaceSection(page).getByRole('button', { name: `New hub in ${WS_NAME}` }),
+    ).toHaveCount(0)
+  } finally {
+    await cleanUp(() => removeHub(owner, hubId))
+  }
 })
