@@ -11,6 +11,7 @@ import {
   isStaleValue,
   freshForChange,
   staleFilterChoices,
+  staleDetail,
   staleLabel,
 } from './freshness.ts'
 import StaleFilter from './StaleFilter.vue'
@@ -129,6 +130,8 @@ describe('Fresh for fields', () => {
     expect(durationText(2 * HOUR)).toBe('2 hours')
     expect(durationText(60_000)).toBe('1 minute')
     expect(staleLabel(checked)).toBe('Stale: older than 2 hours')
+    expect(staleLabel(plain)).toBe('Stale')
+    expect(staleDetail(plain)).toBe('')
   })
 })
 
@@ -148,7 +151,9 @@ describe('stale flag', () => {
     expect(stale).toContain('data-stale')
     expect(stale).toContain('bg-warning')
     expect(stale).toContain('Stale')
-    expect(stale).toContain('title="Stale: older than 2 hours"')
+    // The detail is in an sr-only span, not a title that keyboard and touch readers never see.
+    expect(stale).toMatch(/<span class="sr-only" data-stale-detail[^>]*>: older than 2 hours</)
+    expect(stale).not.toContain('title=')
     const fresh = await ssr(ValueCell, { attribute: checked, value: recent })
     expect(fresh).not.toContain('data-stale')
     // Without freshFor, never.
@@ -186,7 +191,9 @@ describe('is stale filter', () => {
 
   it('lists "All items" and one choice per attribute, with the rule under the chosen one', async () => {
     const all = await ssr(StaleFilter, { choices: [checked, due], where: null })
-    expect(all).toContain('Show')
+    // The label is inline: the select's own label for screen readers, "Show" beside it on screen.
+    expect(all).toMatch(/<label[^>]*class="sr-only"[^>]*>Show<\/label>/)
+    expect(all).toMatch(/<span aria-hidden="true"[^>]*>Show<\/span>/)
     expect(all).toContain('All items')
     expect(all).toContain('Stale Checked')
     expect(all).toContain('Stale Due')

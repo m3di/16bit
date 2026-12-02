@@ -537,7 +537,7 @@ async function submitCreate(values: ItemValues) {
             />
           </template>
           <template v-else-if="folder && hub.state === 'ready'">
-            <div class="flex flex-wrap items-end justify-between gap-3">
+            <div class="flex flex-wrap items-start justify-between gap-3">
               <div class="flex min-w-0 flex-col gap-1">
                 <h1 class="m-0 font-display text-page-title font-medium tracking-[-0.01em]">
                   {{ folder.name }}
@@ -547,17 +547,29 @@ async function submitCreate(values: ItemValues) {
                   truncated
                 }}</span>
               </div>
-              <span v-if="readOnly" class="text-secondary text-ink3" data-read-only
-                >You can view the items in this hub but not add or change them.</span
-              >
-              <BaseButton
-                v-else-if="canWrite"
-                variant="primary"
-                :disabled="list.state !== 'ready'"
-                data-new-item-button
-                @click="startCreate()"
-                ><template #icon><PlusGlyph /></template>New item</BaseButton
-              >
+              <!-- The "is stale" filter sits before "New item" in the title row (BLD-33), so a
+                folder with a fresh-for date gets no extra row above the table. The row is
+                top-aligned, so the filter's hint growing this side never moves the folder name. -->
+              <div class="flex min-w-0 flex-wrap items-start gap-3">
+                <StaleFilter
+                  v-if="staleChoices.length > 0"
+                  :choices="staleChoices"
+                  :where="items.where.value"
+                  :disabled="list.state !== 'ready'"
+                  @change="items.setFilter($event)"
+                />
+                <span v-if="readOnly" class="text-secondary text-ink3" data-read-only
+                  >You can view the items in this hub but not add or change them.</span
+                >
+                <BaseButton
+                  v-else-if="canWrite"
+                  variant="primary"
+                  :disabled="list.state !== 'ready'"
+                  data-new-item-button
+                  @click="startCreate()"
+                  ><template #icon><PlusGlyph /></template>New item</BaseButton
+                >
+              </div>
             </div>
 
             <FormNotice v-if="notice" data-notice>
@@ -568,14 +580,6 @@ async function submitCreate(values: ItemValues) {
                 >
               </template>
             </FormNotice>
-
-            <StaleFilter
-              v-if="staleChoices.length > 0"
-              :choices="staleChoices"
-              :where="items.where.value"
-              :disabled="list.state !== 'ready'"
-              @change="items.setFilter($event)"
-            />
 
             <ItemsBlock
               :folder-name="folder.name"
