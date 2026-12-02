@@ -17,3 +17,5 @@ test-results/
 e2e/.auth/
 # Team stack backups (key hashes, sessions) and the issues team:seed fetched (D89).
 backups/
+# A pnpm store left in a checkout by an earlier containerised install.
+.pnpm-store/

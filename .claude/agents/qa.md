@@ -16,7 +16,7 @@ Before starting, read `CLAUDE.md`, `docs/WORKFLOW.md`, and the task's acceptance
 
 When verifying a pull request:
 
-1. Check out the branch in its worktree. Read CI's results for the full suite and Playwright; locally run at most the specs you touch, one at a time, with `--project chromium` against a running `pnpm dev`, and any other local check in the Node 26 container ("Keep local runs light" in `CLAUDE.md`).
+1. Check out the branch in its worktree. Read CI's results for the full suite and Playwright. On the maintainer's host, Playwright runs in CI only, even a single spec: push and read the result. Run any other local check in the Node 26 container ("Keep local runs light" in `CLAUDE.md`).
 2. Go through the acceptance criteria one by one and try to break each: empty input, invalid values, stale versions, a second writer, narrow screens.
 3. If the change is user-visible, add or extend a Playwright test in `e2e` that covers it, push it to the same branch, and confirm it passes in CI.
 4. Post one comment prefixed `**[qa]**` listing each criterion as passed or failed, with steps to reproduce any failure.
