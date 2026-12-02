@@ -217,9 +217,14 @@ describe('neighbours (D67)', () => {
     const out = await read(member, 'a', '?direction=out')
     expect(listed(out)).toEqual(['0:a', '1:b', '1:c', '1:d'])
     expect(out.hidden).toBe(1)
+    // Edges are every link between listed nodes, whichever way it points (to be confirmed by
+    // the maintainer at merge, #352): c -> a is listed though the walk went out.
+    expect(edges(out)).toEqual(['a-dep-b', 'a-dep-c', 'a-rel-d', 'c-dep-a'])
     const into = await read(member, 'a', '?direction=in')
     expect(listed(into)).toEqual(['0:a', '1:c', '1:g'])
     expect(into.hidden).toBe(1)
+    // And a -> c is listed though the walk went in.
+    expect(edges(into)).toEqual(['a-dep-c', 'c-dep-a', 'g-rel-a'])
     // b has no readable item linking to it but a, and one hidden one, x2.
     const intoB = await read(member, 'b', '?direction=in')
     expect(listed(intoB)).toEqual(['0:b', '1:a'])
@@ -322,13 +327,37 @@ describe('neighbours (D67)', () => {
     const counts = await appDb.transaction().execute(async (trx) => {
       await sql`SELECT set_config('app.workspace_id', 'w1', true),
                        set_config('app.principal_id', 'mem', true)`.execute(trx)
-      const { rows } = await sql<{ x1: number; a: number }>`
+      const { rows } = await sql<{ x1: number; a: number; xr: number }>`
         SELECT hidden_neighbours(ARRAY['x1', 'x2'], true, true, NULL, 10) AS x1,
-               hidden_neighbours(ARRAY['a'], true, true, NULL, 10) AS a
+               hidden_neighbours(ARRAY['a'], true, true, NULL, 10) AS a,
+               -- xr is an attribute of hub x, which mem can't read: it follows nothing.
+               hidden_neighbours(ARRAY['a'], false, true, ARRAY['xr'], 10) AS xr
       `.execute(trx)
       return rows[0]
     })
-    expect(counts).toEqual({ x1: 0, a: 1 })
+    expect(counts).toEqual({ x1: 0, a: 1, xr: 0 })
+  })
+
+  it('runs hidden_neighbours as its owner with a pinned search_path, and PUBLIC cannot call it', async () => {
+    const { rows } = await sql<{
+      prosecdef: boolean
+      proconfig: string[]
+      public_exec: boolean
+      app_exec: boolean
+    }>`
+      SELECT prosecdef, proconfig,
+             has_function_privilege('public', oid, 'EXECUTE') AS public_exec,
+             has_function_privilege('sixteenbit_app', oid, 'EXECUTE') AS app_exec
+      FROM pg_proc WHERE proname = 'hidden_neighbours'
+    `.execute(db)
+    expect(rows).toEqual([
+      {
+        prosecdef: true,
+        proconfig: ['search_path=public, pg_temp'],
+        public_exec: false,
+        app_exec: true,
+      },
+    ])
   })
 })
 

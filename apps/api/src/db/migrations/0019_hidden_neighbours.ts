@@ -10,7 +10,8 @@ import { sql, type Kysely } from 'kysely'
 //   asked about an item the caller can't see (it would count nothing).
 // - `p_out` follows the items' own relation values, `p_in` links to them, both may be set; a
 //   reached item is counted once whichever way it was reached.
-// - `p_attributes` null follows every relation; otherwise only those attributes.
+// - `p_attributes` null follows every relation; otherwise only those of them the caller can
+//   read, so a hidden hub's attribute follows nothing (the API refuses those first anyway).
 // - A link to an item that is gone can't exist (`link`'s foreign keys cascade), so every
 //   reached ID is an item.
 //
@@ -31,14 +32,19 @@ export async function up(db: Kysely<unknown>): Promise<void> {
         WHERE s.workspace_id = rls_workspace() AND s.id = ANY (p_items)
           AND s.hub_id = ANY (hubs.ids)
       ),
+      followed AS (
+        SELECT a.id FROM attribute a, hubs
+        WHERE a.workspace_id = rls_workspace() AND a.id = ANY (p_attributes)
+          AND a.hub_id = ANY (hubs.ids)
+      ),
       reached AS (
         SELECT l.to_item AS id FROM link l JOIN src ON l.from_item = src.id
         WHERE p_out AND l.workspace_id = rls_workspace()
-          AND (p_attributes IS NULL OR l.attribute_id = ANY (p_attributes))
+          AND (p_attributes IS NULL OR l.attribute_id IN (SELECT id FROM followed))
         UNION
         SELECT l.from_item FROM link l JOIN src ON l.to_item = src.id
         WHERE p_in AND l.workspace_id = rls_workspace()
-          AND (p_attributes IS NULL OR l.attribute_id = ANY (p_attributes))
+          AND (p_attributes IS NULL OR l.attribute_id IN (SELECT id FROM followed))
       )
       SELECT count(*)::int FROM (
         SELECT 1 FROM reached r

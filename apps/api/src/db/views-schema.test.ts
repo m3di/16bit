@@ -156,6 +156,7 @@ describe('0016_views up, down and up again', () => {
       '0016_views',
       '0017_item_index_hub',
       '0018_external_login',
+      '0019_hidden_neighbours',
     ])
     expect(await guard()).not.toEqual(guard0009)
     expect(await folderUpdateGrant()).toEqual([...grant0009, 'opens_on_folder_id'].sort())
@@ -192,6 +193,7 @@ describe('0016_views up, down and up again', () => {
       '0016_views',
       '0017_item_index_hub',
       '0018_external_login',
+      '0019_hidden_neighbours',
     ])
     expect(await guard()).not.toEqual(guard0009)
     await editorStillGuarded()
