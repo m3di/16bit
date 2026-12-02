@@ -15,6 +15,7 @@ import ComposerPreview from '../composer/ComposerPreview.vue'
 import OutlineNode from '../composer/OutlineNode.vue'
 import { provideOutlineFocus } from '../composer/outline-focus.ts'
 import {
+  addableTypes,
   BLOCK_LABELS,
   childTypes,
   composerSchema,
@@ -167,7 +168,7 @@ const addTarget = computed(() => {
 })
 const addable = computed(() =>
   addTarget.value
-    ? childTypes(addTarget.value.type).map((t) => ({ value: t, label: BLOCK_LABELS[t] }))
+    ? addableTypes(addTarget.value.type).map((t) => ({ value: t, label: BLOCK_LABELS[t] }))
     : [],
 )
 const addType = ref<string>('')

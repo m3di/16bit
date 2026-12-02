@@ -127,6 +127,17 @@ export const locate = (root: DraftBlock, id: string): Located | null =>
 export const childTypes = (parent: BlockTypeName): readonly BlockTypeName[] =>
   BLOCK_TYPES[parent].children
 
+/**
+ * Types core knows that the composer doesn't offer yet: the M6 blocks have no renderer until
+ * M6-10, so main never offers a block it can't show. A stored view holding one still renders
+ * its data states (DataBlockStates). M6-10 empties this set once it registers their components.
+ */
+export const NOT_OFFERED: ReadonlySet<BlockTypeName> = new Set(['document', 'comments', 'activity'])
+
+/** The types the composer's add list offers inside `parent`. */
+export const addableTypes = (parent: BlockTypeName): readonly BlockTypeName[] =>
+  childTypes(parent).filter((t) => !NOT_OFFERED.has(t))
+
 /** A new ID unique in the tree: `list`, then `list-2`, `list-3`… */
 export function newId(root: DraftBlock, type: BlockTypeName): string {
   const used = new Set(walk(root).map((l) => l.block.id))
