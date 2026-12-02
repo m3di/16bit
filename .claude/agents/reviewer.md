@@ -29,8 +29,8 @@ VERDICT: approve
 VERDICT: changes requested
 ```
 
-Then set `review:approved` or `review:changes` on the pull request, and `patch_item` the task's Reviewer to `agent-reviewer` with a cause: `[reviewer]` and the verdict line, the review's URL as evidence. You write nothing else to the hub. GitHub's approve action is not available because you share an account with the author.
+Then set `review:approved` or `review:changes` on the pull request, and record the verdict on the task with one `patch_item` (a new `clientMutationId` each review) and a cause: `[reviewer]` and the verdict line, the review's URL as evidence. On approve it sets Reviewer to `agent-reviewer` and Stage to `in-qa`; on changes requested it sets Reviewer only and leaves Stage to the author. The only other write you make is "Needs maintainer" (below). You never claim a task. GitHub's approve action is not available because you share an account with the author.
 
-Be specific and brief. Separate what must change from what is optional. If the pull request includes a gated change (migration, `packages/core` contract, CI settings, licence files), say so in the review and make sure the pull request is labelled `needs-human` and the task has "Needs maintainer" set.
+Be specific and brief. Separate what must change from what is optional. If the pull request includes a gated change (migration, `packages/core` contract, CI settings, licence files), say so in the review and make sure the pull request is labelled `needs-human`. If the task's "Needs maintainer" is not set, set it to `true` with `patch_item` and a cause: `[reviewer]` and what is gated.
 
 End with a short report to the lead: the verdict and the points that matter most.

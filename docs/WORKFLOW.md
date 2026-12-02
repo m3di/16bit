@@ -110,9 +110,9 @@ One run of `/sprint` is one pass through this loop.
 2. **Answer and unblock.** Route addressed questions. If something needs the maintainer, set "Needs maintainer" on the task with the question as the cause note, label the pull request `needs-human` if there is one, and tell the maintainer. An expired claim (Claimed at shown as stale) on a task in progress means its agent stopped: find out why before dispatching it again.
 3. **Advance pull requests.**
    - Open and unreviewed with green CI: dispatch `reviewer`.
-   - Changes requested: dispatch the author role to address them.
-   - Approved: dispatch `qa`, or apply `qa:not-needed` for changes with no user-visible behaviour.
-   - Approved, QA passed, CI green, not gated: merge (in `lead` mode) or ask the maintainer (in `human` mode). Squash merge. Delete the branch and worktree. Set the task's Stage to `done`, with the merge as the cause.
+   - Changes requested, or sent back by QA: dispatch the author role to address them. It claims the task again first (step 2 of "What a subagent does with a task").
+   - Approved: the reviewer has set Stage to `in-qa`. Dispatch `qa`, or apply `qa:not-needed` for changes with no user-visible behaviour; such a task goes from `in-qa` straight to `done` when the lead merges it.
+   - Approved, QA passed or not needed, CI green, not gated: merge (in `lead` mode) or ask the maintainer (in `human` mode). Squash merge. Delete the branch and worktree. Set the task's Stage to `done`, with the merge as the cause.
 4. **Start new work.** Pick ready tasks (Stage `todo`, every "Depends on" done, unclaimed or claim expired), up to the parallel limit, choosing ones that touch different parts of the tree. Dispatch each to its role with the task's item ID (`issue-206`), and nothing else it can read from the hub.
 5. **Report and back up.** Give the maintainer a short status: what moved, what is blocked, what is next. The hub's history, with each write's cause, is the record. Run `pnpm team:backup` from the main checkout at the end of the pass (D89).
 
@@ -132,13 +132,15 @@ The lead gives you a task's item ID (`issue-206`). You reach the hub only throug
 6. Comment on the pull request with anything another role needs to know.
 7. Return a short report to the lead: pull request number, what was done, what is uncertain.
 
-Reviewer and QA work on a task that is already in review: they don't claim it. The reviewer sets Reviewer to `agent-reviewer` with its verdict as the cause; QA moves Stage back to `in-progress` when it fails a criterion.
+When review asks for changes or QA sends the task back, the author starts again at step 2: it claims the task again (`claim_item`) and sets Stage to `in-progress` before working, then repeats step 5 when it pushes the fix.
+
+Reviewer and QA don't claim tasks. The reviewer records each verdict in one `patch_item` with the verdict line as the cause: on approve, Reviewer to `agent-reviewer` and Stage to `in-qa`; on changes requested, Reviewer only. Its one other write is "Needs maintainer" `true` with a `[reviewer]` cause, when the pull request is gated and the flag is not set. QA moves Stage back to `in-progress` when it fails a criterion.
 
 If the task turns out to need a gated change, stop, explain on the pull request (or in your report when there is none), set "Needs maintainer" on the task with the reason as the cause, label the pull request `needs-human`, and report back.
 
 ## Review
 
-The reviewer reads the diff against the issue's acceptance criteria and the docs. It posts one review comment ending in a verdict line, `VERDICT: approve` or `VERDICT: changes requested`, with numbered points, and sets the matching label on the pull request. In the hub it sets the task's Reviewer to `agent-reviewer`, with the verdict line as the cause and the review's URL as evidence. GitHub's approve button cannot be used, because the reviewer and the author share an account.
+The reviewer reads the diff against the issue's acceptance criteria and the docs. It posts one review comment ending in a verdict line, `VERDICT: approve` or `VERDICT: changes requested`, with numbered points, and sets the matching label on the pull request. In the hub it records the verdict as "What a subagent does with a task" says (on approve, Stage moves to `in-qa`), with the verdict line as the cause and the review's URL as evidence. GitHub's approve button cannot be used, because the reviewer and the author share an account.
 
 The reviewer checks, in order: does it do what the issue asks, is it tested, does it respect `docs/DECISIONS.md`, is it the simplest thing that works, is anything unsafe.
 
