@@ -21,6 +21,7 @@ import { checkHub, ownGrant } from './access.ts'
 import type { CommentTable, Database } from './db/database.ts'
 import { workspaceSeq } from './db/scope.ts'
 import { decodeCursor, encodeCursor, enforce, HttpError, notFound, sqlState } from './http.ts'
+import type { WriteContext } from './item-writes.ts'
 import { checkCause, getItem, REVISION_CHANNEL } from './items.ts'
 import { principalRefs } from './principal-refs.ts'
 
@@ -42,19 +43,13 @@ import { principalRefs } from './principal-refs.ts'
 type Trx = Transaction<Database>
 type CommentRow = Selectable<CommentTable>
 
-/** Runs `fn` in a new transaction in the caller's scope (row-level security). */
-export type Run = <R>(fn: (trx: Trx) => Promise<R>) => Promise<R>
-
-export interface CommentContext {
-  run: Run
-  workspaceId: string
-  principal: Subject
-}
-
 /** The last entry's `seq`. */
 const seqCursorSchema = z.tuple([z.int().min(1)])
 
 const deleted = () => new HttpError('deleted', 'This comment was deleted')
+
+const mutationIdReused = () =>
+  new HttpError('mutation_id_reused', 'This clientMutationId was already used for another comment')
 
 /** Thrown when a create's mutation ID was taken while it waited: its first attempt committed. */
 class CommentReplayed extends Error {}
@@ -171,7 +166,7 @@ async function writeResult(
  */
 async function lockForWrite(
   trx: Trx,
-  ctx: CommentContext,
+  ctx: WriteContext,
   hubId: string,
   itemId: string,
   decide: (hubGrant: Awaited<ReturnType<typeof ownGrant>>) => ReturnType<typeof can>,
@@ -289,7 +284,7 @@ export async function listComments(
  */
 async function replayCreate(
   trx: Trx,
-  ctx: CommentContext,
+  ctx: WriteContext,
   itemId: string,
   clientMutationId: string,
   body: CommentBody,
@@ -306,22 +301,18 @@ async function replayCreate(
     row.body === null ||
     row.edited_at !== null ||
     isDeepStrictEqual(row.body, JSON.parse(JSON.stringify(body)))
-  if (row.item_id !== itemId || !sameBody) {
-    throw new HttpError(
-      'mutation_id_reused',
-      'This clientMutationId was already used for another comment',
-    )
-  }
+  if (row.item_id !== itemId || !sameBody) throw mutationIdReused()
   return writeResult(trx, ctx.workspaceId, row)
 }
 
 /**
  * `POST /items/:itemId/comments` (201): commenter and up (`comment.create`). With a
  * `clientMutationId`, a retry answers as the first attempt did, with the comment as it is now,
- * and writes nothing (D59, D93).
+ * and writes nothing (D59, D93). Once that comment was edited or deleted, any body replays it
+ * (`replayCreate`). An ID whose comment the caller can no longer read is 422 `mutation_id_reused`.
  */
 export async function createComment(
-  ctx: CommentContext,
+  ctx: WriteContext,
   itemId: string,
   input: { body: CommentBody; clientMutationId?: string | undefined },
 ): Promise<CommentWriteResult> {
@@ -392,8 +383,9 @@ export async function createComment(
     if (!(error instanceof CommentReplayed) || clientMutationId === undefined) throw error
     // The first attempt committed while this one waited: answer as it did, in a new transaction.
     const first = await ctx.run((trx) => replayCreate(trx, ctx, itemId, clientMutationId, body))
-    // It is in a hub the caller can no longer read.
-    if (!first) throw notFound('Item')
+    // The ID is taken by a comment the caller can no longer read: one in a hub it lost, which
+    // can't be this item's, as the item was readable when the insert ran. Not this item's 404.
+    if (!first) throw mutationIdReused()
     return first
   }
 }
@@ -405,7 +397,7 @@ export async function createComment(
  * `seq`, removed ones are deleted.
  */
 export function editComment(
-  ctx: CommentContext,
+  ctx: WriteContext,
   commentId: string,
   body: CommentBody,
 ): Promise<CommentWriteResult> {
@@ -472,13 +464,13 @@ export function editComment(
  * `DELETE /comments/:commentId` (204): its author, commenter and up, or a hub admin
  * (`comment.delete`). The comment stays as a tombstone in its place (D94): no body, `deletedAt`,
  * `deletedBy`, and `cause` kept as the reason. Its mentions and reactions are deleted in the same
- * transaction. A tombstone is 409 `deleted`. Answers the delete's `seq`.
+ * transaction. A tombstone is 409 `deleted`.
  */
 export function deleteComment(
-  ctx: CommentContext,
+  ctx: WriteContext,
   commentId: string,
   cause: ItemCause | undefined,
-): Promise<{ seq: number }> {
+): Promise<void> {
   const { workspaceId, principal } = ctx
   return ctx.run(async (trx) => {
     const current = await readComment(trx, workspaceId, commentId)
@@ -521,7 +513,6 @@ export function deleteComment(
       .where('comment_id', '=', commentId)
       .execute()
     await notifyChange(trx, workspaceId, seq)
-    return { seq }
   })
 }
 
@@ -533,7 +524,7 @@ export function deleteComment(
  * sends no NOTIFY. A tombstone is 409 `deleted`. Answers the comment as it is now.
  */
 export function setReaction(
-  ctx: CommentContext,
+  ctx: WriteContext,
   commentId: string,
   kind: ReactionKind,
   on: boolean,

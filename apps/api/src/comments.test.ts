@@ -345,6 +345,59 @@ describe('POST /items/:itemId/comments', () => {
     ).toHaveLength(1)
   })
 
+  // #371's review: an edited or deleted comment no longer holds the body it was created with, so
+  // a retry is compared by item only and answers the comment as it is now, whatever its body.
+  it('replays an edited or deleted comment for any body, and still refuses another item', async () => {
+    await item('i1')
+    await item('i2')
+    const edited = '6f1c1f4e-1111-4a4a-8b8b-000000000003'
+    const first = await comment('cm', 'i1', 'Once', edited)
+    const patched = await as('cm', 'PATCH', `/comments/${first.comment.id}`, { body: 'Edited' })
+    expect(patched.statusCode, patched.body).toBe(200)
+    const again = await comment('cm', 'i1', 'Something else', edited)
+    expect(again.comment).toEqual(commentWriteResultSchema.parse(patched.json()).comment)
+
+    const gone = '6f1c1f4e-1111-4a4a-8b8b-000000000004'
+    const second = await comment('cm', 'i1', 'Twice', gone)
+    const del = await as('cm', 'DELETE', `/comments/${second.comment.id}`)
+    expect(del.statusCode, del.body).toBe(204)
+    const tomb = await comment('cm', 'i1', 'Twice, then more', gone)
+    expect(tomb.comment).toMatchObject({ id: second.comment.id, body: null, deletedBy: 'cm' })
+    expect(await db.selectFrom('comment').select('id').execute()).toHaveLength(2)
+
+    for (const id of [edited, gone]) {
+      const res = await as('cm', 'POST', '/items/i2/comments', {
+        body: 'Once',
+        clientMutationId: id,
+      })
+      expect(res.statusCode).toBe(422)
+      expect(res.json()).toMatchObject({ error: 'mutation_id_reused' })
+    }
+  })
+
+  // #371's review: the first comment is in a hub the caller lost, so its replay finds nothing;
+  // the insert meets the ID in the unique index all the same. 422, not a 404 for a readable item.
+  it('refuses an ID first used in a hub the caller can no longer read with 422', async () => {
+    await item('i1')
+    await item('x1', 'x')
+    await db
+      .insertInto('hub_grant')
+      .values({ workspace_id: WS, hub_id: 'x', principal_id: 'cm', hub_role: 'commenter' })
+      .execute()
+    const id = '6f1c1f4e-1111-4a4a-8b8b-000000000005'
+    await comment('cm', 'x1', 'In x', id)
+    await db
+      .deleteFrom('hub_grant')
+      .where('hub_id', '=', 'x')
+      .where('principal_id', '=', 'cm')
+      .execute()
+
+    const res = await as('cm', 'POST', '/items/i1/comments', { body: 'In x', clientMutationId: id })
+    expect(res.statusCode, res.body).toBe(422)
+    expect(res.json()).toMatchObject({ error: 'mutation_id_reused' })
+    expect(await db.selectFrom('comment').select('item_id').execute()).toEqual([{ item_id: 'x1' }])
+  })
+
   it('sends the revision NOTIFY with its seq', async () => {
     await item('i1')
     const listener = new pg.Client({ connectionString: ownerUrl })
@@ -584,17 +637,27 @@ describe('DELETE /comments/:commentId', () => {
 })
 
 describe('GET /items/:itemId names its principals (D106)', () => {
-  it('names the actor values and updatedBy, for a person and an agent', async () => {
-    await item('i1', 'h', { who: ['ed', 'rm'] })
+  it('names the actor values and updatedBy, for a person and an agent, by ID and by key', async () => {
+    const created = await as('own', 'POST', '/items', {
+      id: 'i1',
+      folderId: 'h',
+      externalKey: 'gh/1',
+      values: { title: 'i1', who: ['ed', 'rm'] },
+    })
+    expect(created.statusCode, created.body).toBe(201)
     expect((await as('own', 'DELETE', '/members/rm')).statusCode).toBe(204)
     for (const who of ['vw', 'agent'] as const) {
-      const res = await as(who, 'GET', '/items/i1')
-      expect(res.statusCode).toBe(200)
-      expect(itemReadSchema.parse(res.json()).principals).toEqual([
-        { id: 'ed', name: 'Editor', kind: 'user' },
-        { id: 'own', name: 'Owner', kind: 'user' },
-        { id: 'rm', name: 'Leaver', kind: 'user' },
-      ])
+      for (const url of ['/items/i1', `/hubs/h/items/by-key/${encodeURIComponent('gh/1')}`]) {
+        const res = await as(who, 'GET', url)
+        expect(res.statusCode, `${who} ${url}`).toBe(200)
+        const read = itemReadSchema.parse(res.json())
+        expect(read.id).toBe('i1')
+        expect(read.principals).toEqual([
+          { id: 'ed', name: 'Editor', kind: 'user' },
+          { id: 'own', name: 'Owner', kind: 'user' },
+          { id: 'rm', name: 'Leaver', kind: 'user' },
+        ])
+      }
     }
   })
 })
