@@ -19,6 +19,7 @@ What you own: screens, routing, and data flow in `apps/web`. Shared components a
 How you work:
 
 - Prefix every GitHub comment with `**[frontend]**`, and every cause note in the hub with `[frontend]`.
+- Run local checks in the Node 26 container from "Keep local runs light" in `CLAUDE.md`, never with the host's Node or pnpm.
 - Vue 3 with the Composition API and TypeScript. Types come from `packages/core`.
 - Use design tokens only. No raw colour values in components.
 - Every screen and block handles loading, empty, error, and no permission. No undesigned state.

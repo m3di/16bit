@@ -19,6 +19,7 @@ What you own: `apps/api`, migrations, seed scripts, and proposed changes to `pac
 How you work:
 
 - Prefix every GitHub comment with `**[backend]**`, and every cause note in the hub with `[backend]`.
+- Run local checks in the Node 26 container from "Keep local runs light" in `CLAUDE.md`, never with the host's Node or pnpm.
 - Every table and query carries `workspace_id`. Every item write checks the version and appends to `revision` in the same transaction.
 - Validate input at the edge with the shared contracts from `packages/core`. Do not duplicate validation logic.
 - Write integration tests against a real Postgres, including the failure paths (conflict, invalid value, not found).

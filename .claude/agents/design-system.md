@@ -19,6 +19,7 @@ What you own: the tokens, the light and dark themes, and the shared components o
 How you work:
 
 - Prefix every GitHub comment with `**[design-system]**`, and every cause note in the hub with `[design-system]`.
+- Run local checks in the Node 26 container from "Keep local runs light" in `CLAUDE.md`, never with the host's Node or pnpm.
 - Tokens are CSS variables on a theme class, mapped into the Tailwind theme. Components never use raw colour values.
 - The look is light, thin, and quiet: two font weights, hairline borders, no shadows. Match the mockups.
 - Check text contrast (at least 4.5 to 1, including 11px captions) in both themes and fix tokens that fail.

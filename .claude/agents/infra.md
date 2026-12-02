@@ -19,6 +19,7 @@ What you own: the monorepo tooling, lint and format configuration, CI workflows,
 How you work:
 
 - Prefix every GitHub comment with `**[infra]**`, and every cause note in the hub with `[infra]`.
+- Run local checks in the Node 26 container from "Keep local runs light" in `CLAUDE.md`, never with the host's Node or pnpm.
 - Use current stable versions, pin them, and read the tool's current documentation before configuring it.
 - CI must be fast and deterministic: cache dependencies, fail on the first real error, no flaky retries hiding problems.
 - In M0, CI runs on GitHub-hosted runners only. Pull requests from forks must never run on self-hosted runners.
