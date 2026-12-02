@@ -186,7 +186,11 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
   const notice = ref<string | null>(null)
 
   let generation = 0
-  /** Reads the list, every page (oldest first), into the store. Keeps the list on a reread. */
+  /**
+   * Reads the list, every page (oldest first), into the store. Keeps the list on a reread.
+   * Known limit: it stops after `MAX_PAGES` pages (5,000 comments), which would leave out the
+   * newest; far past D75's sizes.
+   */
   async function load() {
     const gen = ++generation
     const first = state.value !== 'ready'
