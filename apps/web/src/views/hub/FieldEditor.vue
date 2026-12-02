@@ -7,13 +7,16 @@ import {
   BaseSelect,
   CheckboxField,
   FormNotice,
+  StatusDot,
   ValueState,
 } from '../../ui/index.ts'
+import { serverNow } from '../../sync/server-clock.ts'
 import ActorEditor from './ActorEditor.vue'
 import MultiSelectEditor from './MultiSelectEditor.vue'
 import RelationEditor from './RelationEditor.vue'
 import { listValue } from './relations.ts'
 import RichTextField from './RichTextField.vue'
+import { freshForOf, isStaleValue, staleLabel } from './freshness.ts'
 import { incomingNote, quoted, richTextExcerpt, useFieldDraft } from './field-draft.ts'
 import { formatValue, fromInput, hasOwnEditor, toInput } from './values.ts'
 
@@ -118,6 +121,10 @@ function quote(v: ItemValues[string]): string | null {
 const refusedQuote = computed(() => (refused ? quote(refused.value) : null))
 
 const list = computed(() => listValue(value))
+// The stored value past its `freshFor` by the server's clock (D69); not the draft being typed.
+const stale = computed(
+  () => freshForOf(attribute) !== null && isStaleValue(attribute, value, serverNow()),
+)
 const readOnlyHint = 'You can view this but not change it.'
 
 const label = computed(() => (required ? `${attribute.name} (required)` : attribute.name))
@@ -242,6 +249,7 @@ function onToggle(checked: boolean) {
     @change="commit"
     @keydown.enter="onEnter"
   />
+  <StatusDot v-if="stale" tone="warning" :label="staleLabel(attribute)" data-stale />
   <!-- Rich text keeps its own draft and shows its own note, in RichTextField. -->
   <FormNotice v-if="incoming" tone="info" data-changed-while-editing>
     {{ incomingNote(incoming, incoming.value) }}

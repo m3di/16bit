@@ -1,7 +1,9 @@
 import type { Attribute, ItemValues } from '@16bit/core'
 import { h, type FunctionalComponent, type VNodeChild } from 'vue'
-import { ChipList, PaletteChip, UrlLink } from '../../ui/index.ts'
+import { serverNow } from '../../sync/server-clock.ts'
+import { ChipList, PaletteChip, StatusDot, UrlLink } from '../../ui/index.ts'
 import ActorValue from './ActorValue.vue'
+import { freshForOf, isStaleValue, staleLabel } from './freshness.ts'
 import { listValue } from './relations.ts'
 import RelationValue from './RelationValue.vue'
 import { formatValue, selectedOption } from './values.ts'
@@ -10,6 +12,11 @@ export interface ValueCellProps {
   /** Missing when the column has no attribute; the cell is then empty. */
   attribute: Attribute | undefined
   value: ItemValues[string] | undefined
+  /**
+   * Flag a date past its `freshFor` (D69). Off for past values, such as a history entry: only a
+   * current value can be stale.
+   */
+  flagStale?: boolean
 }
 
 /** Lists in a 36px row show this many entries and a "+N" count. */
@@ -23,6 +30,7 @@ const CELL_LIMIT = 2
 export const ValueCell: FunctionalComponent<ValueCellProps> = ({
   attribute,
   value,
+  flagStale = true,
 }): VNodeChild => {
   // Empty cells stay blank, as for every other type, rather than repeating "Empty" down a column.
   if (
@@ -59,6 +67,26 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
       })
     case 'auto_id':
       return h('span', { class: 'font-mono text-secondary' }, formatValue(attribute, value))
+    case 'date': {
+      const text = formatValue(attribute, value)
+      // Only a date with `freshFor` reads the clock, so other tables never re-render on its tick.
+      if (
+        !flagStale ||
+        freshForOf(attribute) === null ||
+        !isStaleValue(attribute, value, serverNow())
+      ) {
+        return text
+      }
+      return h('span', { class: 'inline-flex min-w-0 items-center gap-2' }, [
+        h('span', { class: 'truncate' }, text),
+        h(StatusDot, {
+          tone: 'warning',
+          label: 'Stale',
+          title: staleLabel(attribute),
+          'data-stale': '',
+        }),
+      ])
+    }
     case 'rich_text': {
       // Rich text in a row is its plain text on one line.
       const text = formatValue(attribute, value)
@@ -71,4 +99,4 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
     }
   }
 }
-ValueCell.props = ['attribute', 'value']
+ValueCell.props = ['attribute', 'value', 'flagStale']

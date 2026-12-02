@@ -419,6 +419,23 @@ describe('useItems: sorting', () => {
     expect(rowsOf(s).map((r) => r.id)).toEqual(['i1'])
   })
 
+  it('says a refused filter could not be applied, and keeps the rows unfiltered (D69)', async () => {
+    const api = fakeApi((call) =>
+      (call.body as { where?: unknown }).where
+        ? json({ error: 'invalid_request', message: 'where: needs a freshFor' }, 400)
+        : page([item('i1', 1)]),
+    )
+    const s = useItems('w', () => 'BLD', api.fetchFn)
+    await s.openFolder('bld')
+    await s.setFilter({ attribute: 'checked', op: 'is_stale' })
+    expect(s.where.value).toBeNull()
+    expect(s.list.value).toMatchObject({ state: 'ready', data: { sorting: false, where: null } })
+    expect(rowsOf(s).map((r) => r.id)).toEqual(['i1'])
+    expect(s.notice.value).toBe(
+      'The items could not be filtered. where: needs a freshFor. The items are shown as before.',
+    )
+  })
+
   it('keeps the order on retry, and starts another folder in the default order', async () => {
     const api = fakeApi(() => page([item('i1', 1)]))
     const s = useItems('w', () => 'BLD', api.fetchFn)

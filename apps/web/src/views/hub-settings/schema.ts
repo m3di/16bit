@@ -13,6 +13,7 @@ import {
 } from '@16bit/core'
 import { ATTRIBUTE_TYPE_INFO, optionErrors } from '../../ui/index.ts'
 import { folderTree, type FolderEntry } from '../hub/useHub.ts'
+import { buildFreshFor, durationText, freshForOf, type FreshForDraft } from '../hub/freshness.ts'
 
 // Pure rules for hub settings, folders and attributes: who may change them, what a folder may
 // move under, what blocks a delete, and the create body for each attribute type.
@@ -207,6 +208,8 @@ export interface AttributeDraft {
   multiple: boolean
   /** date. */
   includeTime: boolean
+  /** date: how long a value stays fresh (D69). A blank amount is none. */
+  freshFor: FreshForDraft
   /** number. */
   numberFormat: NumberFormat
   currency: string
@@ -224,6 +227,7 @@ export function emptyDraft(hubId: string): AttributeDraft {
     options: [],
     multiple: false,
     includeTime: false,
+    freshFor: { amount: '', unit: 'hours' },
     numberFormat: 'plain',
     currency: '',
     prefix: '',
@@ -231,7 +235,8 @@ export function emptyDraft(hubId: string): AttributeDraft {
   }
 }
 
-export type DraftField = 'name' | 'type' | 'options' | 'currency' | 'prefix' | 'targetHubId'
+export type DraftField =
+  'name' | 'type' | 'options' | 'currency' | 'prefix' | 'targetHubId' | 'freshFor'
 
 export type DraftResult =
   { ok: true; body: CreateAttribute } | { ok: false; errors: Partial<Record<DraftField, string>> }
@@ -242,8 +247,12 @@ function configFor(draft: AttributeDraft, hubId: string): Record<string, unknown
       return draft.numberFormat === 'currency'
         ? { format: 'currency', currency: draft.currency.trim().toUpperCase() }
         : { format: draft.numberFormat }
-    case 'date':
-      return { includeTime: draft.includeTime }
+    case 'date': {
+      const fresh = buildFreshFor(draft.freshFor)
+      return fresh.ok && fresh.value
+        ? { includeTime: draft.includeTime, freshFor: fresh.value }
+        : { includeTime: draft.includeTime }
+    }
     case 'select':
     case 'multi_select':
       return {
@@ -289,6 +298,10 @@ export function buildCreateAttribute(draft: AttributeDraft, hubId: string): Draf
     }
   }
   if (draft.type === 'relation' && !draft.targetHubId) errors.targetHubId = 'Choose a hub.'
+  if (draft.type === 'date') {
+    const fresh = buildFreshFor(draft.freshFor)
+    if (!fresh.ok) errors.freshFor = fresh.message
+  }
   if (Object.keys(errors).length > 0 || !draft.type) return { ok: false, errors }
 
   const parsed = createAttributeSchema.safeParse({
@@ -312,8 +325,11 @@ export function configSummary(attribute: Attribute, hubName: (id: string) => str
         : attribute.config.format === 'percent'
           ? 'Percent'
           : 'Plain number'
-    case 'date':
-      return attribute.config.includeTime ? 'Date and time' : 'Date only'
+    case 'date': {
+      const kind = attribute.config.includeTime ? 'Date and time' : 'Date only'
+      const fresh = freshForOf(attribute)
+      return fresh === null ? kind : `${kind}, fresh for ${durationText(fresh)}`
+    }
     case 'actor':
       return attribute.config.multiple ? 'Several people or agents' : 'One person or agent'
     case 'auto_id':

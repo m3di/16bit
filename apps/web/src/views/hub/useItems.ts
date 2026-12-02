@@ -635,15 +635,21 @@ export function useItems(
       data.sorting = false
       sort.value = data.sort
       where.value = data.where
+      const filtered = JSON.stringify(next.where) !== JSON.stringify(data.where)
       const reason = refusedSort(error)
         ? 'This column can no longer be sorted; reload the page to see the current columns.'
-        : `The items could not be shown in that order. ${sentence(error.message)}`
-      say(`${reason} The items are shown in the previous order.`, true)
+        : filtered
+          ? `The items could not be filtered. ${sentence(error.message)}`
+          : `The items could not be shown in that order. ${sentence(error.message)}`
+      say(
+        `${reason} The items are shown ${filtered ? 'as before' : 'in the previous order'}.`,
+        true,
+      )
     }
   }
 
   const setSort = (next: SortKey | null) => requery({ sort: next, where: where.value })
-  /** Filters the rows. The folder view has no filter controls yet; the rows follow D61 already. */
+  /** Filters the rows (the table's "is stale" filter, D69); the rows follow D61. */
   const setFilter = (next: Filter | null) => requery({ sort: sort.value, where: next })
 
   /** Reads one window the table needs, in the order the rows are in. */
