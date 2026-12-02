@@ -10,7 +10,7 @@ import {
   SettingsSection,
 } from '../../ui/index.ts'
 import { createCommitter } from '../workspace/members.ts'
-import { GENERAL_READ_ONLY, itemTotal, titleChoices } from './access.ts'
+import { descriptionChoices, GENERAL_READ_ONLY, itemTotal, titleChoices } from './access.ts'
 import { settingsTree } from './schema.ts'
 import type { HubSettings } from './useHubSettings.ts'
 
@@ -62,6 +62,11 @@ const committer = createCommitter<string>((field, value) => {
   } else if (field === 'opensOn') {
     const id = value === hub.value.id ? null : value
     if (id !== (hub.value.opensOnFolderId ?? null)) void model.updateHub({ opensOnFolderId: id })
+  } else if (field === 'description') {
+    const id = value === '' ? null : value
+    if (id !== (hub.value.descriptionAttributeId ?? null)) {
+      void model.updateHub({ descriptionAttributeId: id })
+    }
   } else {
     const id = value === '' ? null : value
     if (id !== hub.value.titleAttributeId) void model.updateHub({ titleAttributeId: id })
@@ -108,6 +113,33 @@ const titleHint = computed(() =>
   choices.value.length === 0
     ? 'The hub has no text attribute yet. Add one under Attributes to title its items.'
     : 'Items are titled with this text attribute in links, the relation picker and their page.',
+)
+
+// The description attribute (D101, Q9): one rich text attribute the item page shows as its
+// Description, beside the title.
+const descriptionAttr = ref(hub.value.descriptionAttributeId ?? '')
+watch(
+  () => hub.value.descriptionAttributeId,
+  (saved) => {
+    descriptionAttr.value = saved ?? ''
+  },
+)
+function onDescription(value: string) {
+  descriptionAttr.value = value
+  committer.choose('description', value)
+}
+const richChoices = computed(() => descriptionChoices(description))
+const descriptionOptions = computed(() => [
+  { value: '', label: 'None: rich text shows as fields' },
+  ...richChoices.value.map((a) => ({ value: a.id, label: a.name })),
+])
+const descriptionName = computed(
+  () => description.attributes.find((a) => a.id === hub.value.descriptionAttributeId)?.name ?? '',
+)
+const descriptionHint = computed(() =>
+  richChoices.value.length === 0
+    ? 'The hub has no rich text attribute yet. Add one under Attributes to give items a description.'
+    : 'The item page shows this rich text attribute as the Description, above the comments.',
 )
 
 // The folder the hub opens on (D76): the hub root, or any folder of it. Views-only folders such
@@ -188,6 +220,15 @@ const saveState = computed(() =>
           @update:model-value="onTitle"
           @blur="committer.flush('title')"
         />
+        <BaseSelect
+          :model-value="descriptionAttr"
+          label="Description attribute"
+          :options="descriptionOptions"
+          :hint="descriptionHint"
+          data-description-attribute
+          @update:model-value="onDescription"
+          @blur="committer.flush('description')"
+        />
       </template>
 
       <div v-else class="flex flex-col gap-4" data-general-read-only>
@@ -200,6 +241,10 @@ const saveState = computed(() =>
         <div class="flex flex-col gap-1">
           <span class="text-secondary text-ink3">Item title</span>
           <span>{{ titleName || 'None: items show their ID only' }}</span>
+        </div>
+        <div class="flex flex-col gap-1" data-description-read-only>
+          <span class="text-secondary text-ink3">Description attribute</span>
+          <span>{{ descriptionName || 'None: rich text shows as fields' }}</span>
         </div>
       </div>
 

@@ -69,9 +69,17 @@ const CONFLICT = {
  */
 export type HubChange = Partial<Pick<Hub, 'name' | 'color' | 'titleAttributeId'>> & {
   opensOnFolderId?: string | null
+  /** The description attribute (D101). `null` clears it, which the hub shows as left out. */
+  descriptionAttributeId?: string | null
 }
 type HubField = keyof HubChange
-const HUB_FIELDS: readonly HubField[] = ['name', 'color', 'titleAttributeId', 'opensOnFolderId']
+const HUB_FIELDS: readonly HubField[] = [
+  'name',
+  'color',
+  'titleAttributeId',
+  'descriptionAttributeId',
+  'opensOnFolderId',
+]
 
 /** Why a hub write or delete was refused, in words. */
 export function hubRefusal(error: ApiRequestError, what: 'change' | 'delete'): string {
@@ -359,6 +367,9 @@ export function useHubSettings(
       d.attributes = d.attributes.filter((a) => a.id !== attribute.id)
       d.folderAttributes = d.folderAttributes.filter((fa) => fa.attributeId !== attribute.id)
       if (d.hub.titleAttributeId === attribute.id) d.hub = { ...d.hub, titleAttributeId: null }
+      // The server clears the description too when its attribute goes (D101).
+      if (d.hub.descriptionAttributeId === attribute.id)
+        setHubFields({ descriptionAttributeId: null })
       // Detaching moved the versions of the folders that showed it: read them again.
       void load({ keep: true })
     }
@@ -384,11 +395,15 @@ export function useHubSettings(
   function setHubFields(change: HubChange) {
     const d = data()
     if (!d) return
-    const { opensOnFolderId, ...rest } = change
+    const { opensOnFolderId, descriptionAttributeId, ...rest } = change
     const next = { ...d.hub, ...rest }
     if ('opensOnFolderId' in change) {
       if (opensOnFolderId) next.opensOnFolderId = opensOnFolderId
       else delete next.opensOnFolderId
+    }
+    if ('descriptionAttributeId' in change) {
+      if (descriptionAttributeId) next.descriptionAttributeId = descriptionAttributeId
+      else delete next.descriptionAttributeId
     }
     d.hub = next
   }

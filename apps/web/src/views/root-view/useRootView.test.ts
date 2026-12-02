@@ -24,7 +24,7 @@ type Listeners = { [K in keyof StoreEvents]: StoreEvents[K][] }
 /** A store with no feed whose events the test sends, and `noteRead` and holds recorded. */
 function testStore() {
   const base = createWorkspaceStore('w', null)
-  const listeners: Listeners = { change: [], hub: [], accessLost: [], resync: [] }
+  const listeners: Listeners = { change: [], hub: [], accessLost: [], resync: [], comment: [] }
   const noteRead = vi.fn()
   /** Hubs held now, once per hold. */
   const held: string[] = []

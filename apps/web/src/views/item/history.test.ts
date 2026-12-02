@@ -98,29 +98,48 @@ describe('evidenceLink', () => {
   })
 })
 
+/** An activity page of revisions only, as `include=revisions` answers (D99). */
+const act = (body: { items: RevisionEntry[]; nextCursor: string | null }) =>
+  json({
+    items: body.items.map((e) => ({ kind: 'revision', ...e })),
+    nextCursor: body.nextCursor,
+    seq: 99,
+    principals: [{ id: 'p1', name: 'Sara', kind: 'user' }],
+  })
+
 describe('useHistory', () => {
   it('reads the first page newest first', async () => {
     const api = fakeApi(() =>
-      json({ items: [rev(4, 1, { op: 'create', folderId: 'b', values: {} })], nextCursor: null }),
+      act({ items: [rev(4, 1, { op: 'create', folderId: 'b', values: {} })], nextCursor: null }),
     )
     const h = useHistory('w', 'i1', api.fetchFn)
     await h.load()
-    expect(api.calls[0]?.path).toBe('/v1/workspaces/w/items/i1/revisions?limit=50')
+    expect(api.calls[0]?.path).toBe('/v1/workspaces/w/items/i1/activity?limit=50&include=revisions')
     expect(h.list.value).toMatchObject({ state: 'ready', data: { nextCursor: null } })
     expect(h.newestVersion()).toBe(1)
+  })
+
+  it('names the principals the activity page names', async () => {
+    const api = fakeApi(() =>
+      act({ items: [rev(4, 1, { op: 'create', folderId: 'b', values: {} })], nextCursor: null }),
+    )
+    const named = vi.fn()
+    const h = useHistory('w', 'i1', api.fetchFn, () => null, named)
+    await h.load()
+    expect(named).toHaveBeenCalledWith([{ id: 'p1', name: 'Sara', kind: 'user' }])
   })
 
   it('loads older pages with the cursor and skips entries it already has', async () => {
     const api = fakeApi((call) =>
       call.path.includes('cursor=c1')
-        ? json({
+        ? act({
             items: [
               rev(7, 2, { op: 'update', values: {} }),
               rev(4, 1, { op: 'create', folderId: 'b', values: {} }),
             ],
             nextCursor: null,
           })
-        : json({
+        : act({
             items: [
               rev(9, 3, { op: 'update', values: {} }),
               rev(7, 2, { op: 'update', values: {} }),
@@ -141,7 +160,7 @@ describe('useHistory', () => {
     const api = fakeApi(() =>
       fail
         ? json({ error: 'internal', message: 'Down' }, 500)
-        : json({ items: [rev(9, 3, { op: 'update', values: {} })], nextCursor: 'c1' }),
+        : act({ items: [rev(9, 3, { op: 'update', values: {} })], nextCursor: 'c1' }),
     )
     const h = useHistory('w', 'i1', api.fetchFn)
     await h.load()
@@ -154,7 +173,7 @@ describe('useHistory', () => {
   it('puts newer entries on top after the item changed', async () => {
     let newest = 7
     const api = fakeApi(() =>
-      json({
+      act({
         items: [
           ...(newest > 7 ? [rev(12, 3, { op: 'update', values: {} })] : []),
           rev(7, 2, { op: 'update', values: {} }),
@@ -176,7 +195,7 @@ describe('useHistory', () => {
     const api = fakeApi(() =>
       fail
         ? json({ error: 'internal', message: 'Down' }, 500)
-        : json({ items: [rev(7, 2, { op: 'update', values: {} })], nextCursor: null }),
+        : act({ items: [rev(7, 2, { op: 'update', values: {} })], nextCursor: null }),
     )
     const h = useHistory('w', 'i1', api.fetchFn)
     await h.load()
@@ -195,7 +214,7 @@ describe('useHistory', () => {
   })
 
   const page = (seqs: number[], nextCursor: string | null = null) =>
-    json({ items: seqs.map((seq) => rev(seq, seq, { op: 'update', values: {} })), nextCursor })
+    act({ items: seqs.map((seq) => rev(seq, seq, { op: 'update', values: {} })), nextCursor })
   const seqsOf = (h: ReturnType<typeof useHistory>) =>
     h.list.value.state === 'ready' ? h.list.value.data.entries.map((e) => e.seq) : null
 

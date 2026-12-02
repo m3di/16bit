@@ -28,7 +28,9 @@ import {
   pageState,
   type PageState,
 } from './item-page.ts'
+import ItemComments from './ItemComments.vue'
 import { useBacklinks } from './useBacklinks.ts'
+import { commentAccess, useComments } from './useComments.ts'
 import { useHistory } from './useHistory.ts'
 
 const { workspaceId, itemId } = defineProps<{ workspaceId: string; itemId: string }>()
@@ -44,8 +46,15 @@ const hubId = computed(() => (located.value.state === 'ready' ? located.value.da
 const hubLoad = computed(() => (hubId.value ? directory.get(hubId.value) : null))
 const description = computed(() => (hubLoad.value?.state === 'ready' ? hubLoad.value.data : null))
 
+const principals = usePrincipals(
+  workspaceId,
+  () => (session.me.value.state === 'ready' ? session.me.value.data : null),
+  fetchFn,
+)
 const items = useItems(workspaceId, () => description.value?.hub.idPrefix ?? '', fetchFn, {
   list: false,
+  // The item read names its actor values' principals and `updatedBy` (D106).
+  onPrincipals: principals.remember,
 })
 // Feed events about the item's hub (D58): a schema change is read again in place; a lost grant
 // shows the no-permission state.
@@ -58,16 +67,41 @@ const live = useLiveHub(
   // Item changes move the sidebar's folder counts. The read is awaited: one at a time.
   (id) => directory.refresh(id),
 )
-const principals = usePrincipals(
-  workspaceId,
-  () => (session.me.value.state === 'ready' ? session.me.value.data : null),
-  fetchFn,
-)
 const backlinks = useBacklinks(workspaceId, itemId, fetchFn)
 // The page's version of the item, read only after setup (`page` is declared below).
-const history = useHistory(workspaceId, itemId, fetchFn, () =>
-  page.value.state === 'ready' ? page.value.item.version : null,
+const history = useHistory(
+  workspaceId,
+  itemId,
+  fetchFn,
+  () => (page.value.state === 'ready' ? page.value.item.version : null),
+  principals.remember,
 )
+
+// Comments (M6-08): what the reader may do follows their hub role (D95).
+const access = computed(() =>
+  commentAccess(
+    session.me.value.state === 'ready' ? session.me.value.data : undefined,
+    workspaceId,
+    description.value?.hubRole,
+  ),
+)
+const comments = useComments(workspaceId, itemId, {
+  store: items.store,
+  fetchFn,
+  hubId: () => hubId.value,
+  remember: principals.remember,
+  isNamed: (id) => principals.actor(id).known,
+  me: () => access.value?.me ?? null,
+})
+// The `@` picker (Q5): the workspace's people, and the agents this page has met on the item
+// (its comments, actor values and history). A hub's whole agent list stays with hub admins.
+const mentionCandidates = computed(() => {
+  const out = new Map(principals.choices.value.map((a) => [a.id, a]))
+  for (const a of principals.named.values()) {
+    if (a.kind === 'agent' && !out.has(a.id)) out.set(a.id, a)
+  }
+  return [...out.values()]
+})
 
 provideValueContext({
   workspaceId,
@@ -115,6 +149,7 @@ watch(
     shown.value = true
     void backlinks.load()
     void history.load()
+    void comments.load()
   },
   { immediate: true },
 )
@@ -250,7 +285,16 @@ watch(
             @retry-history="history.load()"
             @more-history="history.loadMore()"
             @refresh-history="history.refresh()"
-          />
+          >
+            <template #comments>
+              <ItemComments
+                :comments="comments"
+                :access="access"
+                :principals="principals.refs.value"
+                :candidates="mentionCandidates"
+              />
+            </template>
+          </ItemBody>
         </template>
       </ItemState>
     </main>

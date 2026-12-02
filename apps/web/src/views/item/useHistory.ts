@@ -1,4 +1,10 @@
-import { DEFAULT_PAGE_LIMIT, revisionPageSchema, type RevisionEntry } from '@16bit/core'
+import {
+  activityPageSchema,
+  DEFAULT_PAGE_LIMIT,
+  type ActivityPage,
+  type PrincipalRef,
+  type RevisionEntry,
+} from '@16bit/core'
 import { ref } from 'vue'
 import { asRequestError, getJson, type ApiRequestError, type Fetch } from '../../api/client.ts'
 import type { Load } from '../home/useDashboard.ts'
@@ -14,8 +20,21 @@ export interface HistoryList {
   refreshError: ApiRequestError | null
 }
 
+/** The revisions of an activity page, as `/revisions` gives them (it asks for nothing else). */
+function revisionsOf(page: ActivityPage): { items: RevisionEntry[]; nextCursor: string | null } {
+  const items: RevisionEntry[] = []
+  for (const entry of page.items) {
+    // A revision entry is a RevisionEntry with `kind`, which the history ignores.
+    if (entry.kind === 'revision') items.push(entry)
+  }
+  return { items, nextCursor: page.nextCursor }
+}
+
 /**
- * An item's history (`GET /items/:itemId/revisions`), newest first, page by page. `refresh`
+ * An item's history from its activity (`GET /items/:itemId/activity?include=revisions`, D99),
+ * newest first, page by page. Comments have their own section on the page, so only revisions
+ * are asked for; the page's `principals` (D106) go to `onPrincipals`, so agents and removed
+ * members who changed the item are named. `refresh`
  * reads the first page again after the item changed and puts the new entries on top.
  *
  * `version` is the item's version as the page shows it. `catchUp` refreshes when the history is
@@ -27,12 +46,18 @@ export function useHistory(
   itemId: string,
   fetchFn: Fetch = (...args) => fetch(...args),
   version: () => number | null = () => null,
+  onPrincipals: (refs: readonly PrincipalRef[]) => void = () => undefined,
 ) {
   const list = ref<Load<HistoryList>>({ state: 'loading' })
   const path = (cursor: string | null) => {
-    const query = new URLSearchParams({ limit: String(DEFAULT_PAGE_LIMIT) })
+    const query = new URLSearchParams({ limit: String(DEFAULT_PAGE_LIMIT), include: 'revisions' })
     if (cursor) query.set('cursor', cursor)
-    return `/v1/workspaces/${encodeURIComponent(workspaceId)}/items/${encodeURIComponent(itemId)}/revisions?${query.toString()}`
+    return `/v1/workspaces/${encodeURIComponent(workspaceId)}/items/${encodeURIComponent(itemId)}/activity?${query.toString()}`
+  }
+  async function read(cursor: string | null) {
+    const page = await getJson(path(cursor), activityPageSchema, fetchFn)
+    onPrincipals(page.principals)
+    return revisionsOf(page)
   }
   let generation = 0
   let refreshing: Promise<void> | null = null
@@ -48,7 +73,7 @@ export function useHistory(
     const gen = ++generation
     list.value = { state: 'loading' }
     try {
-      const page = await getJson(path(null), revisionPageSchema, fetchFn)
+      const page = await read(null)
       if (gen !== generation) return
       list.value = {
         state: 'ready',
@@ -75,7 +100,7 @@ export function useHistory(
     data.more = true
     data.moreError = null
     try {
-      const page = await getJson(path(data.nextCursor), revisionPageSchema, fetchFn)
+      const page = await read(data.nextCursor)
       if (gen !== generation) return
       const known = new Set(data.entries.map((e) => e.seq))
       data.entries.push(...page.items.filter((e) => !known.has(e.seq)))
@@ -98,7 +123,7 @@ export function useHistory(
     if (current.state !== 'ready') return
     const data = current.data
     try {
-      const page = await getJson(path(null), revisionPageSchema, fetchFn)
+      const page = await read(null)
       if (gen !== generation) return
       data.refreshError = null
       const newest = data.entries[0]?.seq ?? 0

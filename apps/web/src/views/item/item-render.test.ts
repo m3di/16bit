@@ -1,4 +1,12 @@
-import type { Backlink, HubDescription, Item, RevisionEntry, RevisionPatch } from '@16bit/core'
+import type {
+  Backlink,
+  Comment,
+  HubDescription,
+  Item,
+  PrincipalRef,
+  RevisionEntry,
+  RevisionPatch,
+} from '@16bit/core'
 import { createSSRApp, defineComponent, h, type Component } from 'vue'
 import { createMemoryHistory, createRouter } from 'vue-router'
 import { renderToString } from 'vue/server-renderer'
@@ -15,6 +23,9 @@ import ItemState from './ItemState.vue'
 import { itemPageLink, type PageState } from './item-page.ts'
 import type { BacklinkList } from './useBacklinks.ts'
 import type { HistoryList } from './useHistory.ts'
+import { createWorkspaceStore } from '../../sync/store.ts'
+import ItemComments from './ItemComments.vue'
+import { useComments, type CommentAccess, type CommentListState } from './useComments.ts'
 
 // The item page (#119), rendered on the server.
 
@@ -45,7 +56,15 @@ function context(): ValueContext {
   }
 }
 
-async function render(c: Component, props: Record<string, unknown>, slot?: () => unknown) {
+function render(c: Component, props: Record<string, unknown>, slot?: () => unknown) {
+  return renderWith(c, slot ? { default: slot } : undefined, props)
+}
+
+async function renderWith(
+  c: Component,
+  slots: Record<string, () => unknown> | undefined,
+  props: Record<string, unknown>,
+) {
   const router = createRouter({
     history: createMemoryHistory(),
     routes: [
@@ -61,7 +80,7 @@ async function render(c: Component, props: Record<string, unknown>, slot?: () =>
   const Host = defineComponent({
     setup() {
       provideValueContext(context())
-      return () => h(c, props, slot ? { default: slot } : undefined)
+      return () => h(c, props, slots)
     },
   })
   const app = createSSRApp(Host)
@@ -109,10 +128,10 @@ const readyLinks = (entries: Backlink[] = [], hidden = 0, nextCursor: string | n
     data: { entries, hidden, nextCursor, more: false, moreError: null },
   }) as Load<BacklinkList>
 
-function body(overrides: Record<string, unknown> = {}) {
+function body(overrides: Record<string, unknown> = {}, comments?: () => unknown) {
   const shown = (overrides['item'] as Item | undefined) ?? item('i1', 12, { title: 'Ship it' })
   const hub = (overrides['hub'] as HubDescription | undefined) ?? titled
-  return render(ItemBody, {
+  return renderWith(ItemBody, comments ? { comments } : undefined, {
     workspaceId: 'w',
     item: shown,
     hub,
@@ -194,6 +213,134 @@ describe('ItemBody', () => {
   it('says so when the folder has no fields', async () => {
     const html = await body({ columns: [] })
     expect(html).toContain('This folder has no fields yet.')
+  })
+
+  it('puts the fields in Details, beside the comments (Q9)', async () => {
+    const html = await body({}, () => h('div', { 'data-test-comments': '' }))
+    expect(html).toMatch(/<aside aria-label="Details"[\s\S]*data-details[\s\S]*Title \(required\)/)
+    expect(html.indexOf('data-test-comments')).toBeLessThan(html.indexOf('aria-label="Details"'))
+    expect(html).not.toContain('data-description')
+  })
+
+  const notes = {
+    ...description.attributes[0],
+    id: 'notes',
+    name: 'Notes',
+    type: 'rich_text',
+    config: {},
+  } as HubDescription['attributes'][number]
+  const withNotes = (descriptionAttributeId?: string): HubDescription => ({
+    ...titled,
+    hub: { ...titled.hub, ...(descriptionAttributeId ? { descriptionAttributeId } : {}) },
+    attributes: [...titled.attributes, notes],
+    folderAttributes: [
+      ...titled.folderAttributes,
+      {
+        workspaceId: 'w',
+        hubId: 'bld',
+        folderId: 'bld',
+        attributeId: 'notes',
+        position: 3,
+        required: false,
+      },
+    ],
+  })
+
+  it('shows the hub’s description attribute as the Description, not among the fields (D101)', async () => {
+    const html = await body({ hub: withNotes('notes') }, () =>
+      h('div', { 'data-test-comments': '' }),
+    )
+    expect(html).toMatch(/<section[^>]*data-description[\s\S]*<h2[^>]*>Description<\/h2>/)
+    const details = html.slice(html.indexOf('aria-label="Details"'))
+    expect(text(details)).not.toContain('Notes')
+    // The description comes before the comments, both outside Details.
+    expect(html.indexOf('data-description')).toBeLessThan(html.indexOf('data-test-comments'))
+  })
+
+  it('keeps rich text as a field when the hub has no description attribute', async () => {
+    const html = await body({ hub: withNotes() })
+    expect(html).not.toContain('data-description')
+    expect(text(html.slice(html.indexOf('aria-label="Details"')))).toContain('Notes')
+  })
+})
+
+describe('ItemComments', () => {
+  const comment = (id: string, author: string, over: Partial<Comment> = {}): Comment => ({
+    id,
+    itemId: 'i1',
+    hubId: 'bld',
+    seq: 4,
+    author,
+    body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: id }] }] },
+    markdown: id,
+    createdAt: '2026-12-01T10:00:00.000Z',
+    reactions: [{ kind: 'agree', by: ['p2'] }],
+    ...over,
+  })
+  const principals: PrincipalRef[] = [
+    { id: 'p1', name: 'Sara', kind: 'user' },
+    { id: 'agent-qa', name: 'qa', kind: 'agent' },
+  ]
+  const access = (over: Partial<CommentAccess> = {}): CommentAccess => ({
+    me: 'p1',
+    comment: true,
+    react: true,
+    edit: (c) => c.author === 'p1',
+    remove: (c) => c.author === 'p1',
+    ...over,
+  })
+  function comments(list: Comment[], state: CommentListState = 'ready') {
+    const store = createWorkspaceStore('w')
+    for (const c of list) store.applyComment(c, 9)
+    const c = useComments('w', 'i1', { store, fetchFn: fakeApi(() => json({})).fetchFn })
+    c.state.value = state
+    return c
+  }
+  const show = (list: Comment[], a: CommentAccess | null, state: CommentListState = 'ready') =>
+    render(ItemComments, {
+      comments: comments(list, state),
+      access: a,
+      principals,
+      candidates: [],
+    })
+
+  it('names an agent author with the Agent tag from principals (Q14)', async () => {
+    const html = await show([comment('c1', 'agent-qa')], access())
+    expect(html).toContain('aria-label="Comment by qa"')
+    expect(text(html)).toContain('qa Agent')
+  })
+
+  it('gives a commenter reaction buttons and a menu on their own comments only', async () => {
+    const html = await show([comment('c1', 'p1'), comment('c2', 'agent-qa')], access())
+    expect(html).toMatch(/<button[^>]*aria-pressed="false"[^>]*data-reaction-pill/)
+    expect(html).toContain('aria-label="Actions for the comment by Sara"')
+    expect(html).not.toContain('aria-label="Actions for the comment by qa"')
+  })
+
+  it('gives a viewer no composer and no reaction buttons, with a note saying why', async () => {
+    const html = await show(
+      [comment('c1', 'p1')],
+      access({ comment: false, react: false, edit: () => false, remove: () => false }),
+    )
+    expect(html).not.toMatch(/<button[^>]*data-reaction-pill/)
+    expect(html).toContain('data-reaction-pill')
+    expect(text(html)).toContain('You can read comments here but not add them.')
+    expect(html).not.toContain('<form')
+    expect(html).not.toContain('aria-haspopup="menu"')
+  })
+
+  it('shows nothing to write with while the reader’s role is not known', async () => {
+    const html = await show([], null)
+    expect(text(html)).toContain('No comments yet')
+    expect(html).not.toContain('data-comment-composer')
+  })
+
+  it('shows the list’s states', async () => {
+    expect(text(await show([], access(), 'loading'))).toContain('Loading comments')
+    expect(text(await show([], access(), 'error'))).toContain('Comments could not load')
+    expect(text(await show([], access(), 'no-permission'))).toContain(
+      'You do not have access to these comments',
+    )
   })
 })
 
