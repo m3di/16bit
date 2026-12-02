@@ -371,6 +371,17 @@ describe('team:restore', () => {
     expect(io.text().at(-1)).toBe('docker compose run --rm -T migrate node src/team-db.ts restore')
   })
 
+  it('refuses up front when stdin is not a terminal', async () => {
+    const io = { ...fakeIo(named, ['16bit.info team']), interactive: false }
+    ready(io.root)
+    const file = dumpIn(io.root)
+    await expect(restore(io, file)).rejects.toThrow(
+      new TeamError(`run this in a terminal: node scripts/team.ts restore ${file}`),
+    )
+    expect(io.calls).toEqual([])
+    expect(existsSync(join(io.root, 'backups'))).toBe(false)
+  })
+
   it('refuses a file that is not a dump', async () => {
     const io = fakeIo(named, ['16bit.info team'])
     ready(io.root)

@@ -308,6 +308,11 @@ export async function up(io: Io): Promise<void> {
  * first; without one, nothing is changed.
  */
 export async function restore(io: Io, file: string | undefined): Promise<void> {
+  // The workspace name is typed at a prompt: without a terminal, say so before anything runs
+  // (no database started, no backup, nothing stopped), rather than fail with "stdin was closed".
+  if (!io.interactive) {
+    throw new TeamError(`run this in a terminal: node scripts/team.ts restore ${file ?? '<file>'}`)
+  }
   requireEnvTeam(io.root)
   if (!file) throw new TeamError('usage: pnpm team:restore <backup file>')
   const dump = resolve(file)
