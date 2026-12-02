@@ -453,35 +453,37 @@ describe('database guards', () => {
     expect(devDatabaseProblem(TEAM_DATABASE)).toMatch(/refusing to run on sixteenbit_team/)
   })
 
-  it('every team entry point refuses another database and writes nothing', async () => {
+  // One test per entry point: each starts its own `node`, which loads and type-strips the entry's
+  // imports and connects before the guard answers. About 130 ms on an idle machine but up to
+  // 0.8 s on a CI runner shared with the other test workers, so all seven in one test ran past
+  // the default 5 s timeout there (BLD-54). One process per test stays far inside it.
+  it.each([
+    'team-seed.ts',
+    'team-seed.ts --dry-run',
+    'team-keys.ts',
+    'team-owner.ts m@example.test',
+    'team-db.ts backup',
+    'team-db.ts restore',
+    'team-db.ts workspace-name',
+  ])('node src/%s refuses another database and writes nothing', async (command) => {
+    const [file = '', ...args] = command.split(' ')
     const src = fileURLToPath(new URL('..', import.meta.url))
     const dir = await mkdtemp(join(tmpdir(), 'team-guard-'))
     const issues = join(dir, 'issues.json')
     await writeFile(issues, JSON.stringify(ISSUES))
-    const run = promisify(execFile)
     try {
-      for (const args of [
-        ['team-seed.ts'],
-        ['team-seed.ts', '--dry-run'],
-        ['team-keys.ts'],
-        ['team-owner.ts', 'm@example.test'],
-        ['team-db.ts', 'backup'],
-        ['team-db.ts', 'restore'],
-        ['team-db.ts', 'workspace-name'],
-      ]) {
-        const failed = await run(process.execPath, [join(src, args[0] ?? ''), ...args.slice(1)], {
-          env: {
-            PATH: process.env['PATH'],
-            MIGRATION_DATABASE_URL: dbUrl,
-            TEAM_ISSUES_FILE: issues,
-          },
-        }).then(
-          () => null,
-          (error: unknown) => error as { code?: number; stderr?: string },
-        )
-        expect(failed?.code, args.join(' ')).toBe(1)
-        expect(failed?.stderr, args.join(' ')).toMatch(/refusing to run on database "test_/)
-      }
+      const failed = await promisify(execFile)(process.execPath, [join(src, file), ...args], {
+        env: {
+          PATH: process.env['PATH'],
+          MIGRATION_DATABASE_URL: dbUrl,
+          TEAM_ISSUES_FILE: issues,
+        },
+      }).then(
+        () => null,
+        (error: unknown) => error as { code?: number; stderr?: string },
+      )
+      expect(failed?.code).toBe(1)
+      expect(failed?.stderr).toMatch(/refusing to run on database "test_/)
     } finally {
       await rm(dir, { recursive: true, force: true })
     }
