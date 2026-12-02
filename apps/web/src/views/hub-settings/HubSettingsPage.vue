@@ -18,6 +18,7 @@ import FoldersSection from './FoldersSection.vue'
 import GeneralSection from './GeneralSection.vue'
 import KeysSection from './KeysSection.vue'
 import RootViewsSection from './RootViewsSection.vue'
+import TemplateSection from './TemplateSection.vue'
 import { httpViewSource, type ViewSource, type ViewWrites } from '../root-view/source.ts'
 import {
   canManageSchema,
@@ -200,13 +201,19 @@ async function onStatus(text: string, focus: boolean) {
     <p v-if="truncated" class="m-0 text-secondary text-ink3" data-truncated>{{ truncated }}</p>
 
     <template v-if="description">
-      <GeneralSection
-        v-if="section === 'general'"
-        :description="description"
-        :manages="editsGeneral"
-        :manages-schema="manages"
-        :model="model"
-      />
+      <template v-if="section === 'general'">
+        <GeneralSection
+          :description="description"
+          :manages="editsGeneral"
+          :manages-schema="manages"
+          :model="model"
+        />
+        <TemplateSection
+          :workspace-id="workspaceId"
+          :description="description"
+          @status="onStatus"
+        />
+      </template>
       <RootViewsSection
         v-else-if="section === 'views'"
         :description="description"

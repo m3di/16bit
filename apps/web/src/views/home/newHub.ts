@@ -6,8 +6,9 @@ import {
   type HubListEntry,
   type Me,
   type PaletteColor,
+  type QueryError,
 } from '@16bit/core'
-import { asRequestError, sendJson, type Fetch } from '../../api/client.ts'
+import { asRequestError, sendJson, type ApiRequestError, type Fetch } from '../../api/client.ts'
 import { viewerOf } from '../hub-settings/access.ts'
 
 // Creating a hub from the dashboard (`POST /v1/workspaces/:w/hubs`). Owners and admins only
@@ -96,8 +97,11 @@ export function hubRequest(
 
 export type CreateHubResult =
   | { ok: true; hub: Extract<HubListEntry, { access: 'granted' }> }
-  /** `field` names the dialog field the message belongs on; without it, the whole form. */
-  | { ok: false; message: string; field?: 'idPrefix' }
+  /**
+   * `field` names the dialog field the message belongs on; without it, the whole form.
+   * `errors` lists what a refused template holds that cannot be imported (422 `invalid_template`).
+   */
+  | { ok: false; message: string; field?: 'idPrefix'; errors?: readonly QueryError[] }
 
 /** 409 `prefix_taken` (D56): another hub in the workspace has the prefix. */
 export const PREFIX_TAKEN =
@@ -120,24 +124,32 @@ export async function createHub(
       hubListEntrySchema,
       fetchFn,
     )
-    if (hub.access !== 'granted') {
-      return { ok: false, message: 'The server sent an unexpected response.' }
-    }
-    return { ok: true, hub }
+    return createdHub(hub)
   } catch (thrown) {
-    const error = asRequestError(thrown)
-    if (error.isNoPermission) {
-      return { ok: false, message: 'Your role does not allow creating hubs in this workspace.' }
-    }
-    if (error.isNotFound) {
-      return { ok: false, message: 'This workspace is no longer available.' }
-    }
-    if (error.code === 'prefix_taken') {
-      return { ok: false, message: PREFIX_TAKEN, field: 'idPrefix' }
-    }
-    if (error.code === 'id_taken') {
-      return { ok: false, message: 'That hub ID is already used. Try again.' }
-    }
-    return { ok: false, message: `The hub was not created. ${error.message}` }
+    return createRefusal(asRequestError(thrown))
   }
+}
+
+/** A granted hub list entry from a create or an import; anything else is unexpected. */
+export function createdHub(hub: HubListEntry): CreateHubResult {
+  return hub.access === 'granted'
+    ? { ok: true, hub }
+    : { ok: false, message: 'The server sent an unexpected response.' }
+}
+
+/** Why `POST /hubs` or `POST /hubs/import` refused, in the dialog's words. */
+export function createRefusal(error: ApiRequestError): CreateHubResult {
+  if (error.isNoPermission) {
+    return { ok: false, message: 'Your role does not allow creating hubs in this workspace.' }
+  }
+  if (error.isNotFound) {
+    return { ok: false, message: 'This workspace is no longer available.' }
+  }
+  if (error.code === 'prefix_taken') {
+    return { ok: false, message: PREFIX_TAKEN, field: 'idPrefix' }
+  }
+  if (error.code === 'id_taken') {
+    return { ok: false, message: 'That hub ID is already used. Try again.' }
+  }
+  return { ok: false, message: `The hub was not created. ${error.message}` }
 }
