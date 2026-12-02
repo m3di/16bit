@@ -40,7 +40,13 @@ export type {
 export { chipsFor, type Chip, type ChipOption } from './chips.ts'
 export { displayUrl } from './url.ts'
 export { shortId } from './actor.ts'
-export { isRichTextEmpty, normalizeRichText, richTextToPlain, type RichDoc } from './rich-text.ts'
+export {
+  isRichTextEmpty,
+  normalizeRichText,
+  richTextToPlain,
+  type RichDoc,
+  type RichTextOptions,
+} from './rich-text.ts'
 // M2: settings.
 export { default as AttributeTypePicker } from './AttributeTypePicker.vue'
 export { default as BaseDialog } from './BaseDialog.vue'
@@ -91,3 +97,25 @@ export {
   type ListRow,
   type LiveStatus,
 } from './blocks.ts'
+// M6: comments. CommentComposer is not exported here: it pulls in Tiptap through
+// RichTextEditor. Import it from './CommentComposer.vue' behind a dynamic import.
+export { default as CommentItem } from './CommentItem.vue'
+export { default as CommentList, type CommentListState } from './CommentList.vue'
+export { default as MentionChip } from './MentionChip.vue'
+export { default as ReactControl } from './ReactControl.vue'
+export { default as ReactionGlyph } from './ReactionGlyph.vue'
+export { default as ReactionPill } from './ReactionPill.vue'
+export {
+  REACTION_LABELS,
+  commentDate,
+  kindsToOffer,
+  mentionOptions,
+  principalLookup,
+  reactionLabel,
+  reactionPills,
+  refActor,
+  tombstoneText,
+  type CommentActor,
+  type MentionOption,
+  type ReactionPillData,
+} from './comments.ts'

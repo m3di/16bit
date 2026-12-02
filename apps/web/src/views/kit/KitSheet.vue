@@ -24,6 +24,7 @@ import KitBlocks from './KitBlocks.vue'
 import KitSettings from './KitSettings.vue'
 import KitValues from './KitValues.vue'
 import KitChart from './KitChart.vue'
+import KitComments from './KitComments.vue'
 
 const { theme } = defineProps<{ theme: 'light' | 'dark' }>()
 
@@ -520,5 +521,7 @@ onScopeDispose(() => {
     <KitSettings :theme="theme" />
 
     <KitBlocks />
+
+    <KitComments />
   </div>
 </template>
