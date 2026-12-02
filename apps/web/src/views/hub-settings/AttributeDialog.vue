@@ -22,7 +22,7 @@ import {
   type DraftField,
 } from './schema.ts'
 import { usageNote, useOptionUsage } from './optionUsage.ts'
-import { FRESH_FOR_UNITS, buildFreshFor, freshForDraft, sameFreshFor } from '../hub/freshness.ts'
+import { FRESH_FOR_UNITS, buildFreshFor, freshForChange, freshForDraft } from '../hub/freshness.ts'
 import type { HubSettings } from './useHubSettings.ts'
 
 const open = defineModel<boolean>('open', { default: false })
@@ -171,8 +171,8 @@ function change(a: Attribute): AttributeChange {
   }
   if (a.type === 'date') {
     // Checked in saveExisting first, so it is a valid duration or none here.
-    const fresh = buildFreshFor(draft.value.freshFor)
-    if (fresh.ok && !sameFreshFor(fresh.value, a.config.freshFor)) out.freshFor = fresh.value
+    const fresh = freshForChange(draft.value.freshFor, a.config.freshFor)
+    if (fresh !== undefined) out.freshFor = fresh
   }
   return out
 }

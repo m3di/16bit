@@ -67,9 +67,14 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
       if (freshForOf(attribute) === null || !isStaleValue(attribute, value, serverNow())) {
         return text
       }
-      return h('span', { class: 'inline-flex min-w-0 items-center gap-2', 'data-stale': '' }, [
+      return h('span', { class: 'inline-flex min-w-0 items-center gap-2' }, [
         h('span', { class: 'truncate' }, text),
-        h(StatusDot, { tone: 'warning', label: 'Stale', title: staleLabel(attribute) }),
+        h(StatusDot, {
+          tone: 'warning',
+          label: 'Stale',
+          title: staleLabel(attribute),
+          'data-stale': '',
+        }),
       ])
     }
     case 'rich_text': {

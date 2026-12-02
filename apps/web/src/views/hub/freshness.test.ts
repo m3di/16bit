@@ -9,7 +9,7 @@ import {
   durationText,
   freshForDraft,
   isStaleValue,
-  sameFreshFor,
+  freshForChange,
   staleFilterChoices,
   staleLabel,
 } from './freshness.ts'
@@ -108,10 +108,21 @@ describe('Fresh for fields', () => {
     expect(freshForDraft(undefined)).toEqual({ amount: '', unit: 'hours' })
   })
 
-  it('compares durations, not spellings', () => {
-    expect(sameFreshFor('P1D', 'PT24H')).toBe(true)
-    expect(sameFreshFor('PT2H', undefined)).toBe(false)
-    expect(sameFreshFor(null, undefined)).toBe(true)
+  it('sends nothing for fields left as loaded, even a duration the form rounds', () => {
+    // An agent can store PT90S (D69); the form shows "2 minutes". A rename must not send PT2M.
+    expect(freshForChange(freshForDraft('PT90S'), 'PT90S')).toBeUndefined()
+    expect(freshForChange(freshForDraft('PT2H'), 'PT2H')).toBeUndefined()
+    expect(freshForChange(freshForDraft(undefined), undefined)).toBeUndefined()
+    // The same duration spelt another way changes nothing either.
+    expect(freshForChange({ amount: '24', unit: 'hours' }, 'P1D')).toBeUndefined()
+  })
+
+  it('sends a new duration, or null when the amount is cleared', () => {
+    expect(freshForChange({ amount: '3', unit: 'minutes' }, 'PT90S')).toBe('PT3M')
+    expect(freshForChange({ amount: '2', unit: 'hours' }, undefined)).toBe('PT2H')
+    expect(freshForChange({ amount: '2', unit: 'days' }, 'PT2H')).toBe('P2D')
+    expect(freshForChange({ amount: '', unit: 'hours' }, 'PT2H')).toBeNull()
+    expect(freshForChange({ amount: '', unit: 'minutes' }, 'PT90S')).toBeNull()
   })
 
   it('says durations in words', () => {

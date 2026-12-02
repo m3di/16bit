@@ -104,10 +104,24 @@ export function buildFreshFor(draft: FreshForDraft): FreshForResult {
   return { ok: true, value }
 }
 
-/** Whether two `freshFor` values mean the same duration (`PT24H` and `P1D` do). */
-export function sameFreshFor(a: string | null | undefined, b: string | null | undefined): boolean {
+/**
+ * What an attribute edit sends as `freshFor`: `undefined` when the reader left the fields as the
+ * stored value loaded them, so a rename never rewrites a duration the form cannot show exactly
+ * (`PT90S` loads as "2 minutes"); otherwise the new duration, or `null` to clear it. Call after
+ * `buildFreshFor` accepted the draft.
+ */
+export function freshForChange(
+  draft: FreshForDraft,
+  stored: string | undefined,
+): string | null | undefined {
+  const loaded = freshForDraft(stored)
+  if (draft.amount.trim() === loaded.amount && (loaded.amount === '' || draft.unit === loaded.unit))
+    return undefined
+  const built = buildFreshFor(draft)
+  if (!built.ok) return undefined
   const ms = (d: string | null | undefined) => (d ? freshForMs(d) : null)
-  return ms(a) === ms(b)
+  // The same duration spelt another way ("24 hours" for a stored `P1D`) changes nothing.
+  return ms(built.value) === ms(stored) ? undefined : built.value
 }
 
 /** The folder's columns the table can filter on "is stale": dates with `freshFor`, indexed. */
@@ -116,5 +130,5 @@ export function staleFilterChoices(
 ): readonly Attribute[] {
   return columns
     .map((c) => c.attribute)
-    .filter((a) => a.indexed && freshForOf(a) !== null && filterOperatorsOf(a).includes('is_stale'))
+    .filter((a) => a.indexed && filterOperatorsOf(a).includes('is_stale'))
 }
