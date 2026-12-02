@@ -177,6 +177,17 @@ describe('block components', () => {
     expect(loading).toContain('aria-busy="true"')
   })
 
+  it('PageHeader takes a heading level with the same look', async () => {
+    const h1 = await render(PageHeader, { title: 'Parcel Tracker v2' })
+    const h2 = await render(PageHeader, { title: 'Parcel Tracker v2', level: 2 })
+    expect(h2).toMatch(/<h2[^>]*>\s*Parcel Tracker v2\s*<\/h2>/)
+    expect(h2).not.toContain('<h1')
+    const cls = (h: string) => /<h[12] class="([^"]+)"/.exec(h)?.[1]
+    expect(cls(h1)).toContain('text-page-title')
+    expect(cls(h2)).toBe(cls(h1))
+    expect(await render(PageHeader, { title: 'x', level: 1 })).toMatch(/<h1[^>]*>\s*x\s*<\/h1>/)
+  })
+
   it('BlockSection names its section by its h2 and keeps the caption', async () => {
     const html = await render(BlockSection, {
       title: 'Current work',
