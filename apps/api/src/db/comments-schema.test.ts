@@ -194,7 +194,7 @@ describe('0020_comments up, down and up again', () => {
         policy: await policy(),
       }
 
-      expect(await migrateToLatest(owner)).toEqual(['0020_comments'])
+      expect(await migrateToLatest(owner)).toEqual(['0020_comments', '0021_active_principals'])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])
       expect(await fn('workspace_guard')).not.toEqual(before.workspace)
       expect(await fn('folder_guard')).not.toEqual(before.folder)
@@ -224,7 +224,7 @@ describe('0020_comments up, down and up again', () => {
       )
       expect(fns.rows).toEqual([])
 
-      expect(await migrateToLatest(owner)).toEqual(['0020_comments'])
+      expect(await migrateToLatest(owner)).toEqual(['0020_comments', '0021_active_principals'])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])
     } finally {
       await owner.destroy()

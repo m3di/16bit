@@ -269,12 +269,28 @@ describe('POST /items/:itemId/comments', () => {
     expect(seq.next_revision_seq).toBe(2) // only the item's create
   })
 
-  it("accepts an agent's mention of a removed member (known gap: agents can't read removed_at)", async () => {
+  it("refuses an agent's mention of a removed member as of an unknown one (D97)", async () => {
     await item('i1')
-    const ok = await comment('agent', 'i1', 'Hi <@gone>')
-    expect(ok.principals.map((p) => p.id)).toContain('gone')
-    const res = await as('agent', 'POST', '/items/i1/comments', { body: 'Hi <@nobody>' })
+    for (const id of ['gone', 'nobody']) {
+      const res = await as('agent', 'POST', '/items/i1/comments', { body: `Hi <@${id}>` })
+      expect(res.statusCode, id).toBe(422)
+      expect(res.json()).toMatchObject({ error: 'invalid_mention', ids: [id] })
+    }
+    const res = await as('agent', 'POST', '/items/i1/comments', {
+      body: 'Hi <@gone> <@cm> <@nobody>',
+    })
+    expect(res.json()).toMatchObject({ error: 'invalid_mention', ids: ['gone', 'nobody'] })
+    const ok = await comment('agent', 'i1', `Hi <@cm> and <@${agent.id}>`)
+    expect(ok.principals.map((p) => p.id).sort()).toEqual([agent.id, 'cm'].sort())
+    expect(await db.selectFrom('comment').select('id').execute()).toHaveLength(1)
+  })
+
+  it('refuses an edit that adds a removed member, for an agent too', async () => {
+    await item('i1')
+    const { comment: c } = await comment('agent', 'i1', 'Hi')
+    const res = await as('agent', 'PATCH', `/comments/${c.id}`, { body: 'Hi <@gone>' })
     expect(res.statusCode).toBe(422)
+    expect(res.json()).toMatchObject({ error: 'invalid_mention', ids: ['gone'] })
   })
 
   it('refuses an oversized, empty or malformed body with 400', async () => {

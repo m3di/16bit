@@ -190,27 +190,16 @@ async function lockForWrite(
 
 /**
  * Refuses a mention of anything but an active principal of the workspace (D97): 422
- * `invalid_mention`, alike for an unknown ID and a removed member.
- *
- * Existence comes from `principal_refs()`, which answers every member. Whether a principal was
- * removed only people can read (`principal` shows an agent itself alone, and 0020 gave agents no
- * other way), so an agent's mention of a removed member is accepted; a follow-up migration
- * closes that.
+ * `invalid_mention`, alike for an unknown ID and a removed member. `active_principals()` (0021)
+ * answers agents too, which can't read `principal` beyond themselves.
  */
-async function checkMentions(trx: Trx, ctx: CommentContext, ids: string[]): Promise<void> {
+async function checkMentions(trx: Trx, ids: string[]): Promise<void> {
   if (ids.length === 0) return
-  const known = new Set((await principalRefs(trx, ids)).map((p) => p.id))
-  const invalid = ids.filter((id) => !known.has(id))
-  if (ctx.principal.kind !== 'agent' && invalid.length < ids.length) {
-    const removed = await trx
-      .selectFrom('principal')
-      .select('id')
-      .where('workspace_id', '=', ctx.workspaceId)
-      .where('id', 'in', ids)
-      .where('removed_at', 'is not', null)
-      .execute()
-    invalid.push(...removed.map((r) => r.id))
-  }
+  const { rows } = await sql<{ id: string }>`
+    SELECT active_principals AS id FROM active_principals(${ids}::text[])
+  `.execute(trx)
+  const active = new Set(rows.map((r) => r.id))
+  const invalid = ids.filter((id) => !active.has(id))
   if (invalid.length > 0) {
     throw new HttpError(
       'invalid_mention',
@@ -359,7 +348,7 @@ export async function createComment(
       'Item',
     )
     const mentions = commentMentions(body)
-    await checkMentions(trx, ctx, mentions)
+    await checkMentions(trx, mentions)
 
     const seq = await takeSeq(trx, workspaceId)
     const row = await trx
@@ -432,7 +421,7 @@ export function editComment(
     )
     if (current.deleted_at) throw deleted()
     const mentions = commentMentions(body)
-    await checkMentions(trx, ctx, mentions)
+    await checkMentions(trx, mentions)
 
     const seq = await takeSeq(trx, workspaceId)
     const row = await trx

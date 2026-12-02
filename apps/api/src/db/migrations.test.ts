@@ -130,6 +130,7 @@ describe('migrations', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await tables()).toEqual(TABLES)
   })
@@ -809,6 +810,7 @@ describe('0009_schema_writes', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await db.selectFrom('attribute').select(['id', 'version']).execute()).toEqual([
       { id: 't', version: 0 },
@@ -868,6 +870,7 @@ describe('0010_invite_update_owner', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await policy()).toMatch(/owner/)
     expect((await migrator().migrateTo('0009_schema_writes')).error).toBeUndefined()
@@ -907,6 +910,7 @@ describe('0011_deleted_attribute', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     const backfilled = await db
       .selectFrom('deleted_attribute')
@@ -974,6 +978,7 @@ describe('0012_mutation_ids', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     // Existing revisions carry no ID.
     expect(await db.selectFrom('revision').select(['seq', 'client_mutation_id']).execute()).toEqual(
@@ -1079,6 +1084,7 @@ describe('0013_hub_prefix_unique', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
 
     expect((await migrator().migrateTo('0012_mutation_ids')).error).toBeUndefined()
@@ -1166,6 +1172,7 @@ describe('0014_revision_cause', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     const migrated = [
       [1, { note: 'from the old column' }],
@@ -1209,6 +1216,7 @@ describe('0014_revision_cause', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await causes()).toEqual(migrated)
 
@@ -1226,6 +1234,7 @@ describe('0014_revision_cause', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect((await causes())[2]).toEqual([3, { note: json }])
   })
@@ -1248,6 +1257,7 @@ describe('0014_revision_cause', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
   })
 
@@ -1324,6 +1334,7 @@ describe('0015_item_external_key', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     const keys = () =>
       db.selectFrom('item').select(['id', 'external_key', 'values']).orderBy('id').execute()
@@ -1349,6 +1360,7 @@ describe('0015_item_external_key', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect((await keys()).map((r) => r.external_key)).toEqual([null, null])
     await item('i3', 3, 'src/app.ts')

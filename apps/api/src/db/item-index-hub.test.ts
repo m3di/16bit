@@ -118,6 +118,7 @@ describe('0017_item_index_hub up, down and up again', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     const rows = await db
       .selectFrom('item_index')
@@ -145,6 +146,7 @@ describe('0017_item_index_hub up, down and up again', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await visible('ed2')).toEqual(['i2:two'])
   })

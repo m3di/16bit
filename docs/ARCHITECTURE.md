@@ -363,6 +363,7 @@ Migration `0008_row_level_security` enables RLS on every workspace-scoped table;
   - `workspace_guard` and the `workspace_update` policy let commenters take `next_revision_seq` (`rls_hubs(2)` instead of 0008's `rls_hubs(3)`).
   - Lock order for every comment write: the caller's own `hub_grant` `FOR SHARE`, the item `FOR KEY SHARE`, the workspace row, then the comment and its mentions and reactions. An item delete locks the item, then its comments through the cascade, then the workspace row, so taking the workspace row before the item could deadlock with it.
   - `principal_refs(ids)` (`SECURITY DEFINER`) answers `{ id, name, kind }` for principal IDs of the caller's workspace, to an active member, at most 1,000 at once. Agents can't read `principal` beyond themselves, so responses name the principals in their entries through it (D106); the API passes only IDs from what it returns.
+  - `active_principals(ids)` (migration `0021_active_principals`, `SECURITY DEFINER`) returns which of the IDs are active principals of the caller's workspace (`removed_at` null), and nothing else, to a member at commenter or above on some hub (`rls_hubs(2)`), at most 1,000 at once. The mention check uses it (D97), so an agent's mention of a removed member is refused like a person's; it tells the caller only what the 422 `invalid_mention` already does.
 - The API checks its database role before it binds its port, waiting for Postgres if needed, so it never serves a request with a role RLS does not apply to.
 
 ## Schema writes (#111)

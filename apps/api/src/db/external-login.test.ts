@@ -69,6 +69,7 @@ describe('0018_external_login up and down', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     const row = await db
       .selectFrom('account')
@@ -96,6 +97,7 @@ describe('0018_external_login up and down', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
   })
 
