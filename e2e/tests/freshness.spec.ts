@@ -312,11 +312,13 @@ test('"Fresh for" is set when creating a date; the flag follows the server clock
   const freshFor = dialog.getByRole('group', { name: 'Fresh for (optional)' })
   await freshFor.getByLabel('Amount').fill('0')
   await dialog.getByRole('button', { name: 'Create attribute' }).click()
-  await expect(dialog.getByText('Enter a whole number, or leave it blank.')).toBeVisible()
+  await expect(
+    dialog.getByText('Enter a whole number, or leave it blank.', { exact: true }),
+  ).toBeVisible()
   await freshFor.getByLabel('Amount').fill('400')
   await freshFor.getByLabel('Unit').selectOption({ label: 'Days' })
   await dialog.getByRole('button', { name: 'Create attribute' }).click()
-  await expect(dialog.getByText('From 1 minute to 366 days.')).toBeVisible()
+  await expect(dialog.getByText('From 1 minute to 366 days.', { exact: true })).toBeVisible()
   await freshFor.getByLabel('Amount').fill('2')
   await freshFor.getByLabel('Unit').selectOption({ label: 'Hours' })
   await dialog.getByRole('button', { name: 'Create attribute' }).click()
