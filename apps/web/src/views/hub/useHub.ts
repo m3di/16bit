@@ -30,6 +30,20 @@ export function ownItemCount(description: HubDescription, folder: Folder): numbe
   return own >= 0 ? own : null
 }
 
+/**
+ * The count line above a folder's table. While a filter is on (the "is stale" filter, D69), it
+ * is the total the server counted for that filter, so it matches the rows; otherwise the
+ * folder's own items (`ownItemCount`). Empty when the count cannot be told.
+ */
+export function countLine(
+  own: number | null,
+  list: Load<{ total: number; where: unknown }>,
+): string {
+  const count = list.state === 'ready' && list.data.where !== null ? list.data.total : own
+  if (count === null) return ''
+  return `${new Intl.NumberFormat('en').format(count)} ${count === 1 ? 'item' : 'items'}`
+}
+
 /** Folders in tree order: the hub first, then each folder followed by its children, by name. */
 export function folderTree(description: HubDescription): FolderEntry[] {
   const children = new Map<string, Folder[]>()

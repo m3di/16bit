@@ -8,7 +8,7 @@ import { buildApp } from './app.ts'
 import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { sessionCookie } from './db/test-session.ts'
-import { claimPatch, runClaim } from './mcp-claims.ts'
+import { claimAttributesProblem, claimPatch, runClaim } from './mcp-claims.ts'
 import { MCP_SERVED_TOOLS } from './mcp.ts'
 
 // The claim tools (D68, D91, #207) through the SDK's own client against a real Postgres: a hub
@@ -133,15 +133,19 @@ afterAll(async () => {
   await drop()
 })
 
-/** The client transport's fetch, served by `app.inject`. */
-async function viaInject(url: string | URL, init?: RequestInit): Promise<Response> {
+/** The client transport's fetch, served by `target.inject`. */
+async function viaInject(
+  target: FastifyInstance,
+  url: string | URL,
+  init?: RequestInit,
+): Promise<Response> {
   const request = new Request(url, init)
   const headers: Record<string, string> = { host: HOST }
   request.headers.forEach((value, name) => {
     headers[name] = value
   })
   const body = request.body ? Buffer.from(await request.arrayBuffer()) : undefined
-  const res = await app.inject({
+  const res = await target.inject({
     method: request.method as 'POST',
     url: new URL(request.url).pathname,
     headers,
@@ -157,14 +161,14 @@ async function viaInject(url: string | URL, init?: RequestInit): Promise<Respons
   })
 }
 
-async function connect(key: string): Promise<Client> {
+async function connect(key: string, target: FastifyInstance = app): Promise<Client> {
   const client = new Client(
     { name: 'mcp-claims-test', version: '1.0.0' },
     { versionNegotiation: { mode: { pin: '2026-07-28' } } },
   )
   await client.connect(
     new StreamableHTTPClientTransport(new URL(`http://${HOST}/mcp`), {
-      fetch: viaInject,
+      fetch: (url, init) => viaInject(target, url, init),
       requestInit: { headers: { authorization: `Bearer ${key}` } },
     }),
   )
@@ -452,6 +456,28 @@ describe('claim tools (D68, D91)', () => {
     await refused({ atAttributeId: 'no-such-attribute' }, 'no attribute')
   })
 
+  it('says the attribute list was cut when a claim attribute is past the cap (#340)', async () => {
+    // One attribute per hub description: "Assignees", first by name. "Claimed by" is past the cut.
+    const capped = buildApp({ db: appDb, maxHubEntries: 1, mcp: { allowedHosts: [HOST] } })
+    const client = await connect(agents.a.secret, capped)
+    try {
+      for (const tool of ['claim_item', 'renew_claim', 'release_claim']) {
+        const before = await stored(itemId)
+        const res = await call(client, tool, claimArgs(itemId))
+        expect(res.status, tool).toBe(400)
+        expect(res.body).toMatchObject({ error: 'invalid_request' })
+        const message = String(res.body['message'])
+        expect(message, tool).toContain(`actorAttributeId: "${BY}" is not among the first 1`)
+        expect(message, tool).toContain('was cut')
+        expect(message, tool).not.toContain('no attribute')
+        expect(await stored(itemId)).toEqual(before)
+      }
+    } finally {
+      await client.close()
+      await capped.close()
+    }
+  })
+
   it('the SDK refuses arguments outside the contract, such as a duration', async () => {
     const res = await a.callTool({
       name: 'claim_item',
@@ -486,6 +512,18 @@ describe('claimPatch', () => {
   })
 })
 
+describe('claimAttributesProblem', () => {
+  it('says "no attribute" only when the attribute list is whole', () => {
+    expect(claimAttributesProblem([], BY, AT)).toBe(
+      `actorAttributeId: no attribute "${BY}" in this hub`,
+    )
+    expect(claimAttributesProblem([], BY, AT, true)).toBe(
+      `actorAttributeId: "${BY}" is not among the first 0 attributes of this hub; ` +
+        'the hub description was cut there, so the claim tools cannot check it',
+    )
+  })
+})
+
 describe('runClaim', () => {
   const conflict = (version: number) => ({
     content: [],
@@ -499,6 +537,7 @@ describe('runClaim', () => {
         { id: BY, type: 'actor', config: { multiple: false } },
         { id: AT, type: 'date', config: { includeTime: true, freshFor: 'PT2H' } },
       ],
+      truncated: { folders: false, attributes: false, folderAttributes: false },
     },
   }
   const args = { itemId: 'i', actorAttributeId: BY, atAttributeId: AT }

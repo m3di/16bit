@@ -1,6 +1,13 @@
 import { describe, expect, it } from 'vitest'
 import { description, fakeApi, folder, json } from './fixtures.test-utils.ts'
-import { folderColumns, folderTree, ownItemCount, truncatedNote, useHub } from './useHub.ts'
+import {
+  countLine,
+  folderColumns,
+  folderTree,
+  ownItemCount,
+  truncatedNote,
+  useHub,
+} from './useHub.ts'
 
 describe('folderTree', () => {
   it('puts the hub first, then folders by parent with children under them', () => {
@@ -64,6 +71,28 @@ describe('ownItemCount', () => {
   it('is the whole count for a hub without folders', () => {
     const alone = { ...product, folders: [] }
     expect(ownItemCount(alone, alone.hub)).toBe(1200)
+  })
+})
+
+describe('countLine', () => {
+  const ready = (total: number, where: unknown) =>
+    ({ state: 'ready', data: { total, where } }) as const
+  const stale = { attribute: 'checked', op: 'is_stale' }
+
+  it('shows the folder total when no filter is on', () => {
+    expect(countLine(3, ready(3, null))).toBe('3 items')
+    expect(countLine(1, ready(1, null))).toBe('1 item')
+    expect(countLine(1200, { state: 'loading' })).toBe('1,200 items')
+  })
+
+  it('shows the filtered total from the server while a filter is on', () => {
+    expect(countLine(3, ready(2, stale))).toBe('2 items')
+    expect(countLine(3, ready(0, stale))).toBe('0 items')
+    expect(countLine(null, ready(1, stale))).toBe('1 item')
+  })
+
+  it('is empty when the count cannot be told', () => {
+    expect(countLine(null, ready(5, null))).toBe('')
   })
 })
 

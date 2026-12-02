@@ -64,19 +64,29 @@ export function claimPatch(
   }
 }
 
-/** Why the two attributes can't hold a claim, or null when they can (D91). */
+/**
+ * Why the two attributes can't hold a claim, or null when they can (D91). `truncated` is the hub
+ * description's `truncated.attributes`: when the list was cut at the server's cap, an attribute
+ * missing from it may still exist, so the message says the list was cut, not "no attribute".
+ */
 export function claimAttributesProblem(
   attributes: readonly Attribute[],
   actorAttributeId: string,
   atAttributeId: string,
+  truncated = false,
 ): string | null {
   const by = attributes.find((x) => x.id === actorAttributeId)
   const at = attributes.find((x) => x.id === atAttributeId)
   if (actorAttributeId === atAttributeId) {
     return 'actorAttributeId and atAttributeId must be two different attributes'
   }
-  if (!by) return `actorAttributeId: no attribute "${actorAttributeId}" in this hub`
-  if (!at) return `atAttributeId: no attribute "${atAttributeId}" in this hub`
+  const missing = (arg: string, id: string) =>
+    truncated
+      ? `${arg}: "${id}" is not among the first ${String(attributes.length)} attributes of this hub; ` +
+        'the hub description was cut there, so the claim tools cannot check it'
+      : `${arg}: no attribute "${id}" in this hub`
+  if (!by) return missing('actorAttributeId', actorAttributeId)
+  if (!at) return missing('atAttributeId', atAttributeId)
   if (by.type !== 'actor')
     return `actorAttributeId: "${by.id}" is a ${by.type} attribute, not an actor`
   if (by.config.multiple)
@@ -118,8 +128,13 @@ export async function runClaim(
   const atAttributeId = String(args['atAttributeId'])
   const hub = await run({ method: 'GET', path: `/hubs/${encodeURIComponent(hubId)}` })
   if (hub.isError) return hub
-  const attributes = (hub.structuredContent as HubDescription | undefined)?.attributes ?? []
-  const problem = claimAttributesProblem(attributes, actorAttributeId, atAttributeId)
+  const description = hub.structuredContent as HubDescription | undefined
+  const problem = claimAttributesProblem(
+    description?.attributes ?? [],
+    actorAttributeId,
+    atAttributeId,
+    description?.truncated.attributes ?? false,
+  )
   if (problem !== null) return invalidRequest(problem)
 
   const path = `/items/${encodeURIComponent(String(args['itemId']))}`
