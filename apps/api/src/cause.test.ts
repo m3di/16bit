@@ -388,6 +388,67 @@ describe('cause on item writes (D63)', () => {
       expect(deletes).toEqual([{ cause: { note: 'first delete' } }])
     })
   })
+
+  // A same-value write is not a no-op (#349): a reviewer's verdict sets Reviewer to the value it
+  // may already hold, and the cause is the verdict trail. An empty `values` is refused instead.
+  describe('a PATCH that sets the value an item already holds', () => {
+    it('bumps the version and appends a revision with its cause', async () => {
+      const a = await create('ed', 'h1', 'same')
+      const before = await revisionCount()
+
+      const a2 = await patch('ed', a, 'same', { cause: { note: 'VERDICT: approve' } })
+      expect(a2.version).toBe(a.version + 1)
+      expect(a2.seq).toBeGreaterThan(a.seq)
+      expect(a2.values).toEqual({ t1: 'same' })
+      expect(await revisionCount()).toBe(before + 1)
+
+      const page = await history('ed', a.id)
+      expect(page.items[0]).toMatchObject({
+        seq: a2.seq,
+        version: 2,
+        op: 'update',
+        patch: { op: 'update', values: { t1: 'same' } },
+        actor: 'ed',
+        cause: { note: 'VERDICT: approve' },
+      })
+    })
+
+    it('replays the first result on a retry with the same clientMutationId, appending nothing', async () => {
+      const a = await create('ed', 'h1', 'same')
+      const clientMutationId = crypto.randomUUID()
+      const first = await patch('ed', a, 'same', {
+        clientMutationId,
+        cause: { note: 'VERDICT: approve' },
+      })
+      const before = await revisionCount()
+
+      const retry = await patch('ed', a, 'same', {
+        clientMutationId,
+        cause: { note: 'retry' },
+      })
+      expect(retry).toEqual(first)
+      expect(await revisionCount()).toBe(before)
+
+      const page = await history('ed', a.id)
+      expect(page.items.map((r) => [r.version, r.cause])).toEqual([
+        [2, { note: 'VERDICT: approve' }],
+        [1, null],
+      ])
+    })
+
+    it('refuses an empty values object and appends nothing (400)', async () => {
+      const a = await create('ed', 'h1', 'same')
+      const before = await revisionCount()
+      const res = await as('ed', 'PATCH', `/items/${a.id}`, {
+        version: a.version,
+        values: {},
+        cause: { note: 'nothing' },
+      })
+      expect(res.statusCode, res.body).toBe(400)
+      expect(errorOf(res.json()).error).toBe('invalid_request')
+      expect(await revisionCount()).toBe(before)
+    })
+  })
 })
 
 describe('GET /items/:itemId/revisions', () => {
