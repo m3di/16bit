@@ -53,6 +53,16 @@ The initial plan for M6. Once the maintainer has answered the questions, each ne
   - wave 1 is counted right;
   - the mention 422 is named (Q5).
 
+**Changes after the second review (#360):**
+- **Reactions:** `touch_comment` becomes `set_reaction(p_comment_id, p_kind, p_on)`, one `SECURITY DEFINER` function that writes the caller's reaction and bumps the comment together. It is scoped to `rls_workspace()`, which closes a cross-workspace hole, and the app gets no write grant on `comment_reaction` (Q6).
+- **Mentions:** they are written only on the author's own comment (Q3).
+- **Deletes:** a deleted comment's mentions and reactions are cleared through a `DELETE` policy limited to deleted comments (Q3).
+- **Names:** the item read also names the item's actor values, and ROLES covers agents seeing people's names (Q14).
+- **M6-02:** follows Q5's edit rule.
+- **Templates:** carry `descriptionAttributeId`, and D71 is amended (Q9, Q15).
+- **View data:** comments and activity entries count toward D83's 1,000 (Q9).
+- **`comment_guard`:** also checks `deleted_by` and that `changed_seq` only rises (Q2).
+
 **Already decided for M6:**
 - **Maintainer, 2026-12-02:** go for M6, planned first, with its contracts and migration brought as one gated batch (the M5 report's question 3).
 - **Maintainer, 2026-12-02, the rest of the M5 report:** the parts built without a mockup (template export and import, the freshness UI) are fine as they are; the sprint-6 follow-ups (BLD-31, BLD-33, BLD-34, BLD-36, BLD-27 = #340, BLD-30 = #349, and BLD-37 found since) finish first and are in progress; the stray `.pnpm-store/` and the old worktrees are removed. Any follow-up not merged when wave 1 starts joins wave 1.
@@ -84,7 +94,9 @@ Each **Decide** is a choice the plan can't make alone. The answers are recorded 
 - **`comment_guard`**, a `BEFORE UPDATE` trigger in 0020 like `revision_guard` (it skips roles RLS doesn't apply to):
   - `seq`, `author`, `item_id`, `hub_id`, `created_at` and `client_mutation_id` never change;
   - a tombstone is final: once `deleted_at` is set, nothing changes;
-  - on a row that isn't the caller's, the only allowed update is to a tombstone (a hub admin's delete), never a new body.
+  - on a row that isn't the caller's, the only allowed update is to a tombstone (a hub admin's delete), never a new body;
+  - a delete sets `deleted_by = rls_principal()`;
+  - `changed_seq` only goes up.
 
   Column grants can't do this, since they apply to everyone.
 - **Deleting the item** deletes its comments, by cascade. A deleted item's history is already unreadable (M3), so its comments would be too. This is deleting data, so it is named here for your yes. The alternative is to keep them unreadable, as revisions are.
@@ -99,12 +111,18 @@ Each **Decide** is a choice the plan can't make alone. The answers are recorded 
 | Delete anyone's comment | ✓ | — | — | — |
 
 - **Core:** gains `comment.react`, `comment.editOwn` and `comment.delete` (own, or any for a hub admin) beside `comment.create`.
-- **RLS on `comment`, `comment_mention` and `comment_reaction`:**
+- **RLS on `comment`:**
   - reading needs `rls_hubs(1)` on the comment's `hub_id`;
-  - inserting needs `rls_hubs(2)`, with the item in that hub;
+  - inserting needs `rls_hubs(2)`, `author = rls_principal()`, and the item in that hub;
   - updating your own needs `rls_hubs(2)`; updating anyone's needs `rls_hubs(4)`, and `comment_guard` (Q2) limits that to a delete;
-  - a reaction's bump of `changed_seq` goes through `touch_comment` (Q6), not through these policies;
   - there is no `DELETE` grant, since deletes are tombstones.
+- **RLS on `comment_mention`:**
+  - reading follows the comment's hub, as above;
+  - inserting and deleting need the comment to be the caller's own (`author = rls_principal()`) and not deleted, the way `revision_insert` requires `actor = rls_principal()`. So nobody can put a mention in someone else's comment, or in an inbox through it.
+- **RLS on `comment_reaction`:**
+  - reading follows the comment's hub, as above;
+  - the app role has no `INSERT` or `DELETE` grant: reactions are written only by `set_reaction` (Q6), always as `rls_principal()`.
+- **Clearing a deleted comment:** one `DELETE` policy on each link table allows deleting rows whose comment is deleted, at `rls_hubs(2)` on its hub. Only the author or a hub admin can delete a comment (`comment_guard`), and a deleted comment is final, so this clears nothing anyone could still use. The API does it in the same transaction as the delete.
 - **A lost grant:** a principal who lost their grant keeps their comments, as their revisions stay. A removed member's principal row stays (0007), so their comments keep their author. Today's web app shows a removed member as a short ID; with Q14 it shows their name.
 
 **Q4. Comments on the feed and `/changes` (D57, D58).** **Decide:** a comment change is a second kind of change in the same messages.
@@ -143,11 +161,16 @@ Each **Decide** is a choice the plan can't make alone. The answers are recorded 
 **Q6. Reactions.** **Decide:** a closed set of the mockup's two, on comments only.
 - **Kinds:** `agree` (the tick) and `seen` (the eyes), as pixel icons in the design system. A third kind is a core change later.
 - **Storage:** `comment_reaction (workspace_id, comment_id, kind, principal_id, at)`, with the primary key in that order: one of each kind per principal per comment. Adding or removing one is idempotent and shows on the feed (Q4).
-- **The bump:** a reaction that changes something calls `touch_comment(p_comment_id)`, a narrow `SECURITY DEFINER` function like D52's delete.
-  - It checks that the caller has `rls_hubs(2)` on the comment's hub and that the comment isn't a tombstone.
-  - Then it takes the workspace counter and sets only `changed_seq`.
-  - So a commenter reacts to others' comments without any `UPDATE` right on them.
-  - Reading reactions by their own `seq` would avoid the function, but it would make `/changes` read a third table.
+- **The write:** `set_reaction(p_comment_id, p_kind, p_on)` is a narrow `SECURITY DEFINER` function, `SET search_path = public, pg_temp`, like D52's delete. It does the reaction write and the bump together:
+  1. It locks the workspace row (`rls_workspace()`), then the comment found by `workspace_id = rls_workspace() AND id = p_comment_id`, the same lock order as every comment write. Comment and hub IDs repeat across workspaces, so the comment is never looked up by ID alone.
+  2. It checks that the caller has `rls_hubs(2)` on the comment's hub and that the comment isn't deleted. A missing or hidden comment is "not found", alike.
+  3. It inserts or deletes only the caller's own row (`principal_id = rls_principal()`).
+  4. Only when that changed something does it take `next_revision_seq` from `rls_workspace()` and set the comment's `changed_seq`.
+- **What that gives:**
+  - a commenter reacts to others' comments without any `UPDATE` right on them;
+  - nobody can react as someone else;
+  - nobody can bump a comment without reacting.
+- **Not chosen:** reading reactions by their own `seq` would avoid the function, but it would make `/changes` read a third table.
 - **The first reaction:** the mockup shows only pills that already have a count. M6-05 designs a quiet "React" control that offers both kinds.
 - **No reactions on items:** the mockup has none, and a task's state belongs in its fields.
 - **Routes:** `PUT` and `DELETE /comments/:commentId/reactions/:kind`.
@@ -183,7 +206,8 @@ Each **Decide** is a choice the plan can't make alone. The answers are recorded 
 
   `binding` is `itemBindingSchema`, as in `fields`, and `limit` is 5 to 50. All three are data blocks with `bindings: ['item']`, like `fields`, so a root view can show them for a fixed, rule-picked or `$block`-selected item. They count against D77's 20 data blocks.
 - **View data** (D83) resolves their item as it does for `fields`. In the same snapshot, it also carries the newest `limit` comments of a `comments` block and the newest `limit` entries of an `activity` block.
-  - These are bounded by the 20-data-block cap times 50, and stay under D83's one request, deadline and in-flight count.
+  - These comments and entries count toward D83's 1,000 items per view data answer, with items. One page can't go past 1,000 things whatever mix of blocks it has.
+  - They stay under D83's one request, deadline and in-flight count.
   - The blocks refetch with view data on the feed. "Show more" on the page pages through the comments and activity routes.
 - **The digest** (D86) renders that view data, so the two can't disagree:
   - `document` as the attribute's Markdown, cut to 2 KiB;
@@ -197,7 +221,7 @@ Each **Decide** is a choice the plan can't make alone. The answers are recorded 
   - activity as the right-hand "History", with `include` on revisions, since comments are already shown.
 
   These are the same components the blocks use.
-- **The description attribute:** a hub setting, `description_attribute_id` on the hub's folder row, next to D50's `title_attribute_id` and built the same way.
+- **The description attribute:** a hub setting, `description_attribute_id` on the hub's folder row, next to D50's `title_attribute_id` and built the same way. D71's template carries it as `descriptionAttributeId` beside `titleAttributeId`, so export and import keep it.
   - It is one of the hub's `rich_text` attributes, set in hub settings by hub admins, and cleared when the attribute is removed.
   - Without one, the item page shows rich text attributes as fields, as today.
   - It costs one column in 0020, and avoids reviving the "first by position" stopgap that D50 retired.
@@ -266,11 +290,14 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
 **Q14. Naming authors, and agents in the UI (ROLES, gated).** **Decide:** comment, activity and mention responses carry `principals: { id, name, kind }[]` for every principal they name: authors, deleters, mentions, reactors and revision actors. The list covers only principals in entries the reader can already see.
 - **Why:** today the web app names only people who haven't been removed. The mockup's "qa-agent · Agent", and every agent comment in the exit, would show as a short ID with no tag.
 - **What it reveals:** a principal's name and kind, only where that principal already acted or was named on an item the reader can read. Listing a hub's agents stays with hub admins.
-- **ROLES change:** the "Agent keys" section says a key's name and kind are shown to readers of items it acted on.
+- **Actor values:** the single-item read (`GET /items/:itemId`, which the item page uses) gains the same `principals` for the item's actor values and `updatedBy`. So Details ("Reviewers: Kofi, review-agent"), the Build hub's Owner and Reviewer, and the picker's actor values are named too. Tables, lists and boards in root views still name people only from `/members`, as today (Deferred).
+- **ROLES change:** both directions are written down.
+  - The "Agent keys" section says a key's name and kind are shown to readers of items it acted on, commented on, was mentioned in or is an actor value of.
+  - The same section says an agent key sees the names and kinds of people who did so in its hub, though never the member list.
 - **Not chosen:** a lookup by IDs limited to principals that appear in the hub. It needs its own route, and RLS to answer "appears in the hub".
-- **History:** the web app uses these names in History and ActorChip too, so a removed member or an agent shows a name there as well.
+- **History:** the web app uses these names in History and on the item page's ActorChips too, so a removed member or an agent shows a name there as well.
 
-**Q15. Recording the answers.** Q1 to Q14 are recorded in `docs/DECISIONS.md` as D93 onward in the gated PR (M6-01). D15 and D77 are amended (three blocks built), as are D44 and ARCHITECTURE (no `document` table; mention node in comments only), D50 (the description attribute beside the title), D70 (rich text and comments), D86 (the digest of the new blocks), D88 (which comment tools take `clientMutationId` and `cause`) and D90 (what moved). `docs/ROLES.md` gains the rows in Q3 and the line in Q14.
+**Q15. Recording the answers.** Q1 to Q14 are recorded in `docs/DECISIONS.md` as D93 onward in the gated PR (M6-01). D15 and D77 are amended (three blocks built), as are D44 and ARCHITECTURE (no `document` table; mention node in comments only), D50 (the description attribute beside the title), D70 (rich text and comments), D71 (`descriptionAttributeId` in the template), D86 (the digest of the new blocks), D88 (which comment tools take `clientMutationId` and `cause`) and D90 (what moved). `docs/ROLES.md` gains the rows in Q3 and the line in Q14.
 
 ## Issues
 
@@ -285,16 +312,17 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
     - `feed.ts`: `commentChangeSchema`, and `comments` on the `changes` message and the `/changes` response;
     - `roles.ts`: `comment.react`, `comment.editOwn`, `comment.delete`, with the table in Q3 as tests;
     - the `principals` reference shape (Q14) on comment, activity and mention responses;
-    - `description_attribute_id` on the hub shapes and the hub settings update (Q9);
+    - `description_attribute_id` on the hub shapes and the hub settings update, and `descriptionAttributeId` in `hub-template.ts` (Q9);
+    - `principals` on the single-item read (Q14);
     - `views.ts`: `document`, `comments` and `activity` in `BLOCK_TYPES` with their configs and a check that `document.attribute` is rich text;
     - `mcp.ts`: the Q11 tools;
     - `view-data.ts`: the entries of comments and activity blocks (Q9); `digest.ts` notes their rendering.
   - **Migration `0020_comments`:**
     - `comment`, `comment_mention` and `comment_reaction` as in Q1, Q5 and Q6, every key and index leading with `workspace_id`;
     - checks on body size, a tombstone with a null body, and `deleted_by` only with `deleted_at`;
-    - RLS per Q3, and grants to `sixteenbit_app`: `SELECT`, `INSERT` and `UPDATE` on chosen columns of `comment`, and `SELECT`, `INSERT` and `DELETE` on the two link tables (a reaction or a mention is removed, never a comment);
+    - RLS per Q3, and grants to `sixteenbit_app`: `SELECT`, `INSERT` and `UPDATE` on chosen columns of `comment`, `SELECT`, `INSERT` and `DELETE` on `comment_mention`, and `SELECT` and `DELETE` on `comment_reaction` (Q3);
     - `workspace_guard` amended so `rls_hubs(2)` may take `next_revision_seq`;
-    - `comment_guard` (Q2) and `touch_comment` (Q6);
+    - `comment_guard` (Q2) and `set_reaction` (Q6);
     - `folder.description_attribute_id` on hub rows, guarded like `title_attribute_id` (Q9);
     - the down migration drops all of it and restores the guard.
   - **Tests:**
@@ -302,8 +330,16 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
     - RLS for each of the four hub roles, an agent and a viewer-capped person;
     - a commenter takes a `seq`, and a viewer can't;
     - a comment on an item in a hidden hub is invisible and can't be inserted;
-    - `comment_guard`: an author can't change `seq`, `author`, `item_id`, `hub_id` or `created_at`, or undo a tombstone; a hub admin can tombstone another's comment but not rewrite its body;
-    - `touch_comment`: a commenter bumps another's comment, a viewer can't, and a tombstone can't be bumped.
+    - `comment_guard`: an author can't change `seq`, `author`, `item_id`, `hub_id` or `created_at`, or undo a tombstone; a hub admin can tombstone another's comment but not rewrite its body; `deleted_by` must be the caller; `changed_seq` can't go down;
+    - `set_reaction`:
+      - a commenter reacts to another's comment, and a viewer can't;
+      - a deleted comment can't be reacted to;
+      - a repeat changes nothing and takes no `seq`;
+      - two workspaces with the same hub ID and the same comment ID: a call from one never reads, reacts to or bumps the other, and never takes the other's counter;
+    - link tables:
+      - a direct insert into `comment_reaction` is refused;
+      - a mention can't be inserted or deleted on someone else's comment;
+      - a deleted comment's mentions and reactions can be cleared, and a live comment's can't, except the author's own mentions.
   - **Docs:**
     - ARCHITECTURE: data model, API rows (comments, reactions, mentions, activity), the `document` row removed, the feed shape;
     - `docs/ROLES.md`: Q3 and Q14;
@@ -316,7 +352,7 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
 - **Acceptance:**
   - **Routes:** `GET` and `POST /items/:itemId/comments`, `PATCH /comments/:commentId` (author only), `DELETE /comments/:commentId` (author or hub admin, a tombstone), each through `can()` and RLS.
   - **Writes:** each write takes `changed_seq` (and `seq` on create) from the workspace counter in its transaction, sends the revision NOTIFY, and answers with the comment and the workspace `seq`.
-  - **Bodies:** either form (Q11); mentions are validated (Q5) and `comment_mention` rows are replaced in the same transaction; `body_text` comes from core.
+  - **Bodies:** either form (Q11); mentions are validated (Q5) and written by Q5's edit rule (unchanged ones kept, new ones at the edit's `changed_seq`, removed ones deleted) in the same transaction; a delete clears the comment's mentions and reactions (Q3); `body_text` comes from core.
   - **Retries:** a create's `clientMutationId` replays answer as the first attempt did; the same ID with a different body is 422.
   - **Names:** responses carry `principals` (Q14). A test checks that an agent author and a removed member are named, and that no principal outside the page's entries is listed.
   - **Tests:**
@@ -342,7 +378,7 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
 ## M6-04 Reactions and mentions
 - **Role:** backend · **Depends on:** M6-02 · **Gated (needs-human):** no
 - **Acceptance:**
-  - `PUT` and `DELETE /comments/:commentId/reactions/:kind`, idempotent and commenter and up, bumping through `touch_comment` (Q6). Reactions are not allowed on a tombstone (409 `deleted`).
+  - `PUT` and `DELETE /comments/:commentId/reactions/:kind`, idempotent and commenter and up, through `set_reaction` (Q6). Reactions are not allowed on a tombstone (409 `deleted`).
   - `GET /mentions?after=&limit=` per Q5.
   - **Tests:**
     - two principals react to the same comment;
@@ -493,3 +529,4 @@ There is no separate `reply` or `mention` tool: a reply is a comment on the same
 - Collaborative editing of rich text.
 - A trigram index for search, unless M6-07's budget needs it.
 - Mentions inside rich text attributes.
+- Naming agents and removed members in tables, lists and boards (Q14 covers the item page only).
