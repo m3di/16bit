@@ -44,5 +44,6 @@ const list = computed(() => listValue(value))
     :label="label"
     :limit="LIMIT"
   />
-  <ValueCell v-else :attribute="attribute" :value="value" />
+  <!-- A past value is never flagged stale (D69): only the field on the page is. -->
+  <ValueCell v-else :attribute="attribute" :value="value" :flag-stale="false" />
 </template>

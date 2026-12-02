@@ -153,6 +153,10 @@ describe('stale flag', () => {
     expect(fresh).not.toContain('data-stale')
     // Without freshFor, never.
     expect(await ssr(ValueCell, { attribute: plain, value: old })).not.toContain('data-stale')
+    // A past value, as in the history, never.
+    expect(
+      await ssr(ValueCell, { attribute: checked, value: old, flagStale: false }),
+    ).not.toContain('data-stale')
   })
 
   it('flags nothing before the server clock is known', async () => {

@@ -265,7 +265,13 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
 
   // 5. The item page flags the field and says by how much.
   await page.goto(`/w/${WS}/items/${oldItem.id}`)
-  await expect(page.locator('[data-stale]')).toHaveText('Stale: older than 2 hours')
+  const fields = page.getByRole('region', { name: 'Fields' })
+  await expect(fields.locator('[data-stale]')).toHaveText('Stale: older than 2 hours')
+  // The history shows the value as it was written, never flagged: only the field is.
+  const written = page.locator(`[data-history] [data-history-change="${checked.id}"]`)
+  await expect(written.first()).toBeVisible()
+  await expect(written.locator('[data-stale]')).toHaveCount(0)
+  await expect(page.locator('[data-stale]')).toHaveCount(1)
 
   // 6. At phone width the filter is there and usable.
   await page.setViewportSize({ width: 390, height: 844 })

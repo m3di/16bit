@@ -12,6 +12,11 @@ export interface ValueCellProps {
   /** Missing when the column has no attribute; the cell is then empty. */
   attribute: Attribute | undefined
   value: ItemValues[string] | undefined
+  /**
+   * Flag a date past its `freshFor` (D69). Off for past values, such as a history entry: only a
+   * current value can be stale.
+   */
+  flagStale?: boolean
 }
 
 /** Lists in a 36px row show this many entries and a "+N" count. */
@@ -25,6 +30,7 @@ const CELL_LIMIT = 2
 export const ValueCell: FunctionalComponent<ValueCellProps> = ({
   attribute,
   value,
+  flagStale = true,
 }): VNodeChild => {
   // Empty cells stay blank, as for every other type, rather than repeating "Empty" down a column.
   if (
@@ -64,7 +70,11 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
     case 'date': {
       const text = formatValue(attribute, value)
       // Only a date with `freshFor` reads the clock, so other tables never re-render on its tick.
-      if (freshForOf(attribute) === null || !isStaleValue(attribute, value, serverNow())) {
+      if (
+        !flagStale ||
+        freshForOf(attribute) === null ||
+        !isStaleValue(attribute, value, serverNow())
+      ) {
         return text
       }
       return h('span', { class: 'inline-flex min-w-0 items-center gap-2' }, [
@@ -89,4 +99,4 @@ export const ValueCell: FunctionalComponent<ValueCellProps> = ({
     }
   }
 }
-ValueCell.props = ['attribute', 'value']
+ValueCell.props = ['attribute', 'value', 'flagStale']
