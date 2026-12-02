@@ -70,6 +70,8 @@ export interface Io {
     options?: RunOptions,
   ): Promise<{ code: number; stdout: string }>
   prompt(question: string, hidden?: boolean): Promise<string>
+  /** Whether stdin is a terminal, so a hidden prompt can be typed into. */
+  interactive: boolean
   log(line: string): void
   now(): Date
 }
@@ -354,6 +356,12 @@ export async function restore(io: Io, file: string | undefined): Promise<void> {
 
 /** `pnpm team:owner <email> [--name <name>]`. The password is typed here, sent on stdin. */
 export async function owner(io: Io, args: string[]): Promise<void> {
+  // Piped or closed stdin (Claude Code's `!` prompt, CI) can't take a hidden password: say so
+  // before anything runs, rather than fail at the prompt with "stdin was closed".
+  if (!io.interactive) {
+    const shown = args.length > 0 ? args.join(' ') : '<email>'
+    throw new TeamError(`run this in a terminal: node scripts/team.ts owner ${shown}`)
+  }
   requireEnvTeam(io.root)
   const nameAt = args.indexOf('--name')
   const name = nameAt >= 0 ? args[nameAt + 1] : undefined
@@ -471,6 +479,7 @@ function systemIo(root: string): Io & { close(): void } {
   const muted = { on: false }
   return {
     root,
+    interactive: process.stdin.isTTY,
     log: (line) => {
       console.log(line)
     },

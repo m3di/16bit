@@ -84,7 +84,7 @@ Project scripts (Node 26 and pnpm 12; see `README.md` for setup without corepack
 - `pnpm team:up`: the team stack (D89), project `16bit-team` on http://127.0.0.1:8090, apart from the dev stack. Builds only from a clean detached worktree of `origin/main` (`.worktrees/team-build`), and backs up first; no backup, no rebuild. Never point it at the dev database or the :8080 stack's volume.
 - `pnpm team:backup`: `pg_dump -Fc` of the team database into gitignored `backups/`. The lead runs it at the end of every sprint pass.
 - `pnpm team:restore <file>`: deletes the team data and restores a backup. Only on the maintainer's yes; it asks for the workspace name and backs up first.
-- `pnpm team:owner <email>`: the maintainer's account, owner of the `team` workspace; prompts for the password. The maintainer runs it, never an agent.
+- `pnpm team:owner <email>`: the maintainer's account, owner of the `team` workspace; prompts for the password, so it needs a real terminal (it refuses when stdin is not one, for example from Claude Code's `!` prompt). The maintainer runs it, never an agent.
 - `pnpm team:seed [--dry-run]`: open GitHub issues (fetched with `gh` on the host into `backups/issues/`) into the Build hub, keyed by issue number. `--dry-run` writes nothing.
 - `pnpm build-hub:keys [role ...]`: create or rotate the per-role agent keys into gitignored `.env.build-hub`; `scripts/build-hub-headers.ts <role>` is the `headersHelper` that reads them.
 - All team commands run from the main checkout (they refuse a worktree), use the compose file at `origin/main` in `.worktrees/team-build`, run in the team stack's `migrate` container, and refuse any database but `sixteenbit_team`; none reads `.env`.
