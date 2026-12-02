@@ -402,6 +402,34 @@ describe('HistoryBlock', () => {
     expect(t).toContain('Newer changes could not be loaded.')
     expect(t).toContain('change 9')
   })
+
+  it("says an unreadable change can't be shown, keeping who and when, and no old value behind it", async () => {
+    const unreadable: RevisionEntry = {
+      ...rev(7, 2, { op: 'update', values: {} }),
+      patch: null,
+      unreadable: true,
+    }
+    const html = await history(
+      readyHistory([
+        rev(9, 3, { op: 'update', values: { title: 'C' } }),
+        unreadable,
+        rev(4, 1, { op: 'create', folderId: 'bld', values: { title: 'A' } }),
+      ]),
+    )
+    const entry = (seq: number) =>
+      text(
+        html.slice(html.indexOf(`data-history-entry="${String(seq)}"`)).split('</li>')[0] ?? '',
+      ).replace(/&#39;/g, "'")
+    expect(entry(7)).toContain('Lea Lead changed')
+    expect(entry(7)).toContain('change 7')
+    expect(entry(7)).toContain("This change can't be shown")
+    expect(html).toContain('datetime="2026-11-20T10:00:00.000Z"')
+    expect(html.match(/data-history-unreadable/g)).toHaveLength(1)
+    // The title before change 9 is unknown: the unreadable change may have set it.
+    expect(entry(9)).toContain('Title C')
+    expect(entry(9)).not.toContain('from')
+    expect(entry(4)).toContain('Lea Lead created the item')
+  })
 })
 
 describe('ItemBody history', () => {

@@ -118,8 +118,16 @@ const showValue = (v: ItemValues[string] | undefined) => !isEmpty(v)
             <span class="font-mono text-secondary text-ink3">change {{ entry.seq }}</span>
           </div>
 
+          <!-- The server could not read this revision's stored patch (issue 222): who and when stay. -->
+          <p
+            v-if="entry.patch === null"
+            class="m-0 text-secondary text-ink3"
+            data-history-unreadable
+          >
+            This change can't be shown
+          </p>
           <ul
-            v-if="changes.length > 0"
+            v-else-if="changes.length > 0"
             class="m-0 flex list-none flex-col gap-1 p-0"
             :aria-label="`Fields changed in change ${String(entry.seq)}`"
           >
