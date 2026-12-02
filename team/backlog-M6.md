@@ -34,7 +34,7 @@ The initial plan for M6. Once the maintainer has answered the questions, each ne
 
 **Already decided for M6:**
 - **Maintainer, 2026-12-02:** go for M6, planned first, with its contracts and migration brought as one gated batch (the M5 report's question 3).
-- **Not known to this plan:** the answers to the M5 report's questions 1, 2 and 4 (the unmocked UI, the sprint-6 follow-ups, housekeeping). Q13 assumes that BLD-31, BLD-33, BLD-34, BLD-36, #340 and #349 finish before M6 starts, as the report suggested. If they don't, they join wave 1.
+- **Maintainer, 2026-12-02, the rest of the M5 report:** the parts built without a mockup (template export and import, the freshness UI) are fine as they are; the sprint-6 follow-ups (BLD-31, BLD-33, BLD-34, BLD-36, BLD-27 = #340, BLD-30 = #349, and BLD-37 found since) finish first and are in progress; the stray `.pnpm-store/` and the old worktrees are removed. Any follow-up not merged when wave 1 starts joins wave 1.
 
 ## Questions for the maintainer
 
