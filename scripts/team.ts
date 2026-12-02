@@ -51,6 +51,9 @@ export const GH_FIELDS = 'number,title,state,url,labels,milestone,body'
 
 export class TeamError extends Error {}
 
+/** `Io.prompt` found stdin at its end (closed, or a pipe with no more lines) before a line came. */
+export class StdinClosed extends TeamError {}
+
 export interface RunOptions {
   /** Written to the command's stdin. */
   input?: string
@@ -308,11 +311,6 @@ export async function up(io: Io): Promise<void> {
  * first; without one, nothing is changed.
  */
 export async function restore(io: Io, file: string | undefined): Promise<void> {
-  // The workspace name is typed at a prompt: without a terminal, say so before anything runs
-  // (no database started, no backup, nothing stopped), rather than fail with "stdin was closed".
-  if (!io.interactive) {
-    throw new TeamError(`run this in a terminal: node scripts/team.ts restore ${file ?? '<file>'}`)
-  }
   requireEnvTeam(io.root)
   if (!file) throw new TeamError('usage: pnpm team:restore <backup file>')
   const dump = resolve(file)
@@ -329,7 +327,18 @@ export async function restore(io: Io, file: string | undefined): Promise<void> {
     )
   ).trim()
   io.log(`team:restore: this deletes ALL data of the team stack and restores ${basename(dump)}.`)
-  const answer = await io.prompt(`Type the workspace name (${name}) to go ahead: `)
+  // Nothing is backed up, stopped or deleted before this answer. A piped name is fine (CI does
+  // that); stdin that ends first (Claude Code's `!` prompt) is refused with what to do instead.
+  let answer: string
+  try {
+    answer = await io.prompt(`Type the workspace name (${name}) to go ahead: `)
+  } catch (error) {
+    if (!(error instanceof StdinClosed)) throw error
+    throw new TeamError(
+      'stdin ended before the workspace name was typed; nothing was changed. Run it in a ' +
+        `terminal, or pipe the name in: echo '${name}' | node scripts/team.ts restore ${file}`,
+    )
+  }
   if (answer.trim() !== name) throw new TeamError('the name does not match; nothing was changed')
 
   let fresh: string | undefined
@@ -538,7 +547,7 @@ function systemIo(root: string): Io & { close(): void } {
       const next = await lines?.next()
       muted.on = false
       if (hidden && process.stdin.isTTY) process.stdout.write('\n')
-      if (!next || next.done === true) throw new TeamError('no answer; stdin was closed')
+      if (!next || next.done === true) throw new StdinClosed('no answer; stdin was closed')
       return next.value
     },
     close() {
