@@ -7,7 +7,7 @@ import {
   idSchema,
   itemSchema,
   itemValuesSchema,
-  principalRefSchema,
+  principalRefsSchema,
   principalSchema,
   timestampSchema,
   workspaceSchema,
@@ -369,7 +369,7 @@ export type GetItemQuery = z.input<typeof getItemQuerySchema>
 export const itemReadSchema = itemSchema.extend({
   linked: z.record(idSchema, linkedItemSchema).optional(),
   linkedTruncated: z.boolean().optional(),
-  principals: z.array(principalRefSchema).optional(),
+  principals: principalRefsSchema.optional(),
   ...responseSeq,
 })
 export type ItemRead = z.infer<typeof itemReadSchema>

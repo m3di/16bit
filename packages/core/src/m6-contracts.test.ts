@@ -9,6 +9,10 @@ import {
   checkEntryBlock,
   checkHubTemplate,
   COMMENT_MAX_BYTES,
+  commentPageSchema,
+  commentsBlockDataSchema,
+  MAX_ENTRY_BLOCK_LIMIT,
+  MAX_PRINCIPAL_REFS,
   commentBodyDocSchema,
   commentBodyFromText,
   commentBodyInputSchema,
@@ -351,6 +355,27 @@ describe('names (D106)', () => {
         principals: [{ id: 'u1', name: 'Sara', kind: 'user', workspaceRole: 'owner' }],
       }).success,
     ).toBe(false)
+  })
+
+  it(`names at most ${String(MAX_PRINCIPAL_REFS)} principals, and a block holds at most ${String(MAX_ENTRY_BLOCK_LIMIT)} entries`, () => {
+    const refs = (n: number) =>
+      Array.from({ length: n }, (_, i) => ({ id: `p${String(i)}`, name: 'P', kind: 'user' }))
+    const page = { items: [], nextCursor: null, seq: 1 }
+    expect(
+      commentPageSchema.safeParse({ ...page, principals: refs(MAX_PRINCIPAL_REFS) }).success,
+    ).toBe(true)
+    expect(
+      commentPageSchema.safeParse({ ...page, principals: refs(MAX_PRINCIPAL_REFS + 1) }).success,
+    ).toBe(false)
+    const block = (n: number) => ({
+      kind: 'comments',
+      item: null,
+      comments: Array.from({ length: n }, () => comment),
+      more: false,
+      principals: [],
+    })
+    expect(commentsBlockDataSchema.safeParse(block(MAX_ENTRY_BLOCK_LIMIT)).success).toBe(true)
+    expect(commentsBlockDataSchema.safeParse(block(MAX_ENTRY_BLOCK_LIMIT + 1)).success).toBe(false)
   })
 
   it('has error codes for an invalid mention and a deleted comment', () => {

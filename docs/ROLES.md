@@ -73,7 +73,7 @@ A person's **effective hub role** is their hub grant, capped by their workspace 
 - Writes are recorded with the key's principal as `updated_by`.
 - A key's name and kind are shown to readers of items it acted on, commented on, was mentioned in, or is an actor value of (D106). That is how "qa-agent · Agent" appears on an item; listing a hub's agent keys stays with hub admins.
 - In the other direction, a key sees the names and kinds of the people and agents who did so on items of its hub (comment, activity and mention responses, and the single-item read), though never the member list.
-- A key can mention any principal of the workspace by ID; an unknown or removed ID is refused alike, so this tells it no more than an actor value already does (D97).
+- Mentions reveal names. Anyone who can comment on a hub (commenter and above, agent keys with a commenter or editor grant included) can mention any active principal of the workspace by ID. The comment response then names every principal it mentions (D106), so whoever knows a principal's ID learns that principal's name and kind by mentioning it. Before M6 only editors could do this, through actor values. An unknown or removed ID is refused, the same 422 `invalid_mention` for both, so a mention also confirms that an ID is an active principal (D97). Neither reveals the member list or who holds a grant, and IDs are not secret.
 
 ## Relations across hubs
 

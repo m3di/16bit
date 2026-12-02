@@ -2,8 +2,8 @@ import { z } from 'zod'
 import { aggregateGroupSchema, timeZoneSchema } from './aggregate.ts'
 import { linkedItemSchema } from './api.ts'
 import { activityEntrySchema, commentSchema } from './comment.ts'
-import { idSchema, itemSchema, principalRefSchema } from './entities.ts'
-import { MAX_VIEW_BLOCKS, viewErrorSchema } from './views.ts'
+import { idSchema, itemSchema, principalRefsSchema } from './entities.ts'
+import { MAX_ENTRY_BLOCK_LIMIT, MAX_VIEW_BLOCKS, viewErrorSchema } from './views.ts'
 
 // View data (D83): `GET /v1/workspaces/:workspaceId/folders/:folderId/view/data`, every data
 // block of the folder's view (stored, or the default at version 0) in one read-only snapshot
@@ -120,9 +120,9 @@ export const itemBlockDataSchema = z.strictObject({
 export const commentsBlockDataSchema = z.strictObject({
   kind: z.literal('comments'),
   item: itemSchema.nullable(),
-  comments: z.array(commentSchema),
+  comments: z.array(commentSchema).max(MAX_ENTRY_BLOCK_LIMIT),
   more: z.boolean(),
-  principals: z.array(principalRefSchema),
+  principals: principalRefsSchema,
 })
 
 /**
@@ -133,9 +133,9 @@ export const commentsBlockDataSchema = z.strictObject({
 export const activityBlockDataSchema = z.strictObject({
   kind: z.literal('activity'),
   item: itemSchema.nullable(),
-  entries: z.array(activityEntrySchema),
+  entries: z.array(activityEntrySchema).max(MAX_ENTRY_BLOCK_LIMIT),
   more: z.boolean(),
-  principals: z.array(principalRefSchema),
+  principals: principalRefsSchema,
 })
 
 // `commentsBlockDataSchema` and `activityBlockDataSchema` join this union with the M6 block

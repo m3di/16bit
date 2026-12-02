@@ -13,7 +13,7 @@ import {
   type RichTextBlock,
   type RichTextDoc,
 } from './attribute-types/rich-text-doc.ts'
-import { idSchema, principalRefSchema, timestampSchema } from './entities.ts'
+import { idSchema, principalRefsSchema, timestampSchema } from './entities.ts'
 import { noNul } from './nul.ts'
 
 // Comments, mentions, reactions and the activity stream (M6: D93 to D99, D103, D106). Shapes
@@ -178,7 +178,7 @@ export type EditComment = z.input<typeof editCommentSchema>
 export const deleteCommentBodySchema = z.strictObject({ cause: itemCauseSchema.optional() })
 export type DeleteCommentBody = z.infer<typeof deleteCommentBodySchema>
 
-const principals = { principals: z.array(principalRefSchema) }
+const principals = { principals: principalRefsSchema }
 
 /** One kind of reaction on a comment, and who reacted, oldest first. Kinds with nobody are left out. */
 export const commentReactionSchema = z.strictObject({
