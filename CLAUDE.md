@@ -23,7 +23,7 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 
 ## Current milestone
 
-**M5, MCP and agent coordination: in progress** (see `team/backlog-M5.md`). M4 is complete (`docs/reports/M4.md`). M0 to M4 reports are in `docs/reports/`.
+**M5, MCP and agent coordination: complete** (`docs/reports/M5.md`). M6 (communication) starts after the maintainer's go. M0 to M5 reports are in `docs/reports/`.
 
 ## Rules that always apply
 
