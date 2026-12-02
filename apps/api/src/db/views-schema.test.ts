@@ -158,6 +158,7 @@ describe('0016_views up, down and up again', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await guard()).not.toEqual(guard0009)
     expect(await folderUpdateGrant()).toEqual(
@@ -198,6 +199,7 @@ describe('0016_views up, down and up again', () => {
       '0018_external_login',
       '0019_hidden_neighbours',
       '0020_comments',
+      '0021_active_principals',
     ])
     expect(await guard()).not.toEqual(guard0009)
     await editorStillGuarded()
