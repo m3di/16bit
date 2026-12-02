@@ -59,6 +59,59 @@ describe('components', () => {
     expect(html).toContain('<option value="a"')
   })
 
+  it('Select stacks its label over the select by default', async () => {
+    const html = await render(BaseSelect, {
+      label: 'Role',
+      hint: 'Who can edit.',
+      options: [{ value: 'a', label: 'A' }],
+    })
+    expect(html).toMatch(/^<div class="flex flex-col gap-1"/)
+    expect(html).not.toContain('data-label-position')
+    expect(html).toMatch(/<label for="[^"]+" class="text-secondary text-ink3">Role<\/label>/)
+    expect(html).not.toContain('col-start-2')
+  })
+
+  it('Select with an inline label puts it beside the select, hint and error under the select', async () => {
+    const opts = { label: 'Show', labelPosition: 'inline', options: [{ value: 'a', label: 'A' }] }
+    const html = await render(BaseSelect, {
+      ...opts,
+      size: 'sm',
+      hint: 'Only stale items.',
+      error: 'Pick one.',
+    })
+    const id = String(/<select[^>]* id="([^"]+)"/.exec(html)?.[1])
+    expect(html).toMatch(
+      /^<div class="grid grid-cols-\[auto_minmax\(0,1fr\)\][^"]*" data-label-position="inline"/,
+    )
+    // A real, visible label, so a click on it focuses the select; as tall as the sm select.
+    expect(html).toMatch(
+      new RegExp(`<label for="${id}" class="[^"]*inline-flex[^"]*min-h-7[^"]*">Show</label>`),
+    )
+    expect(html).not.toContain('sr-only')
+    // The hint and error sit in the select's column, after it, and still describe it.
+    expect(html).toMatch(
+      /<\/select>[\s\S]*<span id="[^"]+-hint" class="text-secondary text-ink3 col-start-2">Only stale items\.<\/span>/,
+    )
+    expect(html).toMatch(
+      /<span id="[^"]+-error" class="text-secondary text-danger col-start-2">Pick one\.<\/span>/,
+    )
+    expect(html).toContain(`aria-describedby="${id}-hint ${id}-error"`)
+
+    const md = await render(BaseSelect, opts)
+    expect(md).toMatch(/<label[^>]*class="[^"]*min-h-8[^"]*">Show<\/label>/)
+  })
+
+  it('Select ignores the inline position when its label is hidden', async () => {
+    const html = await render(BaseSelect, {
+      label: 'Role for Sara',
+      labelHidden: true,
+      labelPosition: 'inline',
+      options: [{ value: 'a', label: 'A' }],
+    })
+    expect(html).toMatch(/^<div class="flex flex-col gap-1"/)
+    expect(html).toMatch(/<label[^>]*class="sr-only">Role for Sara<\/label>/)
+  })
+
   it('StatusDot always shows its label', async () => {
     expect(await render(StatusDot, { label: 'Active now', tone: 'success' })).toContain(
       'Active now',

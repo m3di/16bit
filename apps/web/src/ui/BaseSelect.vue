@@ -18,15 +18,22 @@ const {
   hint = '',
   error = '',
   labelHidden,
+  labelPosition = 'top',
   disabled,
 } = defineProps<{
   label: string
   options: readonly SelectOption[]
-  /** md is 32px, sm is 28px for use inside table rows. */
+  /** md is 32px, sm is 28px for table rows, toolbars and title rows. */
   size?: 'sm' | 'md'
   hint?: string
   error?: string
   labelHidden?: boolean
+  /**
+   * `top` stacks the label over the select. `inline` puts it beside the select, level with it,
+   * with the hint and error under the select, for toolbars and title rows. Ignored with
+   * `labelHidden`.
+   */
+  labelPosition?: 'top' | 'inline'
   disabled?: boolean
 }>()
 
@@ -36,14 +43,32 @@ const errorId = `${id}-error`
 const describedBy = computed(
   () => [hint && hintId, error && errorId].filter(Boolean).join(' ') || undefined,
 )
+const inline = computed(() => labelPosition === 'inline' && !labelHidden)
+// Inline, the label is as tall as the select and centres its text, so it sits level with the
+// select's text at either size.
+const labelClass = computed(() => {
+  if (labelHidden) return 'sr-only'
+  if (!inline.value) return 'text-secondary text-ink3'
+  return [
+    'inline-flex items-center text-secondary whitespace-nowrap text-ink3',
+    size === 'sm' ? 'min-h-7' : 'min-h-8',
+  ]
+})
+// Inline, the hint and error take the select's column, so they wrap at its width.
+const underClass = computed(() => (inline.value ? 'col-start-2' : undefined))
 </script>
 
 <template>
-  <div class="flex flex-col gap-1">
-    <label :for="id" :class="labelHidden ? 'sr-only' : 'text-secondary text-ink3'">{{
-      label
-    }}</label>
-    <span class="relative inline-flex">
+  <div
+    :class="
+      inline
+        ? 'grid grid-cols-[auto_minmax(0,1fr)] items-start gap-x-2 gap-y-1'
+        : 'flex flex-col gap-1'
+    "
+    :data-label-position="inline ? 'inline' : undefined"
+  >
+    <label :for="id" :class="labelClass">{{ label }}</label>
+    <span class="relative inline-flex min-w-0">
       <select
         v-bind="$attrs"
         :id="id"
@@ -71,7 +96,11 @@ const describedBy = computed(
         <path d="M1 1l4 4 4-4" fill="none" stroke="currentColor" stroke-width="1.2" />
       </svg>
     </span>
-    <span v-if="hint" :id="hintId" class="text-secondary text-ink3">{{ hint }}</span>
-    <span v-if="error" :id="errorId" class="text-secondary text-danger">{{ error }}</span>
+    <span v-if="hint" :id="hintId" :class="['text-secondary text-ink3', underClass]">{{
+      hint
+    }}</span>
+    <span v-if="error" :id="errorId" :class="['text-secondary text-danger', underClass]">{{
+      error
+    }}</span>
   </div>
 </template>
