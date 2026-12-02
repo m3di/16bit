@@ -2,11 +2,12 @@
 description: Run one iteration of the sprint loop
 ---
 
-Run one pass of "The sprint loop" in `docs/WORKFLOW.md`, using the settings recorded at the top of that file.
+Run one pass of "The sprint loop" in `docs/WORKFLOW.md`, using the settings recorded at the top of that file. The board is the Build hub: read it with your `build-lead` MCP tools, starting from the Board's `digest` (`folderId: "build-board"`). Pull requests, CI and verdicts are on GitHub. If the hub's tools are missing or fail, stop and tell the maintainer.
 
-- Dispatch subagents by role with the issue or pull request number and nothing else they could get from GitHub themselves. Run independent ones in parallel, up to the parallel limit.
+- Dispatch subagents by role with the task's item ID (for example `issue-206`) or the pull request number, and nothing else they could read from the hub or GitHub themselves. Run independent ones in parallel, up to the parallel limit.
+- Every write you make to the hub (a new task, a stage move, a merge, "Needs maintainer") carries a `cause` whose note starts with `[lead]`.
 - Never dispatch the reviewer on a pull request whose author role is also reviewing it, and never merge a gated change without the maintainer's explicit yes.
-- After the pass, post the status comment on the sprint issue and give the maintainer the same summary.
+- After the pass, give the maintainer the summary, and run `pnpm team:backup` from the main checkout.
 
 Keep looping only if the maintainer asked for continuous running. Otherwise stop after one pass and say what the next pass would do.
 
