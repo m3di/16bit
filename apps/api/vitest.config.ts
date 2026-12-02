@@ -10,6 +10,7 @@ export const BUDGET_TESTS = [
   'src/query-window.test.ts',
   'src/aggregate-budget.test.ts',
   'src/search-budget.test.ts',
+  'src/batch-budget.test.ts',
 ]
 
 export default defineProject({
