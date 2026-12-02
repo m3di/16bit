@@ -36,6 +36,19 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 - **No secrets in the repository.** Use `.env` locally and `.env.example` in git.
 - **Migrations:** apply them only to your own throwaway databases, never to the shared dev database. Never edit a merged migration; add a new one.
 - **Keep local runs light.** The maintainer's laptop overheats under heavy runs. Locally, run only lint, typecheck and the test files you changed or that cover your change (`pnpm exec vitest run <files> --maxWorkers=2`; never `query-window.test.ts`, which seeds 50,000 items). The full test suite, the full Playwright run, the budgets and production projects, and `pnpm seed:large` run in CI only: push and read the CI result. Never run a perf harness or CPU throttling locally. If you must watch one Playwright spec locally, run only it with `--project chromium` against an already running `pnpm dev` (`E2E_BASE_URL`), so no production build or second server starts. Start containers with `--cpus=2 --memory=3g`, keep at most one Postgres container per agent, and remove them as soon as you're done.
+
+  The maintainer's host has Node 23 and no working pnpm, so run these checks in a throwaway Node 26 container from your worktree. Replace `<n>` with your issue or BLD number and `<checks>` with the commands, for example `pnpm lint && pnpm typecheck && pnpm exec vitest run <files> --maxWorkers=2`. Leave out the two `db-<n>` lines and the `--network` and `-e` options when no check needs Postgres.
+
+  ```sh
+  docker run -d --name db-<n> --cpus=2 --memory=3g -e POSTGRES_USER=sixteenbit -e POSTGRES_PASSWORD=sixteenbit -e POSTGRES_DB=sixteenbit postgres:18.7-alpine3.24
+  docker run --rm --cpus=2 --memory=3g -v "$PWD":/w -w /w --network container:db-<n> \
+    -e MIGRATION_DATABASE_URL=postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit \
+    -e DATABASE_URL=postgres://sixteenbit_api:sixteenbit_api@127.0.0.1:5432/sixteenbit \
+    node:26.13.1 bash -c 'npm i -g pnpm@12.21.0 >/dev/null && pnpm install --frozen-lockfile && <checks>'
+  docker rm -f db-<n>
+  ```
+
+  Keep the Node version in step with `.nvmrc` and pnpm with `packageManager` in `package.json`. The install leaves Linux binaries in the worktree's `node_modules`; that is fine, since nothing runs them on the host.
 - **Scratch files:** any script or file a subagent writes to the shared scratchpad has the issue number in its name (for example `run-47.sh`). Two agents once shared a file name and one ran a command in the other's worktree.
 - **Stay inside this repository.** No destructive commands outside it, no force pushes, no rewriting published history.
 - **Pin and check versions.** When adding a dependency, use the current stable release and read its current documentation instead of relying on memory.
