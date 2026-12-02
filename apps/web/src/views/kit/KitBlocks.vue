@@ -359,6 +359,10 @@ const blockStates: Exclude<DataBlockState, 'ready'>[] = [
         <PageHeader title="" loading live="connecting" />
       </div>
       <div class="flex flex-col gap-2">
+        <span class="text-caption text-ink3">Page header as an h2 (a preview inside a page)</span>
+        <PageHeader title="Parcel Tracker v2" :level="2" />
+      </div>
+      <div class="flex flex-col gap-2">
         <span class="text-caption text-ink3">Card and column on their own</span>
         <BoardColumn label="Done" color="green" :count="0" :cards="[]" />
         <BoardCard title="Courier handoff API" :fields="[{ text: 'PT-210', mono: true }]" />

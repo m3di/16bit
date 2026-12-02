@@ -9,6 +9,7 @@ const {
   description = '',
   live = null,
   loading,
+  level = 1,
 } = defineProps<{
   title: string
   description?: string
@@ -16,6 +17,9 @@ const {
   live?: LiveStatus | null
   /** The title is not known yet: a skeleton in its place. */
   loading?: boolean
+  /** The title's heading level: 2 where the page already has its h1 (the composer's preview in
+   * hub settings). The look is the same at either level. */
+  level?: 1 | 2
 }>()
 </script>
 
@@ -29,9 +33,13 @@ const {
           class="block h-6 w-64 max-w-full animate-pulse rounded-chip bg-empty motion-reduce:animate-none"
         />
       </div>
-      <h1 v-else class="m-0 font-display text-page-title font-medium tracking-[-0.01em] text-ink">
+      <component
+        :is="level === 2 ? 'h2' : 'h1'"
+        v-else
+        class="m-0 font-display text-page-title font-medium tracking-[-0.01em] text-ink"
+      >
         {{ title }}
-      </h1>
+      </component>
       <p v-if="description && !loading" class="m-0 text-ink2">{{ description }}</p>
       <slot />
     </div>
