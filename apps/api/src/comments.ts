@@ -11,6 +11,7 @@ import {
   type CommentPage,
   type CommentWriteResult,
   type ItemCause,
+  type MentionsPage,
   type ReactionKind,
   type Subject,
 } from '@16bit/core'
@@ -19,7 +20,7 @@ import { z } from 'zod'
 import { checkHub, ownGrant } from './access.ts'
 import type { CommentTable, Database } from './db/database.ts'
 import { workspaceSeq } from './db/scope.ts'
-import { decodeCursor, encodeCursor, enforce, HttpError, notFound } from './http.ts'
+import { decodeCursor, encodeCursor, enforce, HttpError, notFound, sqlState } from './http.ts'
 import { checkCause, getItem, REVISION_CHANNEL } from './items.ts'
 import { principalRefs } from './principal-refs.ts'
 
@@ -522,4 +523,105 @@ export function deleteComment(
     await notifyChange(trx, workspaceId, seq)
     return { seq }
   })
+}
+
+/**
+ * `PUT` (`on`) and `DELETE /comments/:commentId/reactions/:kind`: the caller's own reaction of
+ * one kind, commenter and up (`comment.react`, D98), idempotent. Written by `set_reaction`
+ * (0020), which takes the comment writes' lock order itself and bumps the comment's
+ * `changed_seq` only when the reaction changed, so a repeat writes nothing, takes no `seq` and
+ * sends no NOTIFY. A tombstone is 409 `deleted`. Answers the comment as it is now.
+ */
+export function setReaction(
+  ctx: CommentContext,
+  commentId: string,
+  kind: ReactionKind,
+  on: boolean,
+): Promise<CommentWriteResult> {
+  const { workspaceId, principal } = ctx
+  return ctx.run(async (trx) => {
+    const current = await readComment(trx, workspaceId, commentId)
+    // The 403 before the call; set_reaction checks again under its lock on the grant.
+    const hubGrant = await ownGrant(trx, workspaceId, current.hub_id, principal.id)
+    enforce(can(principal, 'comment.react', { hubGrant }), 'Comment')
+    let seq: number | null
+    try {
+      const { rows } = await sql<{ seq: number | null }>`
+        SELECT set_reaction(${commentId}, ${kind}, ${on}) AS seq`.execute(trx)
+      seq = rows[0]?.seq ?? null
+    } catch (error) {
+      switch (sqlState(error)) {
+        case '16B09':
+          throw notFound('Comment')
+        case '16B10':
+          throw deleted()
+        case '42501':
+          throw new HttpError('forbidden', 'Your role does not allow this action')
+        default:
+          throw error
+      }
+    }
+    if (seq !== null) await notifyChange(trx, workspaceId, seq)
+    return writeResult(trx, workspaceId, await readComment(trx, workspaceId, commentId))
+  })
+}
+
+/**
+ * `GET /mentions?after=&limit=` (D97): the caller's own mentions after `after`, oldest first,
+ * each with its comment as it is now, in hubs the caller can read (row-level security on
+ * `comment_mention` and `comment`). One range of `comment_mention`'s primary key.
+ *
+ * `seq` is the high-water mark, as for `/changes` (D58): the workspace counter when the page is
+ * complete, the last mention's `seq` when `limit` cut it short (`more`). Run in one snapshot: a
+ * comment write holds the workspace row until it commits, so no mention at or below the counter
+ * read here can still appear later.
+ */
+export async function listMentions(
+  trx: Trx,
+  workspaceId: string,
+  principal: Subject,
+  page: { after: number; limit: number },
+): Promise<MentionsPage> {
+  const counter = await workspaceSeq(trx, workspaceId)
+  if (page.after >= counter) return { mentions: [], seq: counter, more: false, principals: [] }
+  const rows = await trx
+    .selectFrom('comment_mention')
+    .select(['seq', 'comment_id'])
+    .where('workspace_id', '=', workspaceId)
+    .where('principal_id', '=', principal.id)
+    .where('seq', '>', page.after)
+    .where('seq', '<=', counter)
+    .orderBy('seq')
+    .orderBy('comment_id')
+    .limit(page.limit + 1)
+    .execute()
+  const more = rows.length > page.limit
+  const taken = rows.slice(0, page.limit)
+  const commentRows =
+    taken.length === 0
+      ? []
+      : await trx
+          .selectFrom('comment')
+          .selectAll()
+          .where('workspace_id', '=', workspaceId)
+          .where(
+            'id',
+            'in',
+            taken.map((r) => r.comment_id),
+          )
+          .execute()
+  const comments = new Map(
+    (await toComments(trx, workspaceId, commentRows)).map((c) => [c.id, c] as const),
+  )
+  // A mention's hub is its comment's (0020), so whoever reads the mention reads the comment.
+  const mentions = taken.flatMap((r) => {
+    const comment = comments.get(r.comment_id)
+    return comment ? [{ seq: r.seq, comment }] : []
+  })
+  return {
+    mentions,
+    seq: more ? (taken.at(-1)?.seq ?? counter) : counter,
+    more,
+    principals: await principalRefs(trx, namedIn(mentions.map((m) => m.comment))),
+  }
 }
