@@ -10,6 +10,9 @@ export interface RootViewContext {
   nameOf(block: Block): string
   /** A data block the composer's preview has no data for until the view is saved. */
   unsaved?(blockId: string): boolean
+  /** How many levels the whole outline sits below a normal page's: 1 in the composer's preview,
+   * whose page title is an h2 under the settings page's h1. */
+  headingOffset?: number
 }
 
 const key: InjectionKey<RootViewContext> = Symbol('root view')

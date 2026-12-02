@@ -92,24 +92,21 @@ describe('list block', () => {
       },
       create: true,
     })
-    const html = await renderWith(ListBlock, {
-      block,
-      load: ok({
-        status: 'ok',
-        data: {
-          kind: 'items',
-          items: backlog,
-          total: 3,
-          groups: [
-            { key: { kind: 'value', value: 'todo' }, values: [3, 1] },
-            { key: { kind: 'value', value: 'done' }, values: [5, 0] },
-            { key: { kind: 'empty' }, values: [null, 0] },
-          ],
-          linked,
-        },
-      }),
-      level: 3,
+    const grouped = ok({
+      status: 'ok',
+      data: {
+        kind: 'items',
+        items: backlog,
+        total: 3,
+        groups: [
+          { key: { kind: 'value', value: 'todo' }, values: [3, 1] },
+          { key: { kind: 'value', value: 'done' }, values: [5, 0] },
+          { key: { kind: 'empty' }, values: [null, 0] },
+        ],
+        linked,
+      },
     })
+    const html = await renderWith(ListBlock, { block, load: grouped, level: 3 })
     const text = plain(html)
     expect(text).toMatch(/To do .*3 points, 1 without points/)
     expect(text).toMatch(/Done .*5 points, 0 without points/)
@@ -117,6 +114,11 @@ describe('list block', () => {
     expect(text.indexOf('Retry queue')).toBeLessThan(text.indexOf('Label printer'))
     expect(html.match(/<h3/g)?.length).toBe(3)
     expect(text).toContain('New item')
+
+    // In the composer's preview the outline is one deeper: the group headers are h4s.
+    const deeper = await renderWith(ListBlock, { block, load: grouped, level: 4 })
+    expect(deeper.match(/<h4/g)?.length).toBe(3)
+    expect(deeper).not.toMatch(/<h3/)
   })
 
   it('groups by the server’s groups when the grouping has no measures', async () => {
@@ -212,21 +214,19 @@ describe('board block', () => {
     },
   })
 
+  const columns = ok({
+    status: 'ok',
+    data: {
+      kind: 'board',
+      columns: [
+        { option: 'todo', items: [backlog[1], backlog[2]].filter((x) => !!x), total: 30 },
+        { option: 'done', items: [], total: 0 },
+      ],
+    },
+  })
+
   it('shows the configured columns in order, empty ones with their text, and "+N more"', async () => {
-    const html = await renderWith(BoardBlock, {
-      block,
-      load: ok({
-        status: 'ok',
-        data: {
-          kind: 'board',
-          columns: [
-            { option: 'todo', items: [backlog[1], backlog[2]].filter((x) => !!x), total: 30 },
-            { option: 'done', items: [], total: 0 },
-          ],
-        },
-      }),
-      level: 3,
-    })
+    const html = await renderWith(BoardBlock, { block, load: columns, level: 3 })
     const text = plain(html)
     expect(text.indexOf('To do')).toBeLessThan(text.indexOf('Done'))
     expect(text).toContain('Nothing done yet.')
@@ -234,6 +234,13 @@ describe('board block', () => {
     expect(text).toMatch(/PT-215 ?, \?/)
     expect(text).toContain('+28 more')
     expect(text).toContain('New item')
+    expect(headings(html)).toHaveLength(2)
+  })
+
+  it('makes its column headers h4s one level deeper (the composer preview)', async () => {
+    const html = await renderWith(BoardBlock, { block, load: columns, level: 4 })
+    expect(html.match(/<h4/g)?.length).toBe(2)
+    expect(html).not.toMatch(/<h3/)
   })
 })
 

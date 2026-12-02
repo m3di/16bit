@@ -10,7 +10,11 @@ import { useBlock } from './use-block.ts'
 // The `list` block (D77): rows with up to 4 fields, optionally grouped with up to 2 measures per
 // group. A list with the item ID before the title, or with groups, is the backlog's table look;
 // otherwise the current-work summary look. Neither is a config key: the renderer chooses.
-const { block, load = null } = defineProps<{
+const {
+  block,
+  load = null,
+  level,
+} = defineProps<{
   block: Block
   load?: BlockLoad | null
   level: number
@@ -76,6 +80,7 @@ function create(groupId: string) {
 <template>
   <div :data-view-block="block.id" data-block="list" :data-block-state="b.state.value">
     <GroupedList
+      :heading-level="level >= 4 ? 4 : 3"
       :groups="groups"
       :fields="fields"
       :variant="variant"

@@ -16,6 +16,7 @@ const {
   cards,
   emptyText = 'Nothing here.',
   creatable,
+  headingLevel = 3,
 } = defineProps<{
   label: string
   color?: PaletteColor | null
@@ -25,6 +26,8 @@ const {
   emptyText?: string
   /** "New item" at the foot of the column, which presets the column's value (D77). */
   creatable?: boolean
+  /** The header's level: 4 where the page title is itself an h2. Same look at either level. */
+  headingLevel?: 3 | 4
 }>()
 
 const emit = defineEmits<{ open: [cardId: string]; create: [] }>()
@@ -34,7 +37,8 @@ const headingId = useId()
 
 <template>
   <div class="flex min-w-0 flex-col gap-2" data-block="board-column">
-    <h3
+    <component
+      :is="headingLevel === 4 ? 'h4' : 'h3'"
       :id="headingId"
       class="m-0 flex items-center gap-1.5 border-b border-line pb-2 text-body font-normal text-ink"
     >
@@ -46,7 +50,7 @@ const headingId = useId()
       <span class="min-w-0 truncate">{{ label }}</span>
       <span class="text-ink3" aria-hidden="true">{{ count.toLocaleString('en-US') }}</span>
       <span class="sr-only">, {{ countLabel(count) }}</span>
-    </h3>
+    </component>
     <ul
       v-if="cards.length > 0"
       :aria-labelledby="headingId"

@@ -38,15 +38,17 @@ const component = computed(() => {
   if (!b) return null
   return blockComponent(b.type) ?? (category.value === 'data' ? DataBlockStates : null)
 })
+// Levels below are a normal page's; the composer's preview adds one to each (`headingOffset`).
+const offset = context.headingOffset ?? 0
 // A titled section's heading is always an h2 (BlockSection), however deep it sits, so its
 // children's headings start at h3.
 const childLevel = computed(() =>
-  block.value?.type === 'section' && block.value.config.title ? 3 : level,
+  block.value?.type === 'section' && block.value.config.title ? 3 + offset : level,
 )
 // A list's groups and a board's columns are h3s: outside a titled section they get one, so the
 // outline never goes from the page's h1 straight to an h3.
 const wrapped = computed(
-  () => !!block.value && HEADED_DATA_BLOCKS.has(block.value.type) && level < 3,
+  () => !!block.value && HEADED_DATA_BLOCKS.has(block.value.type) && level < 3 + offset,
 )
 const headingId = useId()
 </script>
@@ -74,7 +76,9 @@ const headingId = useId()
     class="flex min-w-0 flex-col"
     data-block-outline
   >
-    <h2 :id="headingId" class="sr-only">{{ context.nameOf(block) }}</h2>
+    <component :is="`h${String(level)}`" :id="headingId" class="sr-only">{{
+      context.nameOf(block)
+    }}</component>
     <component
       :is="component"
       :block="block"

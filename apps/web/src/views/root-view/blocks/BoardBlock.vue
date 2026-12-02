@@ -10,7 +10,11 @@ import { useBlock } from './use-block.ts'
 
 // The `board` block (D77): the configured subset of a select's options, in order, as columns,
 // empty ones included; up to 25 cards each with "+N more" past them.
-const { block, load = null } = defineProps<{
+const {
+  block,
+  load = null,
+  level,
+} = defineProps<{
   block: Block
   load?: BlockLoad | null
   level: number
@@ -73,6 +77,7 @@ function create(columnId: string) {
 <template>
   <div :data-view-block="block.id" data-block="board" :data-block-state="b.state.value">
     <BoardView
+      :heading-level="level >= 4 ? 4 : 3"
       :columns="columns"
       :state="b.state.value"
       :creatable="creatable"
