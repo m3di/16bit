@@ -216,7 +216,8 @@ export interface CommentTable {
   /** The body document (`commentBodyDocSchema`); null on a tombstone. */
   body: Json<Record<string, unknown>> | null
   body_text: string | null
-  created_at: Generated<Timestamp>
+  /** `Timestamp` already makes it optional on insert (its default is now()). */
+  created_at: Timestamp
   edited_at: Timestamp | null
   deleted_at: Timestamp | null
   deleted_by: string | null
@@ -242,7 +243,7 @@ export interface CommentReactionTable {
   comment_id: string
   kind: 'agree' | 'seen'
   principal_id: string
-  at: Generated<Timestamp>
+  at: Timestamp
 }
 
 /** IDs of deleted hubs (D52, #111). Written by delete_hub() only; the API role can't read it. */

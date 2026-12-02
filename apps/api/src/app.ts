@@ -8,6 +8,10 @@ import {
   digestQuerySchema,
   type Digest,
   changeMemberRoleSchema,
+  commentPageQuerySchema,
+  createCommentSchema,
+  deleteCommentBodySchema,
+  editCommentSchema,
   batchRequestSchema,
   changesQuerySchema,
   createAgentKeySchema,
@@ -36,6 +40,8 @@ import {
   type AggregateResult,
   type BatchResponse,
   type ChangesPage,
+  type CommentPage,
+  type CommentWriteResult,
   type ViewData,
   type Filter,
   type HubDescription,
@@ -58,6 +64,8 @@ import { digest } from './digest.ts'
 import { checkTimeZone, hasObjectOperands, resolveReadFilters } from './read-operands.ts'
 import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
+import { createComment, deleteComment, editComment, listComments } from './comments.ts'
+import { itemPrincipals } from './principal-refs.ts'
 import { itemRevisions } from './revisions.ts'
 import { searchHub } from './search.ts'
 import { readNeighbours } from './neighbours.ts'
@@ -186,6 +194,7 @@ const workspaceParams = z.object({ workspaceId: idSchema })
 const hubParams = z.object({ workspaceId: idSchema, hubId: idSchema })
 const itemParams = z.object({ workspaceId: idSchema, itemId: idSchema })
 const keyParams = z.object({ workspaceId: idSchema, keyId: idSchema })
+const commentParams = z.object({ workspaceId: idSchema, commentId: idSchema })
 const memberParams = z.object({ workspaceId: idSchema, principalId: idSchema })
 const grantParams = z.object({ workspaceId: idSchema, hubId: idSchema, principalId: idSchema })
 const folderParams = z.object({ workspaceId: idSchema, folderId: idSchema })
@@ -650,12 +659,45 @@ export function buildApp(options: AppOptions): FastifyInstance {
               const item = await getItem(trx, workspaceId, itemId)
               await checkHub(trx, workspaceId, request.principal, item.hubId, 'hub.read', 'Item')
               const seq = await workspaceSeq(trx, workspaceId)
-              if (expand.length === 0) return { ...item, seq }
+              // The item's actor values and updatedBy, named (D106).
+              const principals = await itemPrincipals(trx, workspaceId, item)
+              if (expand.length === 0) return { ...item, principals, seq }
               const read = await expandItem(trx, workspaceId, request.principal, item, expand, {
                 maxLinkedItems,
               })
-              return { ...read, seq }
+              return { ...read, principals, seq }
             })
+          })
+
+          // Comments (D93 to D97, comments.ts). The list reads one snapshot; each write runs in
+          // one transaction with comment writes' lock order. Every answer names its principals
+          // (D106).
+
+          ws.get('/items/:itemId/comments', async (request): Promise<CommentPage> => {
+            const { workspaceId, itemId } = parse(itemParams, request.params)
+            const page = parse(commentPageQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              listComments(trx, workspaceId, request.principal, itemId, page),
+            )
+          })
+
+          ws.post('/items/:itemId/comments', async (request, reply) => {
+            const { itemId } = parse(itemParams, request.params)
+            const body = parse(createCommentSchema, request.body)
+            return reply.status(201).send(await createComment(writer(request), itemId, body))
+          })
+
+          ws.patch('/comments/:commentId', async (request): Promise<CommentWriteResult> => {
+            const { commentId } = parse(commentParams, request.params)
+            const { body } = parse(editCommentSchema, request.body)
+            return editComment(writer(request), commentId, body)
+          })
+
+          ws.delete('/comments/:commentId', async (request, reply) => {
+            const { commentId } = parse(commentParams, request.params)
+            const { cause } = parse(deleteCommentBodySchema, request.body)
+            await deleteComment(writer(request), commentId, cause)
+            return reply.status(204).send()
           })
 
           ws.get('/items/:itemId/backlinks', async (request) => {
@@ -713,11 +755,12 @@ export function buildApp(options: AppOptions): FastifyInstance {
               const item = await itemByKey(trx, workspaceId, hubId, key)
               if (!item) throw notFound('Item')
               const seq = await workspaceSeq(trx, workspaceId)
-              if (expand.length === 0) return { ...item, seq }
+              const principals = await itemPrincipals(trx, workspaceId, item)
+              if (expand.length === 0) return { ...item, principals, seq }
               const read = await expandItem(trx, workspaceId, request.principal, item, expand, {
                 maxLinkedItems,
               })
-              return { ...read, seq }
+              return { ...read, principals, seq }
             })
           })
 
