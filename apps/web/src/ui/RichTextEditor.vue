@@ -1,4 +1,5 @@
 <script setup lang="ts">
+import { Extension, mergeAttributes, type AnyExtension } from '@tiptap/core'
 import Bold from '@tiptap/extension-bold'
 import Code from '@tiptap/extension-code'
 import CodeBlock from '@tiptap/extension-code-block'
@@ -8,15 +9,31 @@ import Heading from '@tiptap/extension-heading'
 import Italic from '@tiptap/extension-italic'
 import Link from '@tiptap/extension-link'
 import { BulletList, ListItem, ListKeymap, OrderedList } from '@tiptap/extension-list'
+import Mention from '@tiptap/extension-mention'
 import Paragraph from '@tiptap/extension-paragraph'
 import Text from '@tiptap/extension-text'
 import { Placeholder, UndoRedo } from '@tiptap/extensions'
+import type { SuggestionProps } from '@tiptap/suggestion'
 import { EditorContent, useEditor } from '@tiptap/vue-3'
-import { computed, nextTick, onBeforeUnmount, ref, useId, useTemplateRef, watch } from 'vue'
+import {
+  computed,
+  nextTick,
+  onBeforeUnmount,
+  reactive,
+  ref,
+  useId,
+  useTemplateRef,
+  watch,
+} from 'vue'
+import ActorChip from './ActorChip.vue'
+import { shortId } from './actor.ts'
+import { mentionOptions, type MentionOption } from './comments.ts'
+import PixelAvatar from './PixelAvatar.vue'
 import { HEADING_LEVELS, normalizeRichText, safeHref, type RichDoc } from './rich-text.ts'
 import { editorLinkAttributes, RICH_CLASSES as C } from './rich-text-classes.ts'
 import RichTextView from './RichTextView.vue'
 import { rovingIndex } from './roving.ts'
+import type { Actor, UnknownActor } from './value-types.ts'
 import ValueState from './ValueState.vue'
 
 const model = defineModel<unknown>()
@@ -27,6 +44,11 @@ const {
   error = '',
   placeholder = '',
   state = 'ready',
+  mentionCandidates = null,
+  principal = (id: string): UnknownActor => ({ id, kind: 'unknown' }),
+  hideToolbar,
+  disabled,
+  submitShortcut,
 } = defineProps<{
   label: string
   hint?: string
@@ -40,9 +62,23 @@ const {
    * the document, read-only.
    */
   state?: 'ready' | 'loading' | 'error' | 'no-permission'
+  /**
+   * A comment body (D97): mentions are allowed, and typing `@` opens a picker of these
+   * principals, plus a typed ID as itself. Leave unset for rich text attributes, which hold no
+   * mentions. Read when the editor is created.
+   */
+  mentionCandidates?: readonly Actor[] | null
+  /** Names a mention that no candidate names, such as one in a reloaded draft. */
+  principal?: (id: string) => Actor | UnknownActor
+  /** No formatting toolbar. Its keyboard shortcuts (Mod-B and the like) still work. */
+  hideToolbar?: boolean
+  /** Shown but not editable, as while a comment is being posted. */
+  disabled?: boolean
+  /** Mod-Enter emits `submit` instead of adding a line break. Read when the editor is created. */
+  submitShortcut?: boolean
 }>()
 
-const emit = defineEmits<{ blur: [] }>()
+const emit = defineEmits<{ blur: []; submit: [] }>()
 
 const id = useId()
 const labelId = `${id}-label`
@@ -59,10 +95,62 @@ const describedBy = computed(
   () => [shownHint.value && hintId, error && errorId].filter(Boolean).join(' ') || undefined,
 )
 
+const mentionsOn = mentionCandidates !== null
+const normalize = (doc: unknown) => normalizeRichText(doc, { mentions: mentionsOn })
 const serialize = (doc: RichDoc) => JSON.stringify(doc)
 // ProseMirror needs at least one block to place the cursor and the placeholder in.
 const forEditor = (doc: RichDoc): RichDoc =>
   doc.content.length ? doc : { type: 'doc', content: [{ type: 'paragraph' }] }
+
+// The `@` picker (D97, Q5). The suggestion plugin finds the query and hands over the rows. The
+// editor keeps focus; the rows are a listbox under it that it points at with
+// `aria-activedescendant`, so screen readers hear the active row as the arrows move.
+const listId = `${id}-mentions`
+const optionId = (i: number) => `${id}-mention-${String(i)}`
+type MentionCommand = (attrs: { id: string; label: string | null }) => void
+const picker = reactive({
+  open: false,
+  items: [] as MentionOption[],
+  active: 0,
+  command: null as MentionCommand | null,
+})
+
+function choose(i: number) {
+  const option = picker.items[i]
+  if (!option || !picker.command) return
+  // The label only names the mention while it is edited; `normalize` drops it (Q8).
+  picker.command({ id: option.id, label: option.kind === 'unknown' ? null : option.name })
+}
+
+function showPicker(p: SuggestionProps<MentionOption>) {
+  picker.open = true
+  picker.items = p.items
+  picker.active = 0
+  picker.command = p.command as MentionCommand
+}
+
+function closePicker() {
+  picker.open = false
+  picker.items = []
+  picker.command = null
+}
+
+const pickerStatus = computed(() => {
+  if (!picker.open) return ''
+  const n = picker.items.length
+  if (!n) return 'No suggestions.'
+  const rows = `${String(n)} ${n === 1 ? 'suggestion' : 'suggestions'}`
+  return `${rows}. Up and Down to choose, Enter to mention.`
+})
+
+/** A mention in the editor, named by the candidates, then `principal`, then its label. */
+function mentionActor(mentionId: string, label: unknown): Actor | UnknownActor {
+  const candidate = mentionCandidates?.find((c) => c.id === mentionId)
+  if (candidate) return candidate
+  const named = principal(mentionId)
+  if (named.kind !== 'unknown') return named
+  return typeof label === 'string' && label ? { id: mentionId, name: label, kind: 'person' } : named
+}
 
 const attributes = computed((): Record<string, string> => ({
   role: 'textbox',
@@ -70,13 +158,79 @@ const attributes = computed((): Record<string, string> => ({
   'aria-labelledby': labelId,
   ...(describedBy.value ? { 'aria-describedby': describedBy.value } : {}),
   ...(error ? { 'aria-invalid': 'true' } : {}),
+  ...(mentionsOn ? { 'aria-autocomplete': 'list' } : {}),
+  ...(picker.open && picker.items.length
+    ? { 'aria-controls': listId, 'aria-activedescendant': optionId(picker.active) }
+    : {}),
+  ...(disabled ? { 'aria-disabled': 'true' } : {}),
   class: `${C.root} rich-editor min-h-20 px-2 py-1.5 outline-none`,
 }))
+
+const mention = Mention.configure({
+  renderHTML: ({ options, node }) => {
+    const who = mentionActor(String(node.attrs['id']), node.attrs['label'])
+    if (who.kind === 'unknown') {
+      const attrs = mergeAttributes(options.HTMLAttributes, { class: C.mentionUnknown })
+      return ['span', attrs, shortId(who.id)]
+    }
+    const attrs = mergeAttributes(options.HTMLAttributes, {
+      class: C.mention,
+      'data-kind': who.kind,
+    })
+    return who.kind === 'agent'
+      ? ['span', attrs, who.name, ['span', { class: C.mentionAgent }, ' Agent']]
+      : ['span', attrs, who.name]
+  },
+  renderText: ({ node }) => {
+    const who = mentionActor(String(node.attrs['id']), node.attrs['label'])
+    return `@${who.kind === 'unknown' ? who.id : who.name}`
+  },
+  suggestion: {
+    char: '@',
+    items: ({ query }) => mentionOptions(mentionCandidates ?? [], query),
+    render: () => ({
+      onStart: showPicker,
+      onUpdate: showPicker,
+      onExit: closePicker,
+      onKeyDown: ({ event }) => {
+        const n = picker.items.length
+        if (!n) return false
+        if (event.key === 'ArrowDown' || event.key === 'ArrowUp') {
+          picker.active = (picker.active + (event.key === 'ArrowDown' ? 1 : n - 1)) % n
+          return true
+        }
+        if (event.key === 'Enter' || event.key === 'Tab') {
+          choose(picker.active)
+          return true
+        }
+        return false
+      },
+    }),
+  },
+})
+
+// Mod-Enter posts a comment. It runs before HardBreak, which binds the same keys to a break.
+const submitOnModEnter = Extension.create({
+  name: 'submitShortcut',
+  priority: 1000,
+  addKeyboardShortcuts: () => ({
+    'Mod-Enter': () => {
+      if (!disabled) emit('submit')
+      return true
+    },
+  }),
+})
+
+const optional: AnyExtension[] = [
+  ...(mentionsOn ? [mention] : []),
+  ...(submitShortcut ? [submitOnModEnter] : []),
+]
 
 // Only the closed node set is registered, so pasted content outside it is dropped by the
 // schema, and what the editor emits is normalised once more on the way out.
 const editor = useEditor({
-  content: forEditor(normalizeRichText(model.value)),
+  content: forEditor(normalize(model.value)),
+  editable: !disabled,
   extensions: [
     Document,
     Paragraph.configure({ HTMLAttributes: { class: C.paragraph } }),
@@ -103,10 +257,11 @@ const editor = useEditor({
     }),
     UndoRedo,
     Placeholder.configure({ placeholder: () => placeholder }),
+    ...optional,
   ],
   editorProps: { attributes: attributes.value },
   onUpdate: ({ editor: e }) => {
-    model.value = normalizeRichText(e.getJSON())
+    model.value = normalize(e.getJSON())
   },
   onBlur: () => {
     emit('blur')
@@ -115,14 +270,20 @@ const editor = useEditor({
 
 // aria-describedby and aria-invalid follow the hint and error after the editor exists.
 watch(attributes, (a) => editor.value?.setOptions({ editorProps: { attributes: a } }))
+watch(
+  () => disabled,
+  (d) => editor.value?.setEditable(!d, false),
+)
+
+defineExpose({ focus: () => editor.value?.commands.focus() })
 
 // A value set from outside (a rolled-back save, a reload) replaces the content without
 // emitting an update back.
 watch(
-  () => serialize(normalizeRichText(model.value)),
+  () => serialize(normalize(model.value)),
   (next) => {
     const e = editor.value
-    if (!e || serialize(normalizeRichText(e.getJSON())) === next) return
+    if (!e || serialize(normalize(e.getJSON())) === next) return
     e.commands.setContent(forEditor(JSON.parse(next) as RichDoc), { emitUpdate: false })
   },
 )
@@ -206,11 +367,12 @@ function onToolbarKey(event: KeyboardEvent) {
     </template>
     <template v-else-if="state === 'no-permission'">
       <div class="py-1.5">
-        <RichTextView :doc="model" :label="label" />
+        <RichTextView :doc="model" :label="label" :mentions="mentionsOn" :principal="principal" />
       </div>
     </template>
     <template v-else>
       <div
+        v-if="!hideToolbar"
         ref="toolbar"
         role="toolbar"
         :aria-label="`${label} formatting`"
@@ -225,7 +387,7 @@ function onToolbarKey(event: KeyboardEvent) {
           :tabindex="i === focused ? 0 : -1"
           :aria-label="tool.label"
           :aria-pressed="tool.active() ? 'true' : 'false'"
-          :disabled="!editor"
+          :disabled="!editor || disabled"
           :class="[
             'min-h-7 cursor-pointer rounded-control border-0 px-2 text-secondary disabled:cursor-not-allowed disabled:text-ink3',
             tool.active() ? 'bg-selected text-ink' : 'bg-transparent text-ink2 hover:bg-selected',
@@ -242,12 +404,54 @@ function onToolbarKey(event: KeyboardEvent) {
       <div
         :id="id"
         :class="[
-          'rounded-control border bg-bg focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent',
+          'rounded-control border focus-within:outline-2 focus-within:outline-offset-2 focus-within:outline-accent',
           error ? 'border-danger' : 'border-line3',
+          disabled ? 'bg-surface' : 'bg-bg',
         ]"
       >
         <EditorContent :editor="editor" />
       </div>
+      <template v-if="mentionsOn">
+        <div
+          v-if="picker.open"
+          class="rounded-card border border-line2 bg-bg py-1"
+          data-mention-picker
+        >
+          <ul
+            v-if="picker.items.length"
+            :id="listId"
+            role="listbox"
+            :aria-label="`Mention in ${label}`"
+            class="m-0 flex list-none flex-col p-0"
+          >
+            <li
+              v-for="(option, i) in picker.items"
+              :id="optionId(i)"
+              :key="option.id"
+              role="option"
+              :aria-selected="i === picker.active ? 'true' : 'false'"
+              :class="[
+                'flex min-h-8 cursor-pointer items-center gap-2 px-2',
+                i === picker.active && 'bg-selected',
+              ]"
+              @mousedown.prevent
+              @mousemove="picker.active = i"
+              @click="choose(i)"
+            >
+              <span v-if="option.kind === 'unknown'" class="flex min-w-0 items-center gap-1.5">
+                <PixelAvatar :id="option.id" />
+                <span class="shrink-0 text-ink2">Mention by ID</span>
+                <span class="truncate font-mono text-secondary text-ink">{{ option.id }}</span>
+              </span>
+              <ActorChip v-else :actor="option" />
+            </li>
+          </ul>
+          <p v-else class="m-0 px-2 py-1.5 text-secondary text-ink3">
+            No one here matches. Type an agent's full ID to mention it.
+          </p>
+        </div>
+        <span role="status" class="sr-only">{{ pickerStatus }}</span>
+      </template>
     </template>
     <span v-if="shownHint && !noInput" :id="hintId" class="text-secondary text-ink3">{{
       shownHint

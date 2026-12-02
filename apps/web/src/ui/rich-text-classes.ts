@@ -17,6 +17,11 @@ export const RICH_CLASSES = {
   italic: 'italic',
   code: 'rounded-chip bg-selected px-1 font-mono text-secondary text-ink',
   link: 'border-b border-line2 text-ink no-underline hover:border-line3',
+  // A mention (D97) wears the link's hairline but is not a link, so it has no hover. MentionChip
+  // and the editor's mention node share these.
+  mention: 'border-b border-line2 text-ink',
+  mentionAgent: 'text-secondary text-pal-violet-ink',
+  mentionUnknown: 'border-b border-line2 font-mono text-secondary text-ink3',
 } as const
 
 /**

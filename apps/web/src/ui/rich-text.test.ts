@@ -180,3 +180,54 @@ describe('richTextToPlain and isRichTextEmpty', () => {
     expect(isRichTextEmpty(normalizeRichText(doc(p('x'))))).toBe(false)
   })
 })
+
+describe('mentions (D97)', () => {
+  const m = (attrs: unknown) => ({ type: 'mention', attrs })
+  const para = (...content: unknown[]) => ({ type: 'paragraph', content })
+
+  it('are dropped from a rich text attribute, which holds none', () => {
+    const out = normalizeRichText(doc(para({ type: 'text', text: 'Hi ' }, m({ id: 'sara' }))))
+    expect(out).toEqual(doc(para({ type: 'text', text: 'Hi ' })))
+  })
+
+  it('are kept in a comment body, by ID only, without the editor label', () => {
+    const input = doc(para(m({ id: 'qa-agent', label: 'qa-agent', mentionSuggestionChar: '@' })))
+    expect(normalizeRichText(input, { mentions: true })).toEqual(
+      doc(para({ type: 'mention', attrs: { id: 'qa-agent' } })),
+    )
+  })
+
+  it.each([[{}], [{ id: '' }], [{ id: 'a b' }], [{ id: '__proto__' }], [{ id: 7 }], [null]])(
+    'are dropped when the ID is not a principal ID: %j',
+    (attrs) => {
+      expect(normalizeRichText(doc(para(m(attrs))), { mentions: true })).toEqual(
+        doc({ type: 'paragraph' }),
+      )
+    },
+  )
+
+  it('are kept in headings and list items, never in a code block', () => {
+    const out = normalizeRichText(
+      doc(
+        { type: 'heading', attrs: { level: 3 }, content: [m({ id: 'sara' })] },
+        { type: 'bulletList', content: [{ type: 'listItem', content: [para(m({ id: 'kofi' }))] }] },
+        { type: 'codeBlock', content: [m({ id: 'sara' }), { type: 'text', text: 'x' }] },
+      ),
+      { mentions: true },
+    )
+    expect(out.content[0]).toEqual({
+      type: 'heading',
+      attrs: { level: 3 },
+      content: [{ type: 'mention', attrs: { id: 'sara' } }],
+    })
+    expect(JSON.stringify(out.content[1])).toContain('"kofi"')
+    expect(out.content[2]).toEqual({ type: 'codeBlock', content: [{ type: 'text', text: 'x' }] })
+  })
+
+  it('count as content, so a body that only mentions someone is not empty', () => {
+    const out = normalizeRichText(doc(para(m({ id: 'sara' }))), { mentions: true })
+    expect(isRichTextEmpty(out)).toBe(false)
+    expect(richTextToPlain(out)).toBe('@sara')
+    expect(richTextToPlain(out, () => 'Sara')).toBe('@Sara')
+  })
+})

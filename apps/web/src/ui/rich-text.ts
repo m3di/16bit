@@ -24,7 +24,27 @@ export interface RichText {
 export interface RichHardBreak {
   type: 'hardBreak'
 }
-export type RichInline = RichText | RichHardBreak
+/**
+ * A mention of a principal (D97). Comment bodies only: `normalizeRichText` keeps it only when
+ * asked to (`{ mentions: true }`), so a rich text attribute never holds one. Only the ID is
+ * kept; the name is the reader's to look up, so Tiptap's `label` is dropped.
+ */
+export interface RichMention {
+  type: 'mention'
+  attrs: { id: string }
+}
+export type RichInline = RichText | RichHardBreak | RichMention
+
+/** What `normalizeRichText` keeps beyond the attribute node set. */
+export interface RichTextOptions {
+  /** Keep `mention` nodes (comment bodies). Off for rich text attributes. */
+  mentions?: boolean
+}
+
+/** A principal ID as core's `idSchema` takes it. Anything else is no mention. */
+const PRINCIPAL_ID = /^[A-Za-z0-9_-]{1,64}$/
+export const isPrincipalId = (id: unknown): id is string =>
+  typeof id === 'string' && PRINCIPAL_ID.test(id) && id !== '__proto__'
 
 export interface RichParagraph {
   type: 'paragraph'
@@ -102,11 +122,15 @@ function marksOf(raw: unknown): RichMark[] {
   return out
 }
 
-function inlines(raw: unknown): RichInline[] {
+function inlines(raw: unknown, opts: RichTextOptions): RichInline[] {
   const out: RichInline[] = []
   for (const n of list(raw)) {
     if (!isObject(n)) continue
     if (n['type'] === 'hardBreak') out.push({ type: 'hardBreak' })
+    if (n['type'] === 'mention' && opts.mentions) {
+      const id = isObject(n['attrs']) ? n['attrs']['id'] : undefined
+      if (isPrincipalId(id)) out.push({ type: 'mention', attrs: { id } })
+    }
     if (n['type'] === 'text' && typeof n['text'] === 'string' && n['text'] !== '') {
       const marks = marksOf(n['marks'])
       out.push(
@@ -120,13 +144,13 @@ function inlines(raw: unknown): RichInline[] {
 const withContent = <T extends object>(node: T, content: RichInline[]) =>
   content.length ? { ...node, content } : node
 
-function listItems(raw: unknown, depth: number): RichListItem[] {
+function listItems(raw: unknown, depth: number, opts: RichTextOptions): RichListItem[] {
   const items: RichListItem[] = []
   for (const n of list(raw)) {
     if (!isObject(n) || n['type'] !== 'listItem') continue
     const content: RichListItem['content'] = []
     for (const child of list(n['content'])) {
-      const block = blockOf(child, depth + 1)
+      const block = blockOf(child, depth + 1, opts)
       if (
         block?.type === 'paragraph' ||
         block?.type === 'bulletList' ||
@@ -142,18 +166,22 @@ function listItems(raw: unknown, depth: number): RichListItem[] {
   return items
 }
 
-function blockOf(n: unknown, depth: number): RichBlock | null {
+function blockOf(n: unknown, depth: number, opts: RichTextOptions): RichBlock | null {
   if (!isObject(n)) return null
   const attrs = isObject(n['attrs']) ? n['attrs'] : {}
   switch (n['type']) {
     case 'paragraph':
-      return withContent({ type: 'paragraph' as const }, inlines(n['content']))
+      return withContent({ type: 'paragraph' as const }, inlines(n['content'], opts))
     case 'heading': {
       const level = HEADING_LEVELS.find((l) => l === attrs['level']) ?? HEADING_LEVELS[0]
-      return withContent({ type: 'heading' as const, attrs: { level } }, inlines(n['content']))
+      return withContent(
+        { type: 'heading' as const, attrs: { level } },
+        inlines(n['content'], opts),
+      )
     }
     case 'codeBlock': {
-      const text = inlines(n['content'])
+      // A code block holds plain text only: no marks and no mentions.
+      const text = inlines(n['content'], {})
         .map((i) => (i.type === 'text' ? i.text : '\n'))
         .join('')
       return text ? { type: 'codeBlock', content: [{ type: 'text', text }] } : { type: 'codeBlock' }
@@ -161,7 +189,7 @@ function blockOf(n: unknown, depth: number): RichBlock | null {
     case 'bulletList':
     case 'orderedList': {
       if (depth >= MAX_LIST_DEPTH) return null
-      const content = listItems(n['content'], depth)
+      const content = listItems(n['content'], depth, opts)
       if (!content.length) return null
       if (n['type'] === 'bulletList') return { type: 'bulletList', content }
       const start = attrs['start']
@@ -179,7 +207,7 @@ function blockOf(n: unknown, depth: number): RichBlock | null {
  * links with unsafe schemes lose their link, and anything that is not a document becomes an
  * empty one. Plain strings become paragraphs, so older text values still show.
  */
-export function normalizeRichText(input: unknown): RichDoc {
+export function normalizeRichText(input: unknown, opts: RichTextOptions = {}): RichDoc {
   if (typeof input === 'string') {
     return {
       type: 'doc',
@@ -191,15 +219,25 @@ export function normalizeRichText(input: unknown): RichDoc {
   }
   if (!isObject(input) || input['type'] !== 'doc') return emptyDoc()
   const content = list(input['content'])
-    .map((n) => blockOf(n, 0))
+    .map((n) => blockOf(n, 0, opts))
     .filter((b): b is RichBlock => b !== null)
   return { type: 'doc', content }
 }
 
-/** Text with paragraphs separated by blank lines. For table cells, previews, and search. */
-export function richTextToPlain(doc: RichDoc): string {
+/**
+ * Text with paragraphs separated by blank lines. For table cells, previews, and search. A
+ * mention is `@` and its principal's name from `mentionName`, or its ID.
+ */
+export function richTextToPlain(
+  doc: RichDoc,
+  mentionName: (id: string) => string = (id) => id,
+): string {
   const inline = (content: RichInline[] | undefined) =>
-    (content ?? []).map((i) => (i.type === 'text' ? i.text : '\n')).join('')
+    (content ?? [])
+      .map((i) =>
+        i.type === 'text' ? i.text : i.type === 'mention' ? `@${mentionName(i.attrs.id)}` : '\n',
+      )
+      .join('')
   const block = (b: RichBlock): string => {
     switch (b.type) {
       case 'paragraph':

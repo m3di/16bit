@@ -8,28 +8,36 @@ import {
   type RichListItem,
 } from './rich-text.ts'
 import { RICH_CLASSES as C } from './rich-text-classes.ts'
-import type { ValueStateName } from './value-types.ts'
+import MentionChip from './MentionChip.vue'
+import type { Actor, UnknownActor, ValueStateName } from './value-types.ts'
 import ValueState from './ValueState.vue'
 
 const {
   doc,
   state = 'ready',
   label = '',
+  mentions,
+  principal = (id: string): UnknownActor => ({ id, kind: 'unknown' }),
 } = defineProps<{
   /** A rich text value. Anything outside the closed node set is dropped before rendering. */
   doc: unknown
   state?: Exclude<ValueStateName, 'empty'> | 'ready'
   /** Accessible name for the document region, usually the attribute name. */
   label?: string
+  /** A comment body: mentions are kept and shown (D97). Off for rich text attributes. */
+  mentions?: boolean
+  /** Names a mentioned principal (from a response's `principals`); unknown by default. */
+  principal?: (id: string) => Actor | UnknownActor
 }>()
 
-const clean = computed(() => normalizeRichText(doc))
+const clean = computed(() => normalizeRichText(doc, { mentions }))
 const empty = computed(() => isRichTextEmpty(clean.value))
 
 // Rendered as VNodes, never as HTML strings, so stored text cannot inject markup.
 function inline(nodes: RichInline[] | undefined): (VNode | string)[] {
   return (nodes ?? []).map((n) => {
     if (n.type === 'hardBreak') return h('br')
+    if (n.type === 'mention') return h(MentionChip, { principal: principal(n.attrs.id) })
     let node: VNode | string = n.text
     for (const mark of n.marks ?? []) {
       if (mark.type === 'bold') node = h('strong', { class: C.bold }, [node])
