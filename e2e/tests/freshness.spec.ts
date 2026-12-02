@@ -222,7 +222,7 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
     [title.id]: old,
     [checked.id]: new Date(now - 72 * HOUR).toISOString(),
   })
-  await owner.createItem(hub.id, { [title.id]: never })
+  const neverItem = await owner.createItem(hub.id, { [title.id]: never })
 
   // 1. Without freshFor nothing is flagged and the table offers no "is stale" filter.
   await page.goto(hubPath(hub.id))
@@ -255,13 +255,18 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
   await expect(rows.filter({ hasText: never }).locator('[data-stale]')).toHaveCount(0)
 
   // 4. "Show: Stale Checked": the server's is_stale, so the empty one is in and the fresh one out.
+  // The count above the table follows the filter (BLD-34): 2 rows, "2 items", not the folder's 3.
+  const count = page.locator('[data-count]')
+  await expect(count).toHaveText('3 items')
   const show = page.locator('[data-stale-filter]').getByLabel('Show')
   await show.selectOption({ label: 'Stale Checked' })
   await expect(rows.filter({ hasText: fresh })).toHaveCount(0)
   await expect(rows.filter({ hasText: old })).toBeVisible()
   await expect(rows.filter({ hasText: never })).toBeVisible()
+  await expect(count).toHaveText('2 items')
   await show.selectOption({ label: 'All items' })
   await expect(rows.filter({ hasText: fresh })).toBeVisible()
+  await expect(count).toHaveText('3 items')
 
   // 5. The item page flags the field and says by how much.
   await page.goto(`/w/${WS}/items/${oldItem.id}`)
@@ -281,6 +286,27 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
   await show.selectOption({ label: 'Stale Checked' })
   await expect(rows.filter({ hasText: fresh })).toHaveCount(0)
   await expect(rows.filter({ hasText: never })).toBeVisible()
+  await expect(count).toHaveText('2 items')
+
+  // 7. A second writer checks the stale items while the filter is on: each leaves the rows and
+  // the count follows, down to "0 items".
+  const checkNow = async (item: { id: string; version: number }) =>
+    expectStatus(
+      await owner.patch(`/items/${item.id}`, {
+        version: item.version,
+        values: { [checked.id]: new Date().toISOString() },
+      }),
+      200,
+    )
+  await checkNow(oldItem)
+  await expect(rows.filter({ hasText: old })).toHaveCount(0)
+  await expect(count).toHaveText('1 item')
+  await checkNow(neverItem)
+  await expect(rows.filter({ hasText: never })).toHaveCount(0)
+  await expect(count).toHaveText('0 items')
+  await show.selectOption({ label: 'All items' })
+  await expect(rows.filter({ hasText: old })).toBeVisible()
+  await expect(count).toHaveText('3 items')
 })
 
 test('"Fresh for" is set when creating a date; the flag follows the server clock, not the browser', async ({
