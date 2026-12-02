@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import type { CreateHub, PaletteColor } from '@16bit/core'
+import type { CreateHub, ImportHubTemplate, PaletteColor } from '@16bit/core'
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
 import ShellUser from '../session/ShellUser.vue'
@@ -9,6 +9,7 @@ import { useDashboard } from './home/useDashboard.ts'
 import WorkspaceList from './home/WorkspaceList.vue'
 import NewHubDialog from './home/NewHubDialog.vue'
 import { canCreateHub, createHub } from './home/newHub.ts'
+import { importHub } from './home/hubTemplate.ts'
 import { selfGranter } from './home/selfGrant.ts'
 import { viewerOf } from './hub-settings/access.ts'
 
@@ -50,6 +51,7 @@ const usedColors = computed<PaletteColor[]>(() => {
 })
 // The dialog cannot close while the create runs, so `newHubIn` holds still meanwhile.
 const sendNewHub = (body: CreateHub) => createHub(newHubIn.value ?? '', body)
+const sendImport = (body: ImportHubTemplate) => importHub(newHubIn.value ?? '', body)
 function onHubCreated(hub: { id: string; workspaceId: string }) {
   void router.push({
     name: 'hub-settings-general',
@@ -99,6 +101,7 @@ const summary = computed(() =>
         :workspace-name="newHubEntry?.workspace.name ?? ''"
         :used-colors="usedColors"
         :create="sendNewHub"
+        :import-template="sendImport"
         @created="onHubCreated"
       />
     </main>
