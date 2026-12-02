@@ -46,18 +46,22 @@ function choose(id: string) {
   <!-- In the folder's title row, before "New item", with the label inline (BLD-33). BaseSelect
     stacks its label, so its own label is for screen readers and the visible "Show" beside it is
     hidden from them: the same word, so the name matches what is seen. The hint shows only while
-    a stale filter is on. -->
-  <div class="flex max-w-[320px] min-w-0 items-start gap-2" data-stale-filter>
+    a stale filter is on.
+    A fixed width, so the hint wraps inside it rather than widening the select: turning the
+    filter on moves nothing, and at 390px "New item" still fits beside it. -->
+  <div class="flex w-56 max-w-full items-start gap-2" data-stale-filter>
     <span aria-hidden="true" class="shrink-0 text-secondary leading-7 text-ink3">Show</span>
-    <BaseSelect
-      :model-value="selected"
-      label="Show"
-      label-hidden
-      :options="options"
-      :hint="hint"
-      :disabled="disabled"
-      size="sm"
-      @update:model-value="choose"
-    />
+    <div class="min-w-0 flex-1">
+      <BaseSelect
+        :model-value="selected"
+        label="Show"
+        label-hidden
+        :options="options"
+        :hint="hint"
+        :disabled="disabled"
+        size="sm"
+        @update:model-value="choose"
+      />
+    </div>
   </div>
 </template>
