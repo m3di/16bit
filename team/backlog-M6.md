@@ -67,9 +67,9 @@ The initial plan for M6. Once the maintainer has answered the questions, each ne
 - **Maintainer, 2026-12-02:** go for M6, planned first, with its contracts and migration brought as one gated batch (the M5 report's question 3).
 - **Maintainer, 2026-12-02, the rest of the M5 report:** the parts built without a mockup (template export and import, the freshness UI) are fine as they are; the sprint-6 follow-ups (BLD-31, BLD-33, BLD-34, BLD-36, BLD-27 = #340, BLD-30 = #349, and BLD-37 found since) finish first and are in progress; the stray `.pnpm-store/` and the old worktrees are removed. Any follow-up not merged when wave 1 starts joins wave 1.
 
-## Questions for the maintainer
+## Decisions (were open questions)
 
-Each **Decide** is a choice the plan can't make alone. The answers are recorded as D93 onward (Q15).
+**Decided by the maintainer on 2026-12-02, all as proposed** (PR #360), including the two named choices: deleting an item deletes its comments (Q2, cascade), and the item page's description is a hub setting, `description_attribute_id` (Q9). They are recorded as D93 onward in M6-01's PR (Q15). Each **Decide** below was a choice the plan couldn't make alone.
 
 **Q1. Where comments live (D9, D58).** **Decide:** comments get their own table, not revisions, and share the workspace's revision counter.
 - **Why not revisions:** a revision takes the item's next `version` (`UNIQUE (workspace_id, item_id, version)`). A comment written as a revision would bump the version, so every comment would turn someone's open edit, or an agent's `patch_item`, into a 409. Comments are not item values (PRODUCT: "Comments hang on items").
