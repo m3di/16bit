@@ -278,4 +278,118 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
   await page.goto(hubPath(hub.id))
   await expect(page.locator('[data-stale-filter]').getByLabel('Show')).toBeVisible()
   await expect(rows.filter({ hasText: old }).locator('[data-stale]')).toBeVisible()
+  await show.selectOption({ label: 'Stale Checked' })
+  await expect(rows.filter({ hasText: fresh })).toHaveCount(0)
+  await expect(rows.filter({ hasText: never })).toBeVisible()
+})
+
+test('"Fresh for" is set when creating a date; the flag follows the server clock, not the browser', async ({
+  as,
+  page,
+}) => {
+  const owner = as('owner')
+  const hub = await created(
+    owner.post('/hubs', {
+      name: uniqueHubName('server clock'),
+      color: 'teal',
+      idPrefix: uniquePrefix(),
+    }),
+    hubListEntrySchema,
+  )
+  const title = await created(
+    owner.post(`/hubs/${hub.id}/attributes`, { name: 'Title', type: 'text', config: {} }),
+    attributeSchema,
+  )
+
+  // 1. Created with "Fresh for" in the New attribute dialog; a bad amount is caught first.
+  await page.goto(`/w/${WS}/hubs/${hub.id}/settings/attributes`)
+  await page.getByRole('button', { name: 'New attribute' }).click()
+  const dialog = page.getByRole('dialog', { name: 'New attribute' })
+  await dialog.getByLabel('Name').fill('Checked')
+  await dialog.getByRole('radio', { name: 'Date', exact: true }).check()
+  await dialog.getByRole('switch', { name: 'Include a time' }).click()
+  await dialog.getByRole('switch', { name: 'Filter and sort' }).click()
+  const freshFor = dialog.getByRole('group', { name: 'Fresh for (optional)' })
+  await freshFor.getByLabel('Amount').fill('0')
+  await dialog.getByRole('button', { name: 'Create attribute' }).click()
+  await expect(dialog.getByText('Enter a whole number, or leave it blank.')).toBeVisible()
+  await freshFor.getByLabel('Amount').fill('400')
+  await freshFor.getByLabel('Unit').selectOption({ label: 'Days' })
+  await dialog.getByRole('button', { name: 'Create attribute' }).click()
+  await expect(dialog.getByText('From 1 minute to 366 days.')).toBeVisible()
+  await freshFor.getByLabel('Amount').fill('2')
+  await freshFor.getByLabel('Unit').selectOption({ label: 'Hours' })
+  await dialog.getByRole('button', { name: 'Create attribute' }).click()
+  await expect(dialog).toBeHidden()
+  const checked = (await describeHub(owner, hub.id)).attributes.find((a) => a.name === 'Checked')
+  if (!checked) throw new Error('Checked was not created')
+  expect(checked).toMatchObject({ indexed: true, config: { includeTime: true, freshFor: 'PT2H' } })
+
+  await expectStatus(
+    await owner.put(`/folders/${hub.id}/attributes`, {
+      version: await hubVersion(owner, hub.id),
+      attributes: [{ attributeId: title.id }, { attributeId: checked.id }],
+    }),
+    200,
+  )
+  await expectStatus(
+    await owner.patch(`/hubs/${hub.id}`, {
+      version: await hubVersion(owner, hub.id),
+      titleAttributeId: title.id,
+    }),
+    200,
+  )
+  const now = Date.now()
+  const fresh = uniqueTitle('fresh')
+  const old = uniqueTitle('old')
+  const freshItem = await owner.createItem(hub.id, {
+    [title.id]: fresh,
+    [checked.id]: new Date(now - 10 * 60_000).toISOString(),
+  })
+  await owner.createItem(hub.id, {
+    [title.id]: old,
+    [checked.id]: new Date(now - 72 * HOUR).toISOString(),
+  })
+  const rows = page.getByRole('row')
+
+  // 2. The browser's clock is 5 days fast, so by it the fresh value would look stale. The
+  // server's clock decides: only the old value is flagged, in the table and on the item page.
+  await page.clock.install({ time: now + 120 * HOUR })
+  await page.goto(hubPath(hub.id))
+  await expect(rows.filter({ hasText: old }).locator('[data-stale]')).toHaveText('Stale')
+  await expect(rows.filter({ hasText: fresh })).toBeVisible()
+  await expect(rows.filter({ hasText: fresh }).locator('[data-stale]')).toHaveCount(0)
+  await page.goto(`/w/${WS}/items/${freshItem.id}`)
+  const fields = page.getByRole('region', { name: 'Fields' })
+  await expect(fields.getByLabel('Checked', { exact: true })).toBeVisible()
+  await expect(page.locator('[data-stale]')).toHaveCount(0)
+
+  // 3. The browser's clock is 5 days slow, so by it the old value would be in the future. The
+  // server's clock still flags it.
+  await page.clock.setSystemTime(now - 120 * HOUR)
+  await page.goto(hubPath(hub.id))
+  await expect(rows.filter({ hasText: old }).locator('[data-stale]')).toHaveText('Stale')
+  await expect(rows.filter({ hasText: fresh }).locator('[data-stale]')).toHaveCount(0)
+
+  // 4. Clearing "Fresh for" in the edit dialog removes the flag and the table's filter.
+  await page.goto(`/w/${WS}/hubs/${hub.id}/settings/attributes`)
+  await page.getByRole('button', { name: 'Actions for Checked', exact: true }).click()
+  await page.getByRole('menuitem', { name: 'Edit' }).click()
+  const edit = page.getByRole('dialog', { name: 'Edit Checked' })
+  await expect(edit.locator('[data-config]')).toHaveText('Date and time, fresh for 2 hours')
+  const amount = edit.getByRole('group', { name: 'Fresh for (optional)' }).getByLabel('Amount')
+  await expect(amount).toHaveValue('2')
+  await amount.fill('')
+  await edit.getByRole('button', { name: 'Save attribute' }).click()
+  await expect(edit).toBeHidden()
+  await expect
+    .poll(
+      async () =>
+        (await describeHub(owner, hub.id)).attributes.find((a) => a.id === checked.id)?.config,
+    )
+    .toEqual({ includeTime: true })
+  await page.goto(hubPath(hub.id))
+  await expect(rows.filter({ hasText: old })).toBeVisible()
+  await expect(page.locator('[data-stale]')).toHaveCount(0)
+  await expect(page.locator('[data-stale-filter]')).toHaveCount(0)
 })
