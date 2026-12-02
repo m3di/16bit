@@ -65,9 +65,9 @@ const omit = (args: Args, ...keys: string[]) =>
 
 /**
  * The tools served as one route each: wave 1, plus each later tool once its route exists
- * (search, #210; digest, #319).
+ * (search, #210; digest, #319; neighbours, #206).
  */
-const MCP_ROUTE_TOOLS = [...MCP_WAVE_1_TOOLS, 'search', 'digest'] as const
+const MCP_ROUTE_TOOLS = [...MCP_WAVE_1_TOOLS, 'search', 'digest', 'neighbours'] as const
 
 /** Every tool served: the route tools, and the claim tools over `patch_item`'s route (#207). */
 export const MCP_SERVED_TOOLS = [...MCP_ROUTE_TOOLS, ...MCP_CLAIM_TOOLS] as const
@@ -144,6 +144,16 @@ const ROUTES: Record<
     query: {
       version: typeof args['version'] === 'number' ? String(args['version']) : undefined,
       tz: args['tz'] as string | undefined,
+    },
+  }),
+  neighbours: (args) => ({
+    method: 'GET',
+    path: `/items/${seg(args['itemId'])}/neighbours`,
+    query: {
+      depth: String(args['depth']),
+      direction: args['direction'] as string | undefined,
+      attributes: list(args['attributes']),
+      limit: String(args['limit']),
     },
   }),
   search: (args, hubId) => ({

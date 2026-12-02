@@ -2,6 +2,8 @@ import {
   can,
   aggregateRequestSchema,
   searchQuerySchema,
+  neighboursQuerySchema,
+  type Neighbours,
   viewDataQuerySchema,
   digestQuerySchema,
   type Digest,
@@ -58,6 +60,7 @@ import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
 import { itemRevisions } from './revisions.ts'
 import { searchHub } from './search.ts'
+import { readNeighbours } from './neighbours.ts'
 import { Feed, type FeedOptions } from './feed/feed.ts'
 import { registerFeedRoute } from './feed/route.ts'
 import {
@@ -156,6 +159,10 @@ export interface AppOptions {
   aggregateTimeoutMs?: number
   /** Statement timeout of a search. Defaults to `SEARCH_TIMEOUT_MS`; lowered in tests. */
   searchTimeoutMs?: number
+  /** Edges in one neighbours answer. Defaults to `MAX_NEIGHBOUR_EDGES`; lowered in tests. */
+  maxNeighbourEdges?: number
+  /** Cap on the `hidden` count of neighbours. Defaults to `MAX_HIDDEN_NEIGHBOURS`; lowered in tests. */
+  maxHiddenNeighbours?: number
   /** View-data and aggregate requests one principal may have in flight (D83). Default 4. */
   viewRequestsInFlight?: number
   /** View data's whole-request deadline (D83). Defaults to `VIEW_DATA_DEADLINE_MS`; lowered in tests. */
@@ -656,6 +663,18 @@ export function buildApp(options: AppOptions): FastifyInstance {
             const page = parse(pageQuerySchema, request.query)
             return scoped(request, (trx) =>
               backlinks(trx, workspaceId, request.principal, itemId, page, maxHiddenBacklinks),
+            )
+          })
+
+          // Neighbours (D67, neighbours.ts): the item's graph over `link`, in one snapshot with `seq`.
+          ws.get('/items/:itemId/neighbours', async (request): Promise<Neighbours> => {
+            const { workspaceId, itemId } = parse(itemParams, request.params)
+            const query = parse(neighboursQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              readNeighbours(trx, workspaceId, request.principal, itemId, query, {
+                maxEdges: options.maxNeighbourEdges,
+                maxHidden: options.maxHiddenNeighbours,
+              }),
             )
           })
 

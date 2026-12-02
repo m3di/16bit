@@ -791,6 +791,52 @@ describe('signing in to /mcp', () => {
   })
 })
 
+describe('neighbours (#206)', () => {
+  it("reads an item's graph as the route does, and refuses what the contract refuses", async () => {
+    const link = await db
+      .selectFrom('link')
+      .select('to_item')
+      .where('workspace_id', '=', WS)
+      .where('attribute_id', '=', A.epic)
+      .orderBy('to_item')
+      .executeTakeFirstOrThrow()
+    const epic = link.to_item
+    const client = await connect(editorKey)
+    try {
+      const args = { itemId: epic, direction: 'in', attributes: [A.epic], limit: 2 }
+      const result = await call(client, 'neighbours', args)
+      expect(result).toMatchObject({ isError: false, status: 200 })
+      const body = result.body as {
+        nodes: { depth: number; item: { id: string } }[]
+        edges: { from: string; attributeId: string; to: string }[]
+        hidden: number
+      }
+      expect(body.nodes[0]).toMatchObject({ depth: 0, item: { id: epic } })
+      expect(body.nodes.length).toBeGreaterThan(1)
+      expect(body.nodes.length).toBeLessThanOrEqual(3)
+      expect(body.edges.every((e) => e.attributeId === A.epic && e.to === epic)).toBe(true)
+      expect(body.hidden).toBe(0)
+      const http = await app.inject({
+        method: 'GET',
+        url: `/v1/workspaces/${WS}/items/${epic}/neighbours?direction=in&attributes=${A.epic}&limit=2`,
+        headers: { authorization: `Bearer ${editorKey}` },
+      })
+      expect(http.statusCode).toBe(200)
+      expect(result.body).toEqual(http.json())
+
+      const missing = await call(client, 'neighbours', { itemId: 'nope' })
+      expect(missing).toMatchObject({ isError: true, status: 404 })
+      const deep = await client.callTool({
+        name: 'neighbours',
+        arguments: { itemId: epic, depth: 3 },
+      })
+      expect(deep.isError).toBe(true)
+    } finally {
+      await client.close()
+    }
+  })
+})
+
 describe('search (#210)', () => {
   it("searches the key's own hub, title matches first, with cursor paging", async () => {
     const client = await connect(editorKey)
