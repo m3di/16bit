@@ -12,6 +12,9 @@ import {
   createCommentSchema,
   deleteCommentBodySchema,
   editCommentSchema,
+  mentionsQuerySchema,
+  reactionKindSchema,
+  type MentionsPage,
   batchRequestSchema,
   changesQuerySchema,
   createAgentKeySchema,
@@ -64,7 +67,14 @@ import { digest } from './digest.ts'
 import { checkTimeZone, hasObjectOperands, resolveReadFilters } from './read-operands.ts'
 import { checkHub, folderHub } from './access.ts'
 import { readChanges } from './changes.ts'
-import { createComment, deleteComment, editComment, listComments } from './comments.ts'
+import {
+  createComment,
+  deleteComment,
+  editComment,
+  listComments,
+  listMentions,
+  setReaction,
+} from './comments.ts'
 import { itemPrincipals } from './principal-refs.ts'
 import { itemRevisions } from './revisions.ts'
 import { searchHub } from './search.ts'
@@ -195,6 +205,7 @@ const hubParams = z.object({ workspaceId: idSchema, hubId: idSchema })
 const itemParams = z.object({ workspaceId: idSchema, itemId: idSchema })
 const keyParams = z.object({ workspaceId: idSchema, keyId: idSchema })
 const commentParams = z.object({ workspaceId: idSchema, commentId: idSchema })
+const reactionParams = commentParams.extend({ kind: reactionKindSchema })
 const memberParams = z.object({ workspaceId: idSchema, principalId: idSchema })
 const grantParams = z.object({ workspaceId: idSchema, hubId: idSchema, principalId: idSchema })
 const folderParams = z.object({ workspaceId: idSchema, folderId: idSchema })
@@ -698,6 +709,29 @@ export function buildApp(options: AppOptions): FastifyInstance {
             const { cause } = parse(deleteCommentBodySchema, request.body)
             await deleteComment(writer(request), commentId, cause)
             return reply.status(204).send()
+          })
+
+          // Reactions (D98): the caller's own, idempotent, through set_reaction.
+          for (const [method, on] of [
+            ['put', true],
+            ['delete', false],
+          ] as const) {
+            ws[method](
+              '/comments/:commentId/reactions/:kind',
+              async (request): Promise<CommentWriteResult> => {
+                const { commentId, kind } = parse(reactionParams, request.params)
+                return setReaction(writer(request), commentId, kind, on)
+              },
+            )
+          }
+
+          // The caller's mentions (D97), an agent's inbox: one snapshot, as /changes.
+          ws.get('/mentions', async (request): Promise<MentionsPage> => {
+            const { workspaceId } = parse(workspaceParams, request.params)
+            const page = parse(mentionsQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              listMentions(trx, workspaceId, request.principal, page),
+            )
           })
 
           ws.get('/items/:itemId/backlinks', async (request) => {
