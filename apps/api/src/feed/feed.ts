@@ -4,7 +4,7 @@ import {
   MAX_PENDING_CLIENT_MESSAGES,
   MAX_SUBSCRIPTIONS_PER_SOCKET,
   parseFeedClientMessage,
-  type Change,
+  type ChangesPage,
   type FeedServerMessage,
   type Subject,
 } from '@16bit/core'
@@ -13,7 +13,7 @@ import type { WebSocket } from 'ws'
 import { checkHub, loadSubject } from '../access.ts'
 import { resolveAgentKeyHash } from '../auth/agent-key.ts'
 import { sessionLive, type SessionPolicy } from '../auth/session.ts'
-import { readChangesBatch } from '../changes.ts'
+import { fromSeqOrder, inSeqOrder, readChangesBatch, type AnyChange } from '../changes.ts'
 import type { Database } from '../db/database.ts'
 import { withScope } from '../db/scope.ts'
 import { HttpError } from '../http.ts'
@@ -60,30 +60,33 @@ export const DRAIN_TIMEOUT_MS = 10_000
 type ChangesMessage = Extract<FeedServerMessage, { type: 'changes' }>
 
 /**
- * One read's changes for `hubIds` as `changes` messages of at most `maxBytes` each (one change
- * larger than that goes alone). Every message but the last reports its last change's `seq` as
- * its high-water mark, as a batch cut short by a limit does (D58): changes are in `seq` order,
- * so every change the subscriber may see up to it has been sent. The last reports `seq`.
+ * One read's changes for `hubIds`, items and comments (D96), as `changes` messages of at most
+ * `maxBytes` each (one change larger than that goes alone). Every message but the last reports
+ * its last change's `seq` as its high-water mark, as a batch cut short by a limit does (D58):
+ * changes of both kinds are taken in `seq` order, so every change the subscriber may see up to
+ * it has been sent. The last reports `seq`. `comments` is left out of a message with none.
  */
 export function splitChanges(
   seq: number,
   hubIds: string[],
-  changes: Change[],
+  page: Pick<ChangesPage, 'changes' | 'comments'>,
   maxBytes: number = MAX_CHANGES_MESSAGE_BYTES,
 ): ChangesMessage[] {
-  const header = Buffer.byteLength(JSON.stringify({ type: 'changes', seq, hubIds, changes: [] }))
-  const parts: Change[][] = []
-  let part: Change[] = []
+  const header = Buffer.byteLength(
+    JSON.stringify({ type: 'changes', seq, hubIds, changes: [], comments: [] }),
+  )
+  const parts: AnyChange[][] = []
+  let part: AnyChange[] = []
   let size = header
-  for (const change of changes) {
+  for (const entry of inSeqOrder(page)) {
     // The comma between changes counts too.
-    const bytes = Buffer.byteLength(JSON.stringify(change)) + 1
+    const bytes = Buffer.byteLength(JSON.stringify(entry.change)) + 1
     if (part.length > 0 && size + bytes > maxBytes) {
       parts.push(part)
       part = []
       size = header
     }
-    part.push(change)
+    part.push(entry)
     size += bytes
   }
   parts.push(part)
@@ -91,7 +94,7 @@ export function splitChanges(
     type: 'changes',
     seq: i === parts.length - 1 ? seq : (p.at(-1)?.seq ?? seq),
     hubIds,
-    changes: p,
+    ...fromSeqOrder(p),
   }))
 }
 
@@ -547,7 +550,7 @@ export class Connection {
     const { page } = result
     // Several messages when the batch is large, each sent once the socket has room for it, so
     // a healthy client is never pushed to the send limit by a large batch (#197).
-    for (const message of splitChanges(page.seq, hubIds, page.changes)) {
+    for (const message of splitChanges(page.seq, hubIds, page)) {
       const text = JSON.stringify(message)
       if (!(await this.#room(Buffer.byteLength(text)))) return
       this.#sendText(text)

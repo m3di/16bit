@@ -1,4 +1,5 @@
 import {
+  commentWriteResultSchema,
   createdAgentKeySchema,
   FEED_CLOSE_CODES,
   MAX_PENDING_CLIENT_MESSAGES,
@@ -18,9 +19,11 @@ import WebSocket from 'ws'
 import { buildApp } from '../app.ts'
 import { createSession, DEFAULT_SESSION_POLICY, SESSION_COOKIE } from '../auth/session.ts'
 import { createDb, migrateToLatest, type Database } from '../db/database.ts'
+import { withScope } from '../db/scope.ts'
 import { createTestDatabase } from '../db/test-database.ts'
 import { sessionCookie } from '../db/test-session.ts'
 import { DEV_OWNER } from '../dev-accounts.ts'
+import { REVISION_CHANNEL } from '../items.ts'
 import { applyLargeSeed, LARGE_HUB, LARGE_WORKSPACE } from '../large-seed.ts'
 import { resetPassword } from '../reset-password.ts'
 import {
@@ -774,6 +777,107 @@ describe('resync (D58)', () => {
   })
 })
 
+async function comment(who: string, itemId: string, body: string, clientMutationId?: string) {
+  const res = await as(who, 'POST', `/items/${itemId}/comments`, {
+    body,
+    ...(clientMutationId && { clientMutationId }),
+  })
+  expect(res.statusCode, res.body).toBe(201)
+  return commentWriteResultSchema.parse(res.json()).comment
+}
+
+/** `who`'s reaction through `set_reaction` (D98), with the NOTIFY a write sends; its `seq`. */
+async function react(who: string, commentId: string): Promise<number> {
+  return withScope(appDb, { workspaceId: WS, principalId: who }, async (trx) => {
+    const { rows } = await sql<{
+      seq: number
+    }>`SELECT set_reaction(${commentId}, 'agree', true) AS seq`.execute(trx)
+    const seq = Number(rows[0]?.seq)
+    await sql`SELECT pg_notify(${REVISION_CHANNEL}, ${`${WS}:${String(seq)}`})`.execute(trx)
+    return seq
+  })
+}
+
+describe('comment changes (D96, Q4)', () => {
+  it('sends each comment change to every subscriber who may see it, the mutation ID to the author’s create only', async () => {
+    const a = await create('ed', 'h1', 'A')
+    const ed = await person('ed')
+    const vw = await person('vw')
+    for (const client of [ed, vw]) {
+      client.subscribe('h1', a.seq)
+      expect(await changes(client)).toEqual({
+        type: 'changes',
+        seq: a.seq,
+        hubIds: ['h1'],
+        changes: [],
+      })
+    }
+
+    const mutation = randomUUID()
+    const c = await comment('ed', a.id, 'Hello', mutation)
+    const created = { seq: c.seq, hubId: 'h1', itemId: a.id, commentId: c.id, comment: c }
+    expect(await changes(ed)).toEqual({
+      type: 'changes',
+      seq: c.seq,
+      hubIds: ['h1'],
+      changes: [],
+      comments: [{ ...created, clientMutationId: mutation }],
+    })
+    expect(await changes(vw)).toEqual({
+      type: 'changes',
+      seq: c.seq,
+      hubIds: ['h1'],
+      changes: [],
+      comments: [created],
+    })
+
+    // A reaction updates an open page live, and echoes no mutation ID, to the author either.
+    const seq = await react('own', c.id)
+    for (const client of [ed, vw]) {
+      expect((await changes(client)).comments).toEqual([
+        { ...created, seq, comment: { ...c, reactions: [{ kind: 'agree', by: ['own'] }] } },
+      ])
+    }
+
+    // A comment in h2, which vw can't read and neither socket subscribes: only the mark moves.
+    const hidden = await create('ed', 'h2', 'hidden')
+    await comment('ed', hidden.id, 'hidden')
+    for (const client of [ed, vw]) {
+      const message = await changes(client)
+      expect(message.comments).toBeUndefined()
+      expect(message.changes).toEqual([])
+      if (message.seq < (await counter())) {
+        expect(await changes(client)).toEqual({
+          type: 'changes',
+          seq: await counter(),
+          hubIds: ['h1'],
+          changes: [],
+        })
+      }
+    }
+    await vw.quiet()
+    ed.socket.close()
+    vw.socket.close()
+  })
+
+  it('counts comment changes toward the missed-changes cap', async () => {
+    const a = await create('ed', 'h1', 'A')
+    for (let i = 1; i < MAX_MISSED; i++) await comment('ed', a.id, `c${String(i)}`)
+    const vw = await person('vw')
+    vw.subscribe('h1', 0)
+    const caughtUp = await changes(vw)
+    expect(caughtUp.changes).toHaveLength(1)
+    expect(caughtUp.comments).toHaveLength(MAX_MISSED - 1)
+
+    // One more change, a comment, puts a reader from 0 past the cap.
+    await comment('ed', a.id, 'one too many')
+    await changes(vw)
+    vw.subscribe('h1', 0)
+    expect(await vw.next()).toEqual({ type: 'resync', hubId: 'h1' })
+    vw.socket.close()
+  })
+})
+
 describe('hub and access events (D58)', () => {
   it('sends hub to each subscriber who can read the hub, and access_lost to one who no longer can', async () => {
     const ed = await person('ed')
@@ -963,10 +1067,10 @@ describe('splitChanges (#197)', () => {
   })
 
   it('keeps a small batch in one message with the read’s high-water mark', () => {
-    expect(splitChanges(9, ['h1'], [change(3), change(5)])).toEqual([
+    expect(splitChanges(9, ['h1'], { changes: [change(3), change(5)] })).toEqual([
       { type: 'changes', seq: 9, hubIds: ['h1'], changes: [change(3), change(5)] },
     ])
-    expect(splitChanges(9, ['h1'], [])).toEqual([
+    expect(splitChanges(9, ['h1'], { changes: [] })).toEqual([
       { type: 'changes', seq: 9, hubIds: ['h1'], changes: [] },
     ])
   })
@@ -976,7 +1080,7 @@ describe('splitChanges (#197)', () => {
     const parts = splitChanges(
       20,
       ['h1', 'h2'],
-      [change(1), change(2), change(4, big), change(7)],
+      { changes: [change(1), change(2), change(4, big), change(7)] },
       300,
     )
     expect(parts.map((p) => [p.seq, p.changes.map((c) => c.seq)])).toEqual([
@@ -988,5 +1092,27 @@ describe('splitChanges (#197)', () => {
     for (const p of parts.filter((p) => p.changes.length > 1)) {
       expect(Buffer.byteLength(JSON.stringify(p))).toBeLessThanOrEqual(300)
     }
+  })
+
+  it('splits item and comment changes together in seq order, leaving out an empty comments list', () => {
+    const gone = (seq: number) => ({
+      seq,
+      hubId: 'h1',
+      itemId: 'i1',
+      commentId: `c${String(seq)}`,
+      comment: null,
+    })
+    const big = 'b'.repeat(400)
+    const parts = splitChanges(
+      20,
+      ['h1'],
+      { changes: [change(1), change(4, big)], comments: [gone(2), gone(5)] },
+      300,
+    )
+    expect(parts).toEqual([
+      { type: 'changes', seq: 2, hubIds: ['h1'], changes: [change(1)], comments: [gone(2)] },
+      { type: 'changes', seq: 4, hubIds: ['h1'], changes: [change(4, big)] },
+      { type: 'changes', seq: 20, hubIds: ['h1'], changes: [], comments: [gone(5)] },
+    ])
   })
 })
