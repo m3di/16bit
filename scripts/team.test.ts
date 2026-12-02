@@ -26,6 +26,7 @@ import {
   owner,
   restore,
   seed,
+  shellQuote,
   StdinClosed,
   TeamError,
   up,
@@ -375,18 +376,23 @@ describe('team:restore', () => {
   })
 
   it('refuses before any backup or change when stdin ends before the name', async () => {
-    const io = fakeIo(named, [])
+    const io = { ...fakeIo(named, []), interactive: false }
     ready(io.root)
     const file = dumpIn(io.root)
     await expect(restore(io, file)).rejects.toThrow(
       new TeamError(
-        'stdin ended before the workspace name was typed; nothing was changed. Run it in a ' +
-          `terminal, or pipe the name in: echo '16bit.info team' | node scripts/team.ts restore ${file}`,
+        'stdin ended before the workspace name was typed; nothing was deleted or restored. Run it ' +
+          `in a terminal, or pipe the name in: echo '16bit.info team' | node scripts/team.ts ` +
+          `restore '${file}'`,
       ),
     )
     expect(io.calls.some(isBackup)).toBe(false)
     expect(io.calls.some((c) => c.args.includes('restore') || c.args.includes('stop'))).toBe(false)
     expect(existsSync(join(io.root, 'backups'))).toBe(false)
+  })
+
+  it('quotes the suggested command for the shell', () => {
+    expect(shellQuote("it's here")).toBe(`'it'\\''s here'`)
   })
 
   it('takes a piped name without a terminal', async () => {

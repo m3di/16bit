@@ -305,6 +305,11 @@ export async function up(io: Io): Promise<void> {
   io.log('team:up: first time? pnpm team:owner <email>, pnpm team:seed, then pnpm build-hub:keys')
 }
 
+/** `text` as one POSIX shell word, so a suggested command can be pasted as it is. */
+export function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`
+}
+
 /**
  * `pnpm team:restore <file>`: deletes the team data and puts the backup's in its place. Only on
  * the maintainer's yes (D89): the workspace name must be typed, and a fresh backup is taken
@@ -335,8 +340,9 @@ export async function restore(io: Io, file: string | undefined): Promise<void> {
   } catch (error) {
     if (!(error instanceof StdinClosed)) throw error
     throw new TeamError(
-      'stdin ended before the workspace name was typed; nothing was changed. Run it in a ' +
-        `terminal, or pipe the name in: echo '${name}' | node scripts/team.ts restore ${file}`,
+      'stdin ended before the workspace name was typed; nothing was deleted or restored. Run it ' +
+        `in a terminal, or pipe the name in: echo ${shellQuote(name)} | node scripts/team.ts ` +
+        `restore ${shellQuote(file)}`,
     )
   }
   if (answer.trim() !== name) throw new TeamError('the name does not match; nothing was changed')
