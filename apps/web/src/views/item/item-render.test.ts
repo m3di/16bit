@@ -257,6 +257,34 @@ describe('ItemBody', () => {
     expect(html.indexOf('data-description')).toBeLessThan(html.indexOf('data-test-comments'))
   })
 
+  it('names the description editor for screen readers only: the heading shows the name', async () => {
+    for (const name of ['Description', 'Acceptance criteria']) {
+      const hub = withNotes('notes')
+      const renamed = {
+        ...hub,
+        attributes: hub.attributes.map((a) => (a.id === 'notes' ? { ...a, name } : a)),
+      }
+      const html = await body({ hub: renamed })
+      const section = html.slice(
+        html.indexOf('data-description'),
+        html.indexOf('aria-label="Details"'),
+      )
+      expect(section, name).toContain(`<span id="`)
+      expect(section, name).toMatch(new RegExp(`<span id="[^"]*-label" class="sr-only">${name}<`))
+      expect(section.match(/>Description</g), name).toHaveLength(name === 'Description' ? 2 : 1)
+    }
+  })
+
+  it('says Details has no other fields when the description is the folder’s only one', async () => {
+    const hub = withNotes('notes')
+    const only = {
+      ...hub,
+      folderAttributes: hub.folderAttributes.filter((f) => f.attributeId === 'notes'),
+    }
+    const html = await body({ hub: only, columns: folderColumns(only, 'bld') })
+    expect(text(html)).toContain('This folder has no fields besides the description.')
+  })
+
   it('keeps rich text as a field when the hub has no description attribute', async () => {
     const html = await body({ hub: withNotes() })
     expect(html).not.toContain('data-description')

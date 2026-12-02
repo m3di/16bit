@@ -77,6 +77,15 @@ describe('workspace store: comments', () => {
     expect(store.commentsOf('i1')[0]?.deletedAt).toBe('2026-12-01T11:00:00.000Z')
   })
 
+  it('leaves the deleter out of its own delete when the reader is not known', () => {
+    const store = createWorkspaceStore('w')
+    store.applyComment(comment('c1', 4), 6)
+    store.markCommentDeleted('i1', 'c1', undefined, '2026-12-01T12:00:00.000Z')
+    const shown = store.commentsOf('i1')[0]
+    expect(shown?.deletedAt).toBe('2026-12-01T12:00:00.000Z')
+    expect(shown && 'deletedBy' in shown).toBe(false)
+  })
+
   it('drops an item’s comments when the item is deleted, and takes none after', () => {
     const store = createWorkspaceStore('w')
     store.apply(item('i1', 1, { title: 'A' }, 1))
@@ -149,7 +158,7 @@ describe('workspace store: comment changes on the feed', () => {
     expect(store.commentsOf('i1')).toHaveLength(1)
   })
 
-  it('drops the comments of an item deleted in the same message, whatever the order', () => {
+  it('drops the comments of an item deleted in the same message, items being applied first', () => {
     const { store, socket } = live()
     store.apply(item('i1', 1, { title: 'A' }, 1))
     store.applyComment(comment('c1', 2), 2)
@@ -170,6 +179,27 @@ describe('workspace store: comment changes on the feed', () => {
       ],
     })
     expect(store.isDeleted('i1')).toBe(true)
+    expect(store.commentsOf('i1')).toEqual([])
+  })
+
+  it('refuses a comment change for a deleted item that comes in a later message', () => {
+    const { store, socket } = live()
+    store.applyComment(comment('c1', 2), 2)
+    socket()?.push({
+      type: 'changes',
+      seq: 9,
+      hubIds: ['bld'],
+      changes: [{ seq: 9, hubId: 'bld', itemId: 'i1', item: null }],
+    })
+    socket()?.push({
+      type: 'changes',
+      seq: 10,
+      hubIds: ['bld'],
+      changes: [],
+      comments: [
+        { seq: 10, hubId: 'bld', itemId: 'i1', commentId: 'c2', comment: comment('c2', 10) },
+      ],
+    })
     expect(store.commentsOf('i1')).toEqual([])
   })
 

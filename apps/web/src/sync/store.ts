@@ -73,7 +73,7 @@ export interface WorkspaceStore {
    * Shows the reader's own delete before the feed brings the tombstone (the delete answers 204
    * with no body). It stays at the `seq` held, so the feed's copy replaces it.
    */
-  markCommentDeleted(itemId: string, commentId: string, by: string, at: string): void
+  markCommentDeleted(itemId: string, commentId: string, by: string | undefined, at: string): void
   /** An item's comments, oldest first (by `seq`). */
   commentsOf(itemId: string): readonly Readonly<Comment>[]
   pending(id: string): readonly PendingWrite[]
@@ -155,7 +155,12 @@ export function createWorkspaceStore(
     return true
   }
 
-  function markCommentDeleted(itemId: string, commentId: string, by: string, at: string) {
+  function markCommentDeleted(
+    itemId: string,
+    commentId: string,
+    by: string | undefined,
+    at: string,
+  ) {
     const held = comments.get(itemId)?.get(commentId)
     if (!held || held.comment.deletedAt !== undefined) return
     const c = held.comment
@@ -170,7 +175,7 @@ export function createWorkspaceStore(
         body: null,
         markdown: null,
         deletedAt: at,
-        deletedBy: by,
+        ...(by ? { deletedBy: by } : {}),
         reactions: [],
       }),
       asOf: held.asOf,

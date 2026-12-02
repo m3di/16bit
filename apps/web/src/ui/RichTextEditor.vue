@@ -49,8 +49,11 @@ const {
   hideToolbar,
   disabled,
   submitShortcut,
+  labelHidden,
 } = defineProps<{
   label: string
+  /** The label is read but not shown, where a heading already names the editor. */
+  labelHidden?: boolean
   hint?: string
   /** Shown under the editor. Marks it invalid. */
   error?: string
@@ -350,7 +353,9 @@ function onToolbarKey(event: KeyboardEvent) {
 
 <template>
   <div class="flex flex-col gap-1">
-    <span :id="labelId" class="text-secondary text-ink3">{{ label }}</span>
+    <span :id="labelId" :class="labelHidden ? 'sr-only' : 'text-secondary text-ink3'">{{
+      label
+    }}</span>
     <span :id="newTabId" hidden>(opens in a new tab)</span>
     <template v-if="state === 'loading'">
       <ValueState state="loading" :label="`Loading ${label}`" />

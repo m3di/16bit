@@ -263,14 +263,18 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     } catch (thrown) {
       const error = asRequestError(thrown)
       refused(error)
-      return { ok: false, message: commentRefusal(error, 'edit', body), error }
+      const message = commentRefusal(error, 'edit', body)
+      // The comment turns into a tombstone, which takes the editor with it: the message goes
+      // where it stays in view.
+      if (error.code === 'deleted') notice.value = message
+      return { ok: false, message, error }
     }
   }
 
   async function remove(commentId: string): Promise<WriteOutcome> {
     try {
       await sendJson('DELETE', commentPath(commentId), undefined, noContent, fetchFn)
-      store.markCommentDeleted(itemId, commentId, me() ?? '', new Date().toISOString())
+      store.markCommentDeleted(itemId, commentId, me() ?? undefined, new Date().toISOString())
       return { ok: true }
     } catch (thrown) {
       const error = asRequestError(thrown)

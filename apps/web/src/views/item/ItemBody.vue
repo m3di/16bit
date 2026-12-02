@@ -193,6 +193,7 @@ function commit(attributeId: string, value: ItemValues[string], basedOn: number 
       <h2 :id="descriptionId" class="m-0 text-body font-medium">Description</h2>
       <FieldEditor
         :attribute="description.attribute"
+        label-hidden
         :value="item.values[description.attribute.id]"
         :required="description.required"
         :error="errors[description.attribute.id]"
@@ -232,7 +233,13 @@ function commit(attributeId: string, value: ItemValues[string], basedOn: number 
         @commit="(value, basedOn) => commit(attribute.id, value, basedOn)"
         @dismiss-refused="emit('dismissRefused', attribute.id)"
       />
-      <p v-if="columns.length === 0" class="m-0 text-ink2">This folder has no fields yet.</p>
+      <p v-if="fields.length === 0" class="m-0 text-ink2">
+        {{
+          description
+            ? 'This folder has no fields besides the description.'
+            : 'This folder has no fields yet.'
+        }}
+      </p>
       <dl class="m-0 grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2">
         <dt class="text-ink3">ID</dt>
         <dd class="m-0 font-mono text-secondary">{{ label }}</dd>

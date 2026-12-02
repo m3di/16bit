@@ -248,9 +248,24 @@ describe('useComments: writing', () => {
       ok: false,
       message: 'Your change was not saved. The comment was deleted in the meantime.',
     })
+    // The tombstone has no body for the editor, so the message goes to the notice, which stays.
+    expect(c.notice.value).toBe(
+      'Your change was not saved. The comment was deleted in the meantime.',
+    )
     await vi.waitFor(() => {
       expect(c.comments.value[0]?.deletedAt).toBeDefined()
     })
+  })
+
+  it('keeps an edit’s other refusals out of the notice: the editor shows them', async () => {
+    const { c } = setup((call) =>
+      call.method === 'PATCH'
+        ? json({ error: 'forbidden', message: 'No' }, 403)
+        : page([comment('c1', 4)], 8),
+    )
+    await c.load()
+    expect((await c.edit('c1', doc(text('new')))).ok).toBe(false)
+    expect(c.notice.value).toBeNull()
   })
 
   it('shows its own delete as a tombstone at once', async () => {

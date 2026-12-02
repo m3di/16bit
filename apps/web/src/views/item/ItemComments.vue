@@ -108,6 +108,9 @@ async function saveEdit(id: string, body: RichDoc) {
   const result = await comments.edit(id, body as CommentBody)
   savingEdit.value = false
   if (result.ok) await endEdit(id)
+  // Deleted meanwhile: the comment is a tombstone now, which has no body to edit in, so the
+  // editor closes and the message shows in the comments' notice (useComments sets it).
+  else if (result.error.code === 'deleted') editing.value = null
   else editError.value = result.message
 }
 
