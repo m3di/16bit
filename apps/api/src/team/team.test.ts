@@ -1,9 +1,3 @@
-import { execFile } from 'node:child_process'
-import { mkdtemp, rm, writeFile } from 'node:fs/promises'
-import { tmpdir } from 'node:os'
-import { join } from 'node:path'
-import { fileURLToPath } from 'node:url'
-import { promisify } from 'node:util'
 import { attributeSchema } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
 import type { Kysely } from 'kysely'
@@ -36,24 +30,22 @@ import {
   TEAM_WORKSPACE,
   type GhIssue,
 } from './build-hub.ts'
-import { devDatabaseProblem, TEAM_DATABASE, teamDatabaseProblem } from './guard.ts'
 import { rolePrincipalId, rotateRoleKeys, TEAM_ROLES } from './keys.ts'
 import { setTeamOwner } from './owner.ts'
 
 // The team seed, keys and owner (D89 to D91) against a fresh, migrated throwaway database per
 // test. The `current_database()` check sits in the entry points only, so the library code is
-// tested here on databases with other names, and the entry points are shown to refuse them.
+// tested here on databases with other names; `team-guard.test.ts` shows the entry points refuse
+// them.
 
 const WS = TEAM_WORKSPACE.id
 let db: Kysely<Database>
 let appUrl: string
-let dbUrl: string
 let drop: () => Promise<void>
 
 beforeEach(async () => {
   const test = await createTestDatabase()
   drop = test.drop
-  dbUrl = test.url
   appUrl = test.appUrl
   db = createDb(test.url)
   await migrateToLatest(db)
@@ -442,49 +434,5 @@ describe('the owner', () => {
       'characters',
     )
     expect(await db.selectFrom('account').select('id').execute()).toEqual([])
-  })
-})
-
-describe('database guards', () => {
-  it('team scripts run only on sixteenbit_team, dev seeds never do', () => {
-    expect(teamDatabaseProblem(TEAM_DATABASE)).toBeNull()
-    expect(teamDatabaseProblem('sixteenbit')).toMatch(/refusing to run on database "sixteenbit"/)
-    expect(devDatabaseProblem('sixteenbit')).toBeNull()
-    expect(devDatabaseProblem(TEAM_DATABASE)).toMatch(/refusing to run on sixteenbit_team/)
-  })
-
-  it('every team entry point refuses another database and writes nothing', async () => {
-    const src = fileURLToPath(new URL('..', import.meta.url))
-    const dir = await mkdtemp(join(tmpdir(), 'team-guard-'))
-    const issues = join(dir, 'issues.json')
-    await writeFile(issues, JSON.stringify(ISSUES))
-    const run = promisify(execFile)
-    try {
-      for (const args of [
-        ['team-seed.ts'],
-        ['team-seed.ts', '--dry-run'],
-        ['team-keys.ts'],
-        ['team-owner.ts', 'm@example.test'],
-        ['team-db.ts', 'backup'],
-        ['team-db.ts', 'restore'],
-        ['team-db.ts', 'workspace-name'],
-      ]) {
-        const failed = await run(process.execPath, [join(src, args[0] ?? ''), ...args.slice(1)], {
-          env: {
-            PATH: process.env['PATH'],
-            MIGRATION_DATABASE_URL: dbUrl,
-            TEAM_ISSUES_FILE: issues,
-          },
-        }).then(
-          () => null,
-          (error: unknown) => error as { code?: number; stderr?: string },
-        )
-        expect(failed?.code, args.join(' ')).toBe(1)
-        expect(failed?.stderr, args.join(' ')).toMatch(/refusing to run on database "test_/)
-      }
-    } finally {
-      await rm(dir, { recursive: true, force: true })
-    }
-    expect(await db.selectFrom('workspace').select('id').execute()).toEqual([])
   })
 })
