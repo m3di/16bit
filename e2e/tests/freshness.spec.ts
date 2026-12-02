@@ -1,5 +1,5 @@
 import { attributeSchema, hubDescriptionSchema, hubListEntrySchema } from '@16bit/core'
-import type { APIResponse, Page } from '@playwright/test'
+import type { APIResponse, Locator, Page } from '@playwright/test'
 import { describeHub, expectViewMatches, getView } from './support/project.ts'
 import {
   expect,
@@ -420,4 +420,134 @@ test('"Fresh for" is set when creating a date; the flag follows the server clock
   await expect(rows.filter({ hasText: old })).toBeVisible()
   await expect(page.locator('[data-stale]')).toHaveCount(0)
   await expect(page.locator('[data-stale-filter]')).toHaveCount(0)
+})
+
+// BLD-33: the filter sits in the folder's title row, and the hint it shows when turned on does
+// not widen the select or push the folder name down, at desktop and phone width. The
+// screenshots are attached to the report.
+test('the stale filter sits in the folder title row, and turning it on moves nothing', async ({
+  as,
+  page,
+}, testInfo) => {
+  const owner = as('owner')
+  const hub = await created(
+    owner.post('/hubs', {
+      name: uniqueHubName('stale header'),
+      color: 'teal',
+      idPrefix: uniquePrefix(),
+    }),
+    hubListEntrySchema,
+  )
+  const attr = (body: Record<string, unknown>) =>
+    created(owner.post(`/hubs/${hub.id}/attributes`, body), attributeSchema)
+  const title = await attr({ name: 'Title', type: 'text', config: {} })
+  const checked = await attr({
+    name: 'Checked',
+    type: 'date',
+    indexed: true,
+    config: { includeTime: true },
+  })
+  await expectStatus(
+    await owner.put(`/folders/${hub.id}/attributes`, {
+      version: await hubVersion(owner, hub.id),
+      attributes: [{ attributeId: title.id }, { attributeId: checked.id }],
+    }),
+    200,
+  )
+  await expectStatus(
+    await owner.patch(`/hubs/${hub.id}`, {
+      version: await hubVersion(owner, hub.id),
+      titleAttributeId: title.id,
+    }),
+    200,
+  )
+  await expectStatus(
+    await owner.patch(`/attributes/${checked.id}`, { version: checked.version, freshFor: 'PT2H' }),
+    200,
+  )
+  const old = uniqueTitle('old')
+  const fresh = uniqueTitle('fresh')
+  await owner.createItem(hub.id, {
+    [title.id]: old,
+    [checked.id]: new Date(Date.now() - 72 * HOUR).toISOString(),
+  })
+  await owner.createItem(hub.id, {
+    [title.id]: fresh,
+    [checked.id]: new Date(Date.now() - 10 * 60_000).toISOString(),
+  })
+
+  const rows = page.getByRole('row')
+  const heading = page.getByRole('heading', { level: 1, name: hub.name, exact: true })
+  const newItem = page.getByRole('button', { name: 'New item' })
+  // The folder header: the innermost block holding both the folder name and "New item".
+  const header = page.locator('div').filter({ has: heading }).filter({ has: newItem }).last()
+  const filter = page.locator('[data-stale-filter]')
+  const show = filter.getByLabel('Show')
+  const hint = filter.getByText(
+    "Items with no Checked, or one older than 2 hours, by the server's clock.",
+  )
+  const box = async (l: Locator) => {
+    const b = await l.boundingBox()
+    if (!b) throw new Error('Not rendered')
+    return {
+      x: Math.round(b.x),
+      y: Math.round(b.y),
+      width: Math.round(b.width),
+      height: Math.round(b.height),
+    }
+  }
+
+  for (const [label, size] of [
+    ['desktop', { width: 1280, height: 800 }],
+    ['phone', { width: 390, height: 844 }],
+  ] as const) {
+    await page.setViewportSize(size)
+    await page.goto(hubPath(hub.id))
+    await expect(rows.filter({ hasText: fresh })).toBeVisible()
+
+    // 1. In the title row, above the table; on desktop before "New item", level with the name.
+    await expect(header.locator('[data-stale-filter]')).toBeVisible()
+    const at = await box(filter)
+    expect(at.y + at.height).toBeLessThanOrEqual((await box(page.getByRole('table'))).y)
+    if (label === 'desktop') {
+      expect(at.x + at.width).toBeLessThanOrEqual((await box(newItem)).x)
+      const name = await box(heading)
+      expect(at.y).toBeLessThan(name.y + name.height + 40)
+    }
+
+    // 2. Turning the filter on shows the hint; the select and the folder name do not move.
+    await expect(hint).toHaveCount(0)
+    const before = {
+      select: await box(show),
+      heading: await box(heading),
+      header: await box(header),
+    }
+    const shotOff = testInfo.outputPath(`bld33-${label}-off.png`)
+    await page.screenshot({ path: shotOff, animations: 'disabled' })
+    await testInfo.attach(`bld33-${label}-off`, { path: shotOff, contentType: 'image/png' })
+
+    await show.selectOption({ label: 'Stale Checked' })
+    await expect(rows.filter({ hasText: fresh })).toHaveCount(0)
+    await expect(hint).toBeVisible()
+    const after = {
+      select: await box(show),
+      heading: await box(heading),
+      header: await box(header),
+    }
+    const shotOn = testInfo.outputPath(`bld33-${label}-on.png`)
+    await page.screenshot({ path: shotOn, animations: 'disabled' })
+    await testInfo.attach(`bld33-${label}-on`, { path: shotOn, contentType: 'image/png' })
+    testInfo.annotations.push({
+      type: `bld33-${label}`,
+      description: JSON.stringify({ before, after }),
+    })
+
+    expect
+      .soft(after.select, `${label}: the select keeps its size and place`)
+      .toEqual(before.select)
+    expect.soft(after.heading, `${label}: the folder name stays put`).toEqual(before.heading)
+
+    await show.selectOption({ label: 'All items' })
+    await expect(hint).toHaveCount(0)
+  }
 })
