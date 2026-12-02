@@ -5,10 +5,10 @@ import {
   type RevisionEntry,
   type Subject,
 } from '@16bit/core'
-import type { Transaction } from 'kysely'
+import type { Selectable, Transaction } from 'kysely'
 import { z } from 'zod'
 import { checkHub } from './access.ts'
-import type { Database } from './db/database.ts'
+import type { Database, RevisionTable } from './db/database.ts'
 import { decodeCursor, encodeCursor } from './http.ts'
 import { getItem } from './items.ts'
 
@@ -37,7 +37,7 @@ export async function itemRevisions(
 
   let q = trx
     .selectFrom('revision')
-    .select(['seq', 'version', 'patch', 'actor', 'at', 'cause'])
+    .select(REVISION_ENTRY_COLUMNS)
     .where('workspace_id', '=', workspaceId)
     .where('item_id', '=', itemId)
   if (before !== null) q = q.where('version', '<', before)
@@ -46,31 +46,41 @@ export async function itemRevisions(
     .limit(page.limit + 1)
     .execute()
 
-  const entries = rows.slice(0, page.limit).map((row): RevisionEntry => {
-    const base = {
-      seq: row.seq,
-      version: row.version,
-      actor: row.actor,
-      at: row.at.toISOString(),
-      cause: row.cause,
-    }
-    // Written by the API only, in this shape; parsed so the wire type is checked, not cast. One
-    // that no longer parses (written by an older version, say) is marked unreadable instead of
-    // failing the whole page (#222).
-    const parsed = revisionPatchSchema.safeParse(row.patch)
-    if (parsed.success) return { ...base, op: parsed.data.op, patch: parsed.data }
-    console.error(
-      `revision ${String(row.seq)} of item ${itemId} in workspace ${workspaceId} has a patch ` +
-        'that does not parse: ' +
-        (parsed.error.issues[0]?.message ?? ''),
-    )
-    return { ...base, op: storedOp(row.patch, row.version), patch: null, unreadable: true }
-  })
+  const entries = rows.slice(0, page.limit).map((row) => toRevisionEntry(workspaceId, itemId, row))
   const last = entries.at(-1)
   return {
     items: entries,
     nextCursor: rows.length > page.limit && last ? encodeCursor([last.version]) : null,
   }
+}
+
+/** The columns of `revision` an entry is made from. */
+export const REVISION_ENTRY_COLUMNS = ['seq', 'version', 'patch', 'actor', 'at', 'cause'] as const
+
+/** One stored revision as the history and the activity stream give it (also activity.ts). */
+export function toRevisionEntry(
+  workspaceId: string,
+  itemId: string,
+  row: Pick<Selectable<RevisionTable>, (typeof REVISION_ENTRY_COLUMNS)[number]>,
+): RevisionEntry {
+  const base = {
+    seq: row.seq,
+    version: row.version,
+    actor: row.actor,
+    at: row.at.toISOString(),
+    cause: row.cause,
+  }
+  // Written by the API only, in this shape; parsed so the wire type is checked, not cast. One
+  // that no longer parses (written by an older version, say) is marked unreadable instead of
+  // failing the whole page (#222).
+  const parsed = revisionPatchSchema.safeParse(row.patch)
+  if (parsed.success) return { ...base, op: parsed.data.op, patch: parsed.data }
+  console.error(
+    `revision ${String(row.seq)} of item ${itemId} in workspace ${workspaceId} has a patch ` +
+      'that does not parse: ' +
+      (parsed.error.issues[0]?.message ?? ''),
+  )
+  return { ...base, op: storedOp(row.patch, row.version), patch: null, unreadable: true }
 }
 
 /**

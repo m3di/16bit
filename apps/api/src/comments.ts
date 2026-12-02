@@ -128,7 +128,7 @@ export async function toComments(
 }
 
 /** Every principal the comments name (D106): authors, deleters, mentions, reactors. */
-function namedIn(comments: Comment[]): string[] {
+export function namedIn(comments: Comment[]): string[] {
   return comments.flatMap((c) => [
     c.author,
     ...(c.deletedBy === undefined ? [] : [c.deletedBy]),
@@ -575,6 +575,13 @@ export function setReaction(
  * complete, the last mention's `seq` when `limit` cut it short (`more`). Run in one snapshot: a
  * comment write holds the workspace row until it commits, so no mention at or below the counter
  * read here can still appear later.
+ *
+ * No scan cap, unlike `/changes` (D58), on purpose (#373): `/changes` examines every revision
+ * in the range and filters by row-level security, so it caps the rows it examines. This reads
+ * only the caller's own rows, one range of `(workspace_id, principal_id, seq)`, and a mention
+ * row shares its comment's hub (0020). The only rows it can skip are the caller's own mentions
+ * in hubs it no longer reads, so what it examines is bounded by the caller's own inbox, never by
+ * other people's writes. The `list_mentions` tool runs this route as is.
  */
 export async function listMentions(
   trx: Trx,

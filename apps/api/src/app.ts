@@ -15,6 +15,8 @@ import {
   mentionsQuerySchema,
   reactionKindSchema,
   type MentionsPage,
+  activityQuerySchema,
+  type ActivityPage,
   batchRequestSchema,
   changesQuerySchema,
   createAgentKeySchema,
@@ -77,6 +79,7 @@ import {
 } from './comments.ts'
 import { itemPrincipals } from './principal-refs.ts'
 import { itemRevisions } from './revisions.ts'
+import { itemActivity } from './activity.ts'
 import { searchHub } from './search.ts'
 import { readNeighbours } from './neighbours.ts'
 import { Feed, type FeedOptions } from './feed/feed.ts'
@@ -760,6 +763,15 @@ export function buildApp(options: AppOptions): FastifyInstance {
             // One snapshot, as for GET /items/:itemId: the 404 check and the page agree.
             return snapshot(request, (trx) =>
               itemRevisions(trx, workspaceId, request.principal, itemId, page),
+            )
+          })
+
+          // An item's revisions and comments merged by `seq`, newest first (D99, activity.ts).
+          ws.get('/items/:itemId/activity', async (request): Promise<ActivityPage> => {
+            const { workspaceId, itemId } = parse(itemParams, request.params)
+            const page = parse(activityQuerySchema, request.query)
+            return snapshot(request, (trx) =>
+              itemActivity(trx, workspaceId, request.principal, itemId, page),
             )
           })
 
