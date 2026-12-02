@@ -26,6 +26,8 @@ import {
   owner,
   restore,
   seed,
+  shellQuote,
+  StdinClosed,
   TeamError,
   up,
   type Io,
@@ -58,7 +60,9 @@ function fakeIo(
     log: (line) => logs.push(line),
     prompt: () => {
       const next = answers.shift()
-      return next === undefined ? Promise.reject(new TeamError('no answer')) : Promise.resolve(next)
+      return next === undefined
+        ? Promise.reject(new StdinClosed('no answer'))
+        : Promise.resolve(next)
     },
     run(command, args, options = {}) {
       const call = { command, args, options }
@@ -369,6 +373,41 @@ describe('team:restore', () => {
     expect(existsSync(fresh)).toBe(true)
     // Nothing runs after the failed restore.
     expect(io.text().at(-1)).toBe('docker compose run --rm -T migrate node src/team-db.ts restore')
+  })
+
+  it('refuses before any backup or change when stdin ends before the name', async () => {
+    const io = { ...fakeIo(named, []), interactive: false }
+    ready(io.root)
+    const file = dumpIn(io.root)
+    await expect(restore(io, file)).rejects.toThrow(
+      new TeamError(
+        'stdin ended before the workspace name was typed; nothing was deleted or restored. Run it ' +
+          `in a terminal, or pipe the name in: echo '16bit.info team' | node scripts/team.ts ` +
+          `restore '${file}'`,
+      ),
+    )
+    expect(io.calls.some(isBackup)).toBe(false)
+    expect(io.calls.some((c) => c.args.includes('restore') || c.args.includes('stop'))).toBe(false)
+    expect(existsSync(join(io.root, 'backups'))).toBe(false)
+  })
+
+  it('quotes the suggested command for the shell', () => {
+    expect(shellQuote("it's here")).toBe(`'it'\\''s here'`)
+  })
+
+  it('takes a piped name without a terminal', async () => {
+    const io = { ...fakeIo(named, ['16bit.info team']), interactive: false }
+    ready(io.root)
+    await restore(io, dumpIn(io.root))
+    expect(io.text().at(-1)).toBe('docker compose up --detach --wait --no-build app')
+  })
+
+  it('changes nothing when a piped name is wrong', async () => {
+    const io = { ...fakeIo(named, ['wrong name']), interactive: false }
+    ready(io.root)
+    await expect(restore(io, dumpIn(io.root))).rejects.toThrow('the name does not match')
+    expect(io.calls.some(isBackup)).toBe(false)
+    expect(io.calls.some((c) => c.args.includes('restore') || c.args.includes('stop'))).toBe(false)
   })
 
   it('refuses a file that is not a dump', async () => {

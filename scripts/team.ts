@@ -51,6 +51,9 @@ export const GH_FIELDS = 'number,title,state,url,labels,milestone,body'
 
 export class TeamError extends Error {}
 
+/** `Io.prompt` found stdin at its end (closed, or a pipe with no more lines) before a line came. */
+export class StdinClosed extends TeamError {}
+
 export interface RunOptions {
   /** Written to the command's stdin. */
   input?: string
@@ -302,6 +305,11 @@ export async function up(io: Io): Promise<void> {
   io.log('team:up: first time? pnpm team:owner <email>, pnpm team:seed, then pnpm build-hub:keys')
 }
 
+/** `text` as one POSIX shell word, so a suggested command can be pasted as it is. */
+export function shellQuote(text: string): string {
+  return `'${text.replaceAll("'", `'\\''`)}'`
+}
+
 /**
  * `pnpm team:restore <file>`: deletes the team data and puts the backup's in its place. Only on
  * the maintainer's yes (D89): the workspace name must be typed, and a fresh backup is taken
@@ -324,7 +332,19 @@ export async function restore(io: Io, file: string | undefined): Promise<void> {
     )
   ).trim()
   io.log(`team:restore: this deletes ALL data of the team stack and restores ${basename(dump)}.`)
-  const answer = await io.prompt(`Type the workspace name (${name}) to go ahead: `)
+  // Nothing is backed up, stopped or deleted before this answer. A piped name is fine (CI does
+  // that); stdin that ends first (Claude Code's `!` prompt) is refused with what to do instead.
+  let answer: string
+  try {
+    answer = await io.prompt(`Type the workspace name (${name}) to go ahead: `)
+  } catch (error) {
+    if (!(error instanceof StdinClosed)) throw error
+    throw new TeamError(
+      'stdin ended before the workspace name was typed; nothing was deleted or restored. Run it ' +
+        `in a terminal, or pipe the name in: echo ${shellQuote(name)} | node scripts/team.ts ` +
+        `restore ${shellQuote(file)}`,
+    )
+  }
   if (answer.trim() !== name) throw new TeamError('the name does not match; nothing was changed')
 
   let fresh: string | undefined
@@ -533,7 +553,7 @@ function systemIo(root: string): Io & { close(): void } {
       const next = await lines?.next()
       muted.on = false
       if (hidden && process.stdin.isTTY) process.stdout.write('\n')
-      if (!next || next.done === true) throw new TeamError('no answer; stdin was closed')
+      if (!next || next.done === true) throw new StdinClosed('no answer; stdin was closed')
       return next.value
     },
     close() {
