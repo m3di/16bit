@@ -33,6 +33,7 @@ import { createInterface, type Interface } from 'node:readline'
 import { Writable } from 'node:stream'
 import { fileURLToPath } from 'node:url'
 import { AGENT_SECRET, BUILD_HUB_ENV_FILE, BUILD_HUB_ROLES, mergeKeys } from './build-hub-env.ts'
+import { isMain } from './is-main.ts'
 
 export const PROJECT = '16bit-team'
 export const COMPOSE_FILE = 'compose.team.yaml'
@@ -571,4 +572,4 @@ async function main(): Promise<void> {
   }
 }
 
-if (import.meta.main) await main()
+if (isMain(import.meta)) await main()

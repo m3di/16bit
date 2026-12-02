@@ -4,6 +4,7 @@ import { spawn, type ChildProcess } from 'node:child_process'
 import { copyFileSync, existsSync } from 'node:fs'
 import { connect } from 'node:net'
 import { fileURLToPath } from 'node:url'
+import { isMain } from './is-main.ts'
 
 const root = fileURLToPath(new URL('..', import.meta.url))
 
@@ -119,4 +120,4 @@ async function main(): Promise<void> {
   process.exit(await exitCode(child))
 }
 
-if (import.meta.main) await main()
+if (isMain(import.meta)) await main()

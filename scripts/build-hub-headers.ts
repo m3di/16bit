@@ -13,6 +13,7 @@ import {
   keyVariable,
   parseEnvFile,
 } from './build-hub-env.ts'
+import { isMain } from './is-main.ts'
 
 /** The headers for `role` from the text of `.env.build-hub`. Throws with a reason otherwise. */
 export function headersFor(role: string, envText: string): { Authorization: string } {
@@ -40,7 +41,7 @@ export function roleFrom(argv: readonly string[], env: NodeJS.ProcessEnv): strin
   return named ?? server
 }
 
-if (import.meta.main) {
+if (isMain(import.meta)) {
   try {
     const role = roleFrom(process.argv.slice(2), process.env)
     if (!role) throw new Error('usage: node scripts/build-hub-headers.ts <role>')
