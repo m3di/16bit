@@ -31,17 +31,29 @@ export class Unresolved extends Error {
   }
 }
 
-/** Zone names Postgres knows (`pg_timezone_names`), read once per process. */
+/** Zone names both Postgres (`pg_timezone_names`) and Intl know, read once per process. */
 let zones: Promise<ReadonlySet<string>> | null = null
 
+/** True if Intl can format in `tz`: the digest and the web app format dates with it. */
+function intlKnows(tz: string): boolean {
+  try {
+    new Intl.DateTimeFormat('en-US', { timeZone: tz })
+    return true
+  } catch {
+    return false
+  }
+}
+
 /**
- * 422 `invalid_time_zone` unless `tz` is a name in `pg_timezone_names` (D81). The list is read
- * once per process: it changes only with the server's time zone data.
+ * 422 `invalid_time_zone` unless `tz` is a name in `pg_timezone_names` (D81) that Intl can also
+ * format: Postgres alone knows `posixrules` and `Factory`, and a zone the two sides read
+ * differently would group a row under one day and list it under another. The list is read once
+ * per process: it changes only with the server's time zone data.
  */
 export async function checkTimeZone(trx: Trx, tz: string): Promise<void> {
   zones ??= sql<{ name: string }>`SELECT name FROM pg_timezone_names`
     .execute(trx)
-    .then(({ rows }) => new Set(rows.map((r) => r.name)))
+    .then(({ rows }) => new Set(rows.map((r) => r.name).filter(intlKnows)))
   let known: ReadonlySet<string>
   try {
     known = await zones

@@ -614,6 +614,17 @@ describe('$me and $now in reads (D79, D81)', () => {
     expect(unknown.json()).toMatchObject({ error: 'invalid_time_zone' })
     const q = await call('ed', 'POST', '/query', { from: 'f1', limit: 1, tz: 'Mars/Olympus' })
     expect(q.statusCode).toBe(422)
+    // Postgres knows `posixrules` (pg_timezone_names), Intl doesn't: refused the same way.
+    const posix = await call('ed', 'POST', '/aggregate', {
+      from: 'f1',
+      measures: [{ fn: 'count' }],
+      tz: 'posixrules',
+    })
+    expect(posix.statusCode).toBe(422)
+    expect(posix.json()).toEqual({
+      error: 'invalid_time_zone',
+      message: 'Unknown time zone "posixrules"',
+    })
     for (const where of [
       { attribute: 'rel', op: 'in', value: [{ $block: 'b' }] },
       { attribute: 'stage', op: 'in', value: [{ $me: true }] },
