@@ -91,6 +91,8 @@ const comments = useComments(workspaceId, itemId, {
   hubId: () => hubId.value,
   remember: principals.remember,
   isNamed: (id) => principals.actor(id).known,
+  // An unnamed principal's `name` is already its short ID.
+  name: (id) => principals.actor(id).name,
   me: () => access.value?.me ?? null,
 })
 // The `@` picker (Q5): the workspace's people, and the agents this page has met on the item

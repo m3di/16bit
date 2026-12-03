@@ -1,6 +1,31 @@
-import type { HubDescription, Item, ItemValues } from '@16bit/core'
+import type { HubDescription, Item, ItemValues, PrincipalRef } from '@16bit/core'
 import { inject, provide, type InjectionKey } from 'vue'
 import type { RouteLocationRaw } from 'vue-router'
+import type { Fetch } from '../../api/client.ts'
+import type { WorkspaceStore } from '../../sync/store.ts'
+import type { Actor } from '../../ui/index.ts'
+import type { CommentAccess } from '../item/useComments.ts'
+
+/**
+ * What `comments` and `activity` blocks (D101) need to write and page like the item page does:
+ * the store the view data feeds comments into, the reader's comment rights, and names (D106).
+ */
+export interface CommentHost {
+  workspaceId: string
+  store: WorkspaceStore
+  fetchFn: Fetch
+  hubId: () => string
+  /** What the reader may do with comments here; `null` until known. */
+  access: () => CommentAccess | null
+  /** Every principal the page can name. */
+  principals: () => readonly PrincipalRef[]
+  remember: (refs: readonly PrincipalRef[]) => void
+  isNamed: (id: string) => boolean
+  /** A principal's name, or its short ID when the page cannot name it. */
+  name: (id: string) => string
+  /** Who the `@` picker offers. */
+  candidates: () => readonly Actor[]
+}
 
 /**
  * What data blocks need from the page that shows the view: the hub, the store's copy of each
@@ -18,6 +43,11 @@ export interface ViewHost {
   create: (folderId: string, values: ItemValues) => void
   /** The reader's principal ID in this workspace, for `$me` presets. */
   me: () => string | null
+  /**
+   * Comment writes and "Show more" for `comments` and `activity` blocks. Without it (the
+   * composer's preview) they show their data read-only.
+   */
+  comments?: CommentHost
 }
 
 const key: InjectionKey<ViewHost> = Symbol('view host')

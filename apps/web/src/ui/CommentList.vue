@@ -34,8 +34,11 @@ const {
   /** Reaction writes on their way, by comment ID. */
   pending?: Readonly<Record<string, readonly ReactionKind[]>>
   heading?: string
-  /** The heading's element only, not its look: 3 inside a page section titled with an h2. */
-  headingLevel?: 2 | 3
+  /**
+   * The heading's element only, not its look: 3 inside a page section titled with an h2, 4 for
+   * a root view block inside a section of the composer's preview.
+   */
+  headingLevel?: 2 | 3 | 4
   /** The time "Today" is measured from; the clock by default. */
   now?: Date | null
 }>()

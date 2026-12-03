@@ -1,4 +1,11 @@
-import type { BlockStatus, HubDescription, Item, ViewData } from '@16bit/core'
+import type {
+  BlockStatus,
+  Comment,
+  HubDescription,
+  Item,
+  PrincipalRef,
+  ViewData,
+} from '@16bit/core'
 import { computed, getCurrentScope, onScopeDispose, shallowRef, watch } from 'vue'
 import { asRequestError, type ApiRequestError } from '../../api/client.ts'
 import type { WorkspaceStore } from '../../sync/store.ts'
@@ -9,6 +16,7 @@ import {
   dataBlocks,
   dayIn,
   msUntilMidnight,
+  readsComments,
   readsToday,
   shownItemIds,
   staleBlocks,
@@ -53,6 +61,8 @@ export interface RootViewOptions {
   description: () => HubDescription | null
   /** A linked item a block shows a relation to, for the page's relation labels. */
   onLinked?: (item: Item) => void
+  /** Names a `comments` or `activity` block's data gives (D106). */
+  onPrincipals?: (refs: readonly PrincipalRef[]) => void
   queue?: RequestQueue
   timeZone?: string | undefined
   now?: () => number
@@ -254,6 +264,12 @@ export function useRootView(options: RootViewOptions) {
     blocks.value = next
     requestFailed.value = false
     for (const item of answeredItems(answer)) store.apply(item)
+    // A `comments` block's comments go into the store's comment layer (D96), where the feed
+    // keeps them live as it does on the item page.
+    for (const comment of answeredComments(answer)) store.applyComment(comment, answer.seq)
+    if (options.onPrincipals) {
+      for (const refs of answeredPrincipals(answer)) options.onPrincipals(refs)
+    }
     if (options.onLinked) for (const item of linkedItems(answer)) options.onLinked(item)
     store.noteRead(options.hubId(), answer.seq)
     followTargets(answer.seq)
@@ -345,6 +361,23 @@ export function useRootView(options: RootViewOptions) {
           const b = blocks.value[id]
           return b?.state === 'ready' ? shownItemIds(b.status) : []
         }),
+      )
+    }),
+    // A comment on an item a `comments` or `activity` block shows: its `more`, its names and the
+    // activity's entries are read again.
+    store.on('comment', (change) => {
+      if (mode.value !== 'view') return
+      markStale(
+        data.value
+          .filter((b) => {
+            const l = blocks.value[b.id]
+            return (
+              readsComments(b) &&
+              l?.state === 'ready' &&
+              shownItemIds(l.status).includes(change.itemId)
+            )
+          })
+          .map((b) => b.id),
       )
     }),
     // A view write sends the hub NOTIFY (D76): a folder may have gained or lost its view.
@@ -449,6 +482,28 @@ function answeredItems(answer: ViewData): Item[] {
     if (d.kind === 'items') out.push(...d.items)
     else if (d.kind === 'board') out.push(...d.columns.flatMap((c) => c.items))
     else if (d.kind === 'item' && d.item) out.push(d.item)
+  }
+  return out
+}
+
+/** Comments of `comments` blocks a view-data answer carries, for the store's comment layer. */
+function answeredComments(answer: ViewData): Comment[] {
+  const out: Comment[] = []
+  for (const status of Object.values(answer.blocks)) {
+    if (status.status === 'ok' && status.data.kind === 'comments') out.push(...status.data.comments)
+  }
+  return out
+}
+
+/** The `principals` of `comments` and `activity` blocks in a view-data answer (D106). */
+function answeredPrincipals(answer: ViewData): (readonly PrincipalRef[])[] {
+  const out: (readonly PrincipalRef[])[] = []
+  for (const status of Object.values(answer.blocks)) {
+    if (status.status !== 'ok') continue
+    const d = status.data
+    if ((d.kind === 'comments' || d.kind === 'activity') && d.principals.length > 0) {
+      out.push(d.principals)
+    }
   }
   return out
 }

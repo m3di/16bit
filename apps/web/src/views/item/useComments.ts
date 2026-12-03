@@ -15,7 +15,7 @@ import {
   type PrincipalRef,
   type ReactionKind,
 } from '@16bit/core'
-import { computed, getCurrentScope, onScopeDispose, ref } from 'vue'
+import { computed, getCurrentScope, onScopeDispose, ref, watch } from 'vue'
 import {
   asRequestError,
   getJson,
@@ -27,6 +27,7 @@ import {
   type Fetch,
 } from '../../api/client.ts'
 import type { WorkspaceStore } from '../../sync/store.ts'
+import { shortId } from '../../ui/actor.ts'
 /** CommentList's states (kept here: ESLint's type checker does not read .vue files). */
 export type CommentListState = 'ready' | 'loading' | 'error' | 'no-permission' | 'not-found'
 import { viewerOf } from '../hub-settings/access.ts'
@@ -96,13 +97,14 @@ export const commentBytes = (body: CommentBody) =>
 /**
  * Why a comment write was refused, in words. The API's refusals of a body (more than
  * `MAX_COMMENT_MENTIONS` mentions, more than `COMMENT_MAX_BYTES`, an unknown or removed
- * principal) say what to change; a write to a deleted comment (409 `deleted`) says so.
+ * principal) say what to change; a write to a deleted comment (409 `deleted`) says so. `name`
+ * names a refused mention: by name where the page knows it, else by its short ID.
  */
 export function commentRefusal(
   error: ApiRequestError,
   write: CommentWrite,
   body: CommentBody | null = null,
-  name: (id: string) => string = (id) => id,
+  name: (id: string) => string = shortId,
 ): string {
   const failed = FAILED[write]
   if (error.code === 'network') return `${failed} The server could not be reached. Try again.`
@@ -138,6 +140,9 @@ export function commentRefusal(
   return `${failed} ${error.message}`
 }
 
+/** What an open editor says when its comment was deleted before the edit was saved. */
+export const DELETED_WHILE_EDITING = `${FAILED.edit} The comment was deleted in the meantime.`
+
 /** The list's state for a failed first read: hidden and missing alike are not found (D45). */
 const failedState = (error: ApiRequestError): CommentListState =>
   error.isNotFound ? 'not-found' : error.isNoPermission ? 'no-permission' : 'error'
@@ -156,6 +161,18 @@ export interface CommentsOptions {
   isNamed?: (id: string) => boolean
   /** The reader's principal ID, for the tombstone of their own delete. */
   me?: () => string | null
+  /**
+   * Names a principal in a refusal (a 422 `invalid_mention`): its name where the page knows
+   * it, else its short ID. Short IDs by default.
+   */
+  name?: (id: string) => string
+  /** The list is already in the store (a root view's block data, D101): no first read. */
+  loaded?: boolean
+  /**
+   * Comments older than this `seq` are left out of `comments`: a block shows its newest ones
+   * until "Show more". All of them by default.
+   */
+  since?: () => number
 }
 
 /** The principals a comment shows by name: its author, its deleter and its mentions. */
@@ -173,13 +190,21 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     remember = () => undefined,
     isNamed = () => true,
     me = () => null,
+    name = shortId,
+    since = () => 0,
   } = options
   const base = `/v1/workspaces/${encodeURIComponent(workspaceId)}`
   const listPath = `${base}/items/${encodeURIComponent(itemId)}/comments`
   const commentPath = (id: string) => `${base}/comments/${encodeURIComponent(id)}`
 
-  const state = ref<CommentListState>('loading')
-  const comments = computed(() => store.commentsOf(itemId))
+  const state = ref<CommentListState>(options.loaded ? 'ready' : 'loading')
+  const comments = computed(() => {
+    const from = since()
+    const all = store.commentsOf(itemId)
+    return from > 0 ? all.filter((c) => c.seq >= from) : all
+  })
+  /** The comment being edited in place, by ID. */
+  const editing = ref<string | null>(null)
   /** Reaction writes on their way, by comment ID (CommentList's `pending`). */
   const pending = ref<Record<string, ReactionKind[]>>({})
   /** A refused reaction or delete, shown until dismissed or replaced. */
@@ -189,9 +214,9 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
   /**
    * Reads the list, every page (oldest first), into the store. Keeps the list on a reread.
    * Known limit: it stops after `MAX_PAGES` pages (5,000 comments), which would leave out the
-   * newest; far past D75's sizes.
+   * newest; far past D75's sizes. Resolves with the error of a failed read, else `null`.
    */
-  async function load() {
+  async function load(): Promise<ApiRequestError | null> {
     const gen = ++generation
     const first = state.value !== 'ready'
     if (first) state.value = 'loading'
@@ -201,18 +226,20 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
         const query = new URLSearchParams({ limit: String(MAX_COMMENT_PAGE_LIMIT) })
         if (cursor) query.set('cursor', cursor)
         const page = await getJson(`${listPath}?${query.toString()}`, commentPageSchema, fetchFn)
-        if (gen !== generation) return
+        if (gen !== generation) return null
         remember(page.principals)
         for (const c of page.items) store.applyComment(c, page.seq)
         cursor = page.nextCursor
         if (!cursor) break
       }
       state.value = 'ready'
+      return null
     } catch (thrown) {
-      if (gen !== generation) return
       const error = asRequestError(thrown)
+      if (gen !== generation) return error
       // A reread that fails keeps what is shown; the feed still brings changes.
       if (first) state.value = failedState(error)
+      return error
     }
   }
 
@@ -243,7 +270,7 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
       return { ok: true }
     } catch (thrown) {
       const error = asRequestError(thrown)
-      return { ok: false, message: commentRefusal(error, 'post', body), error }
+      return { ok: false, message: commentRefusal(error, 'post', body, name), error }
     }
   }
 
@@ -267,10 +294,13 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     } catch (thrown) {
       const error = asRequestError(thrown)
       refused(error)
-      const message = commentRefusal(error, 'edit', body)
+      const message = commentRefusal(error, 'edit', body, name)
       // The comment turns into a tombstone, which takes the editor with it: the message goes
       // where it stays in view.
-      if (error.code === 'deleted') notice.value = message
+      if (error.code === 'deleted') {
+        if (editing.value === commentId) editing.value = null
+        notice.value = message
+      }
       return { ok: false, message, error }
     }
   }
@@ -278,6 +308,8 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
   async function remove(commentId: string): Promise<WriteOutcome> {
     try {
       await sendJson('DELETE', commentPath(commentId), undefined, noContent, fetchFn)
+      // The reader's own delete closes their editor without a word: they asked for it.
+      if (editing.value === commentId) editing.value = null
       store.markCommentDeleted(itemId, commentId, me() ?? undefined, new Date().toISOString())
       return { ok: true }
     } catch (thrown) {
@@ -333,7 +365,22 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     if (change.itemId !== itemId || !change.comment || state.value !== 'ready') return
     if (shownPrincipals(change.comment).some((id) => !isNamed(id))) readSoon()
   }
+  // Deleted elsewhere while the reader edits it (the feed brings the tombstone first, the usual
+  // case): the editor goes with the body, so the reader is told, as a 409 `deleted` does.
+  const stopEditWatch = watch(
+    () => {
+      const id = editing.value
+      return id ? store.commentsOf(itemId).find((c) => c.id === id)?.deletedAt : undefined
+    },
+    (deletedAt) => {
+      if (deletedAt === undefined || editing.value === null) return
+      editing.value = null
+      notice.value = DELETED_WHILE_EDITING
+    },
+    { flush: 'sync' },
+  )
   const stops = [
+    stopEditWatch,
     store.on('comment', onChange),
     // Too much was missed: what the feed would have brought is read instead (D58).
     store.on('resync', (id) => {
@@ -353,6 +400,7 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     comments,
     pending,
     notice,
+    editing,
     dismiss: () => {
       notice.value = null
     },

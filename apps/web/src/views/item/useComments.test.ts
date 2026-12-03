@@ -318,6 +318,139 @@ describe('useComments: writing', () => {
   })
 })
 
+describe('useComments: an edit open while the comment goes (QA on PR 378)', () => {
+  const tombstone = (id: string, seq: number) =>
+    comment(id, seq, {
+      body: null,
+      markdown: null,
+      deletedAt: '2026-12-01T12:00:00.000Z',
+      deletedBy: 'p2',
+    })
+
+  it('closes the editor and says so when the feed brings the delete first', async () => {
+    const { c, store } = setup(() => page([comment('c1', 4), comment('c2', 5)], 8))
+    await c.load()
+    c.editing.value = 'c1'
+    // A delete of another comment leaves the editor alone.
+    store.receiveComments([
+      { seq: 9, hubId: 'bld', itemId: 'i1', commentId: 'c2', comment: tombstone('c2', 5) },
+    ])
+    expect(c.editing.value).toBe('c1')
+    expect(c.notice.value).toBeNull()
+    store.receiveComments([
+      { seq: 10, hubId: 'bld', itemId: 'i1', commentId: 'c1', comment: tombstone('c1', 4) },
+    ])
+    expect(c.editing.value).toBeNull()
+    // The same words as a 409 `deleted` on Save.
+    expect(c.notice.value).toBe(
+      'Your change was not saved. The comment was deleted in the meantime.',
+    )
+  })
+
+  it('closes the editor without a notice for the reader’s own delete', async () => {
+    const { c } = setup((call) =>
+      call.method === 'DELETE' ? new Response(null, { status: 204 }) : page([comment('c1', 4)], 8),
+    )
+    await c.load()
+    c.editing.value = 'c1'
+    expect((await c.remove('c1')).ok).toBe(true)
+    expect(c.editing.value).toBeNull()
+    expect(c.notice.value).toBeNull()
+  })
+
+  it('closes the editor on a 409 `deleted` too, with the notice', async () => {
+    const { c } = setup((call) =>
+      call.method === 'PATCH'
+        ? json({ error: 'deleted', message: 'Deleted' }, 409)
+        : page([comment('c1', 4)], 8),
+    )
+    await c.load()
+    c.editing.value = 'c1'
+    await c.edit('c1', doc(text('new')))
+    expect(c.editing.value).toBeNull()
+    expect(c.notice.value).toBe(
+      'Your change was not saved. The comment was deleted in the meantime.',
+    )
+  })
+})
+
+describe('useComments: naming a refused mention (QA on PR 378)', () => {
+  const refusal = () =>
+    json({ error: 'invalid_mention', message: 'No', ids: ['p-leo', 'gone-12345'] }, 422)
+
+  it('names the principals the page knows, and gives a short ID for the others', async () => {
+    const api = fakeApi(refusal)
+    const scope = effectScope()
+    const c = scope.run(() =>
+      useComments('w', 'i1', {
+        store: createWorkspaceStore('w'),
+        fetchFn: api.fetchFn,
+        name: (id) => (id === 'p-leo' ? 'Leo' : id.slice(0, 8)),
+      }),
+    )
+    const result = await c?.post(doc(mention('p-leo'), mention('gone-12345')))
+    expect(result).toMatchObject({
+      ok: false,
+      message:
+        'Your comment was not posted. It mentions someone who is not an active member or agent of this workspace: Leo, gone-123. Remove the mention and try again.',
+    })
+    scope.stop()
+  })
+
+  it('gives short IDs when the page names nobody', async () => {
+    const api = fakeApi(refusal)
+    const scope = effectScope()
+    const c = scope.run(() =>
+      useComments('w', 'i1', { store: createWorkspaceStore('w'), fetchFn: api.fetchFn }),
+    )
+    const result = await c?.edit('c1', doc(mention('gone-12345')))
+    expect(result && !result.ok && result.message).toContain(': p-leo, gone-123. Remove')
+    scope.stop()
+  })
+})
+
+describe('useComments: a block’s comments (D101)', () => {
+  it('starts ready on what is in the store, newest from `since`, and reads the rest on ask', async () => {
+    const store = createWorkspaceStore('w')
+    store.applyComment(comment('c2', 6), 9)
+    store.applyComment(comment('c3', 7), 9)
+    const api = fakeApi(() => page([comment('c1', 4), comment('c2', 6), comment('c3', 7)], 10))
+    let since = 6
+    const scope = effectScope()
+    const c = scope.run(() =>
+      useComments('w', 'i1', {
+        store,
+        fetchFn: api.fetchFn,
+        loaded: true,
+        since: () => since,
+      }),
+    )
+    if (!c) throw new Error('scope')
+    expect(c.state.value).toBe('ready')
+    expect(api.calls).toHaveLength(0)
+    expect(c.comments.value.map((x) => x.id)).toEqual(['c2', 'c3'])
+    expect(await c.load()).toBeNull()
+    since = 0
+    // `since` is read when the list is: a new store copy recomputes it.
+    store.applyComment(comment('c3', 7, { markdown: 'again' }), 11)
+    expect(c.comments.value.map((x) => x.id)).toEqual(['c1', 'c2', 'c3'])
+    scope.stop()
+  })
+
+  it('answers a failed read with its error and keeps the list', async () => {
+    const store = createWorkspaceStore('w')
+    store.applyComment(comment('c2', 6), 9)
+    const api = fakeApi(() => json({ error: 'internal', message: 'Down' }, 500))
+    const scope = effectScope()
+    const c = scope.run(() => useComments('w', 'i1', { store, fetchFn: api.fetchFn, loaded: true }))
+    const error = await c?.load()
+    expect(error?.status).toBe(500)
+    expect(c?.state.value).toBe('ready')
+    expect(c?.comments.value.map((x) => x.id)).toEqual(['c2'])
+    scope.stop()
+  })
+})
+
 describe('commentRefusal', () => {
   const err = (code: string, status: number, extra: object = {}) =>
     new ApiRequestError(code as never, 'Server says no', status, {
