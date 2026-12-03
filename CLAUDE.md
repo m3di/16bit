@@ -23,7 +23,7 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 
 ## Current milestone
 
-**M6, communication: in progress.** Plan: `team/backlog-M6.md` (Q1 to Q15 decided 2026-12-02, all as proposed); tasks are in the Build hub. M5 is complete (`docs/reports/M5.md`); M0 to M5 reports are in `docs/reports/`.
+**M6, communication: exit met, waiting for the maintainer's review** (`docs/reports/M6.md`). Plan: `team/backlog-M6.md`; tasks are in the Build hub. M0 to M6 reports are in `docs/reports/`. M7 is not planned yet.
 
 ## Rules that always apply
 
