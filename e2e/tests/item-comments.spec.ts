@@ -565,9 +565,19 @@ test('each refusal is said in words and keeps the draft', async ({
   const hub = await buildHub(owner)
   const item = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('refusals') })
   const commenter = await personOn(owner, hub.id, 'commenter', invite)
-  // Someone who was a member and is no longer.
+  // Two people who were members and are no longer. The page knows `known` by name, since the
+  // item read names its last editor (Q14); nothing on the page names `gone`.
   const gone = await invite('member')
+  const known = await personOn(owner, hub.id, 'editor', invite)
+  await expectStatus(
+    await known.client.patch(`/items/${item.id}`, {
+      version: item.version,
+      values: { [hub.title]: uniqueTitle('refusals, edited') },
+    }),
+    200,
+  )
   await expectStatus(await owner.delete(`/members/${gone.principalId}`), 204)
+  await expectStatus(await owner.delete(`/members/${known.principalId}`), 204)
 
   const page = await pageWithSession(commenter.sid)
   await page.goto(itemPath(item.id))
@@ -602,20 +612,26 @@ test('each refusal is said in words and keeps the draft', async ({
   )
   await expect(box).toContainText('x'.repeat(100))
 
-  // A mention of a removed member (422 invalid_mention).
+  // Mentions of removed members (422 invalid_mention): the one the page knows is named, the
+  // other is its short ID, never the raw ID.
   await box.click()
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.press('Delete')
   await page.keyboard.type('Ping ')
+  await typeMention(page, known.principalId, /Mention by ID|E2E member/)
+  await page.keyboard.type(' and ')
   await typeMention(page, gone.principalId, /Mention by ID|E2E member/)
   await commentButton(page).click()
   await expect(alert).toContainText(
     'Your comment was not posted. It mentions someone who is not an active member or agent of this workspace',
   )
-  await expect(alert).toContainText(gone.principalId)
+  await expect(alert).toContainText(known.name)
+  await expect(alert).not.toContainText(known.principalId.slice(0, 8))
+  await expect(alert).toContainText(gone.principalId.slice(0, 8))
+  await expect(alert).not.toContainText(gone.principalId)
   await expect(alert).toContainText('Remove the mention and try again.')
   await expect(box).toContainText('Ping')
-  await expect(box.locator('[data-type="mention"]')).toHaveCount(1)
+  await expect(box.locator('[data-type="mention"]')).toHaveCount(2)
 
   // Nothing was posted.
   await expect(articles).toHaveCount(0)
