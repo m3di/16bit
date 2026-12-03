@@ -270,7 +270,7 @@ test('mentions reveal names: a commenter key mentions any active member by ID, a
   expect(posted.principals).toContainEqual({
     id: people.noor.id,
     name: people.noor.name,
-    kind: 'person',
+    kind: 'user',
   })
   // The mention is in Noor's inbox only while she can read the hub: none here.
   const inbox = await as('noor').get('/mentions?after=0')

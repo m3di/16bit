@@ -64,8 +64,8 @@ interface Hub {
 }
 
 /**
- * A hub like the Build hub: Title, a rich text Description set as the hub's description
- * attribute, Stage, and the claim pair D91 asks for.
+ * A hub like the Build hub: Title, a rich text Brief set as the hub's description attribute,
+ * Stage, and the claim pair D91 asks for.
  */
 async function buildHub(owner: Client): Promise<Hub> {
   const res = await owner.post('/hubs', {
@@ -81,7 +81,9 @@ async function buildHub(owner: Client): Promise<Hub> {
     return attributeSchema.parse(await created.json()).id
   }
   const title = await attr({ name: 'Title', type: 'text', config: {} })
-  const description = await attr({ name: 'Description', type: 'rich_text', config: {} })
+  // Not named "Description": the editor inside the Description section is a region named
+  // after its attribute, so the two would share a name.
+  const description = await attr({ name: 'Brief', type: 'rich_text', config: {} })
   const stage = await attr({
     name: 'Stage',
     type: 'select',
@@ -323,9 +325,9 @@ test('two agents hand a task over through comments and mentions over MCP, and th
       type: 'reply shown live',
       description: `${String(Date.now() - replied)} ms after add_comment`,
     })
-    await expect(shown.getByText('Agent', { exact: true })).toBeVisible()
-    // The mention of A is named on the page.
+    // B is tagged Agent, and so is A in the mention, named on the page.
     await expect(shown).toContainText(keyA.key.name)
+    await expect(shown.getByText('Agent', { exact: true })).toHaveCount(2)
 
     // Then B claims the task, saying why.
     const note = 'Claimed after the handoff from A'
@@ -400,8 +402,10 @@ test('search finds a task by a word from an agent’s comment', async ({ as, age
     // The search tool works, by title.
     const byTitle = searchResultSchema.parse(await expectCall(agent, 'search', { q: title }))
     expect(byTitle.items.map((i) => i.id)).toEqual([task.id])
-    // And by the comment's word.
+    // And by the comment's word. The count goes in the CI log, so the expected failure is
+    // seen to be this one.
     const byComment = searchResultSchema.parse(await expectCall(agent, 'search', { q: word }))
+    console.log(`[m6-exit] search by a comment's word found ${String(byComment.items.length)}`)
     expect(byComment.items.map((i) => i.id)).toEqual([task.id])
   } finally {
     await agent.close()
