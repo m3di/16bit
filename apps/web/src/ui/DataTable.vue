@@ -180,20 +180,26 @@ const virtualizer = useVirtualizer<HTMLDivElement, HTMLTableRowElement>(
     }
   }),
 )
-/** The rows the virtualizer has in its range now, the kept active row, and the scroll offset. */
+/**
+ * The rows the virtualizer has in its range now, the kept active row, the scroll offset, and the
+ * height of all rows. The height travels with the rows, so the spacer below them always matches
+ * the rows rendered, and the render reads nothing from the virtualizer itself (issue 327).
+ */
 const live = computed(() => ({
   items: virtual.value ? virtualizer.value.getVirtualItems() : [],
   // Set by `keepActive` while the items above were worked out.
   kept,
   offset: virtualizer.value.scrollOffset,
+  total: virtualizer.value.getTotalSize(),
 }))
 /**
  * The rows rendered. After a scroll, they follow `live` in a task of their own: a scroll
  * event runs in the browser's frame task, before its style, layout and paint, so rendering the
  * new rows there made one task of both, about 30 ms on a CI runner and over D61's 50 ms on a
  * slow one (issue 307). Apart, each half stays well under it; the new rows show one frame later.
- * Anything else (the first render, a new row count, rows moving under the active one) renders
- * at once.
+ * Scroll events before that task are merged into one render of the latest range. When not
+ * scrolling, everything (the first render, a new row count, rows moving under the active one)
+ * renders at once; mid-scroll, a new row count waits for the same task as the rows.
  */
 const shown = shallowRef(live.value)
 let showing = false
@@ -241,7 +247,7 @@ const segments = computed(() => {
     out.push({ kind: 'row', key, index: item.index, row })
     cursor = item.end - VIRTUAL_HEADER_HEIGHT
   }
-  const rest = virtualizer.value.getTotalSize() - cursor
+  const rest = shown.value.total - cursor
   if (out.length > 0 && rest > 0)
     out.push({ kind: 'gap', key: 'gap-below', at: 'below', height: rest })
   return out
