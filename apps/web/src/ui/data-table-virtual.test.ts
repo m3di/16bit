@@ -16,6 +16,7 @@ function setup(rowCount = 1000, loaded = 50) {
   const state = reactive({
     store: new Map<number, Row>(),
     selectedId: null as string | null,
+    rowCount,
   })
   for (let i = 0; i < loaded; i++)
     state.store.set(i, { id: `r${String(i)}`, title: `Row ${String(i)}` })
@@ -36,7 +37,7 @@ function setup(rowCount = 1000, loaded = 50) {
           columns,
           rows: [],
           mode: 'virtual',
-          rowCount,
+          rowCount: state.rowCount,
           height: 400,
           selectedId: state.selectedId,
           rowAt: (i: number) => state.store.get(i),
@@ -308,6 +309,34 @@ describe('DataTable virtual mode, scrolling', () => {
     await yieldToMain()
     await nextTick()
     expect(t.cells.rendered - before).toBe(once)
+  })
+
+  it('keeps the spacer below in step with the rows rendered when the row count changes mid-scroll', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    // The height the spacers and rows rendered add up to, which is the scroll height they give.
+    const height = () =>
+      findAll(t.root, (n) => n.tag === 'tr' && 'data-spacer' in n.props).reduce((sum, n) => {
+        const td = n.children.find((c) => c.tag === 'td')
+        const style = td?.props['style'] as { height: string } | undefined
+        return sum + Number.parseFloat(style?.height ?? '0')
+      }, 0) +
+      t.rows().length * 38
+    expect(height()).toBe(50_000 * 38)
+    await t.scrollOnly(300 * 38)
+    // A row is added before the deferred render: the rows and the spacer below wait together.
+    t.state.rowCount = 50_001
+    await nextTick()
+    expect(t.rows()[0]?.props['data-index']).toBe(0)
+    expect(height()).toBe(50_000 * 38)
+    await yieldToMain()
+    await nextTick()
+    expect(t.rows()[0]?.props['data-index']).toBe(297)
+    expect(height()).toBe(50_001 * 38)
+    // With the rows caught up to the scroll, a new row count renders at once.
+    t.state.rowCount = 50_002
+    await nextTick()
+    expect(height()).toBe(50_002 * 38)
   })
 
   it('asks for the new window when scrolling reaches it', async () => {
