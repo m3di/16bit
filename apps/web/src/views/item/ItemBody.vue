@@ -90,6 +90,11 @@ const description = computed(() => {
   if (!id) return null
   return columns.find((c) => c.attribute.id === id && c.attribute.type === 'rich_text') ?? null
 })
+// Named "Description" too, the editor is named by the heading alone: the region and the editor
+// share one name, read once (BLD-57). Named otherwise ("Notes"), it keeps its own hidden name.
+const descriptionNamedByHeading = computed(
+  () => description.value?.attribute.name.trim().toLowerCase() === 'description',
+)
 const fields = computed(() =>
   description.value ? columns.filter((c) => c !== description.value) : columns,
 )
@@ -194,6 +199,7 @@ function commit(attributeId: string, value: ItemValues[string], basedOn: number 
       <FieldEditor
         :attribute="description.attribute"
         label-hidden
+        :labelled-by="descriptionNamedByHeading ? descriptionId : ''"
         :value="item.values[description.attribute.id]"
         :required="description.required"
         :error="errors[description.attribute.id]"

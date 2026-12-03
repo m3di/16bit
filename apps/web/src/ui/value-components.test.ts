@@ -354,6 +354,26 @@ describe('RichTextEditor', () => {
     )
   })
 
+  it('renders no name of its own when a heading names it, editable and read-only (BLD-57)', async () => {
+    const own = await render(RichTextEditor, { label: 'Description', labelHidden: true })
+    expect(own).toMatch(/<span id="[^"]+-label" class="sr-only">Description<\/span>/)
+
+    const editable = await render(RichTextEditor, { label: 'Description', labelledBy: 'h' })
+    expect(editable).not.toMatch(/-label"/)
+    expect(editable).not.toContain('>Description<')
+    expect(editable).toContain('aria-label="Description formatting"')
+
+    const readOnly = await render(RichTextEditor, {
+      label: 'Description',
+      labelledBy: 'h',
+      state: 'no-permission',
+      modelValue: 'Hello',
+    })
+    expect(readOnly).toContain('Hello')
+    expect(readOnly).not.toContain('role="region"')
+    expect(readOnly).not.toContain('>Description<')
+  })
+
   it('shows errors under the editor', async () => {
     const html = await render(RichTextEditor, { label: 'Description', error: 'Could not save' })
     expect(html).toContain('Could not save')

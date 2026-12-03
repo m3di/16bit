@@ -35,12 +35,18 @@ const {
   refused = null,
   saving,
   labelHidden,
+  labelledBy = '',
 } = defineProps<{
   /**
    * The label is read but not shown, where a heading already names the field (the item page's
    * Description). Text, number, date, select and rich text fields; others always show it.
    */
   labelHidden?: boolean
+  /**
+   * Rich text only: the ID of a heading with the same words as the attribute's name, which then
+   * names the editor alone, so the name is not heard twice (BLD-57).
+   */
+  labelledBy?: string
   attribute: Attribute
   value: Value
   required?: boolean
@@ -218,6 +224,7 @@ function onToggle(checked: boolean) {
     :value="value"
     :label="label"
     :label-hidden="labelHidden"
+    :labelled-by="labelledBy"
     :error="shownError"
     :disabled="disabled"
     :read-only="readOnly"
