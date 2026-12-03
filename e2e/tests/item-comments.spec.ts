@@ -706,6 +706,60 @@ test('a reaction and an edit on a comment deleted meanwhile are refused in words
   expect((await commentsOf(owner, item.id)).find((x) => x.id === another.id)?.reactions).toEqual([])
 })
 
+test('a comment deleted in a second browser while it is being edited closes the editor with a notice', async ({
+  as,
+  invite,
+  pageWithSession,
+}) => {
+  const owner = as('owner')
+  const hub = await buildHub(owner)
+  const item = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('edit vs delete') })
+  const commenter = await personOn(owner, hub.id, 'commenter', invite)
+  const admin = await personOn(owner, hub.id, 'hub_admin', invite)
+  await postComment(commenter.client, item.id, 'Being edited')
+
+  // The editor's page hears of the delete through the feed (follow-up 1 from #378), not a 409.
+  const page = await pageWithSession(commenter.sid)
+  const feed = recordFeed(page)
+  await page.goto(itemPath(item.id))
+  const mine = commentBy(page, commenter.name).filter({ hasText: 'Being edited' })
+  await expect(mine).toBeVisible()
+  await feed.live
+  const draft = `Kept draft ${crypto.randomUUID().slice(0, 8)}`
+  await composerOf(page).click()
+  await page.keyboard.type(draft)
+  await menuOf(mine, commenter.name).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  const editBox = commentsOn(page).getByRole('textbox', { name: 'Edit comment' })
+  await editBox.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('Not saved in time')
+
+  const other = await pageWithSession(admin.sid)
+  await other.goto(itemPath(item.id))
+  const theirs = commentBy(other, commenter.name).filter({ hasText: 'Being edited' })
+  await menuOf(theirs, commenter.name).click()
+  await other.getByRole('menuitem', { name: 'Delete', exact: true }).click()
+  await other
+    .getByRole('dialog', { name: `Delete the comment by ${commenter.name}?` })
+    .getByRole('button', { name: 'Delete comment' })
+    .click()
+
+  await expect(editBox).toHaveCount(0, LIVE)
+  await expect(
+    commentsOn(page)
+      .getByRole('alert')
+      .filter({ hasText: 'The comment was deleted in the meantime.' }),
+  ).toHaveText(/Your change was not saved\. The comment was deleted in the meantime\./)
+  await expect(
+    commentBy(page, commenter.name).filter({
+      hasText: `This comment was deleted by ${admin.name}.`,
+    }),
+  ).toHaveCount(1)
+  await expect(commentsOn(page)).not.toContainText('Not saved in time')
+  await expect(composerOf(page)).toContainText(draft)
+})
+
 test('a post whose answer is lost is retried once, and exactly one comment exists', async ({
   as,
   invite,
