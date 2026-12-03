@@ -257,8 +257,8 @@ describe('ItemBody', () => {
     expect(html.indexOf('data-description')).toBeLessThan(html.indexOf('data-test-comments'))
   })
 
-  it('names the description editor for screen readers only: the heading shows the name', async () => {
-    for (const name of ['Description', 'Acceptance criteria']) {
+  it('names a description attribute called otherwise for screen readers only: the heading shows Description', async () => {
+    for (const name of ['Notes', 'Acceptance criteria']) {
       const hub = withNotes('notes')
       const renamed = {
         ...hub,
@@ -269,9 +269,30 @@ describe('ItemBody', () => {
         html.indexOf('data-description'),
         html.indexOf('aria-label="Details"'),
       )
-      expect(section, name).toContain(`<span id="`)
       expect(section, name).toMatch(new RegExp(`<span id="[^"]*-label" class="sr-only">${name}<`))
-      expect(section.match(/>Description</g), name).toHaveLength(name === 'Description' ? 2 : 1)
+      expect(section.match(/>Description</g), name).toHaveLength(1)
+    }
+  })
+
+  it('names a description attribute called Description once, by the heading, editable and read-only (BLD-57)', async () => {
+    for (const readOnly of [false, true]) {
+      const hub = withNotes('notes')
+      const named = {
+        ...hub,
+        attributes: hub.attributes.map((a) =>
+          a.id === 'notes' ? { ...a, name: 'Description' } : a,
+        ),
+      }
+      const html = await body({ hub: named, readOnly })
+      const start = html.lastIndexOf('<section', html.indexOf('data-description'))
+      const section = html.slice(start, html.indexOf('aria-label="Details"'))
+      // One region, named by its heading; the editor draws and hides no name of its own.
+      const headingId = /<h2 id="([^"]+)"[^>]*>Description<\/h2>/.exec(section)?.[1]
+      expect(headingId, String(readOnly)).toBeTruthy()
+      expect(/aria-labelledby="([^"]+)"/.exec(section)?.[1], String(readOnly)).toBe(headingId)
+      expect(section.match(/>Description</g), String(readOnly)).toHaveLength(1)
+      expect(section, String(readOnly)).not.toContain('role="region"')
+      expect(section, String(readOnly)).not.toContain('aria-label="Description"')
     }
   })
 

@@ -50,10 +50,18 @@ const {
   disabled,
   submitShortcut,
   labelHidden,
+  labelledBy = '',
 } = defineProps<{
   label: string
   /** The label is read but not shown, where a heading already names the editor. */
   labelHidden?: boolean
+  /**
+   * The ID of a heading that names the editor with the same words as `label`, which is then not
+   * rendered at all, so a screen reader does not hear the name twice (BLD-57). `label` still
+   * names the toolbar, the mention list and the loading state. Read-only, the document is not a
+   * second named region inside the heading's.
+   */
+  labelledBy?: string
   hint?: string
   /** Shown under the editor. Marks it invalid. */
   error?: string
@@ -157,7 +165,7 @@ function mentionActor(mentionId: string): Actor | UnknownActor {
 const attributes = computed((): Record<string, string> => ({
   role: 'textbox',
   'aria-multiline': 'true',
-  'aria-labelledby': labelId,
+  'aria-labelledby': labelledBy || labelId,
   ...(describedBy.value ? { 'aria-describedby': describedBy.value } : {}),
   ...(error ? { 'aria-invalid': 'true' } : {}),
   ...(mentionsOn ? { 'aria-autocomplete': 'list' } : {}),
@@ -353,9 +361,12 @@ function onToolbarKey(event: KeyboardEvent) {
 
 <template>
   <div class="flex flex-col gap-1">
-    <span :id="labelId" :class="labelHidden ? 'sr-only' : 'text-secondary text-ink3'">{{
-      label
-    }}</span>
+    <span
+      v-if="!labelledBy"
+      :id="labelId"
+      :class="labelHidden ? 'sr-only' : 'text-secondary text-ink3'"
+      >{{ label }}</span
+    >
     <span :id="newTabId" hidden>(opens in a new tab)</span>
     <template v-if="state === 'loading'">
       <ValueState state="loading" :label="`Loading ${label}`" />
@@ -365,7 +376,12 @@ function onToolbarKey(event: KeyboardEvent) {
     </template>
     <template v-else-if="state === 'no-permission'">
       <div class="py-1.5">
-        <RichTextView :doc="model" :label="label" :mentions="mentionsOn" :principal="principal" />
+        <RichTextView
+          :doc="model"
+          :label="labelledBy ? '' : label"
+          :mentions="mentionsOn"
+          :principal="principal"
+        />
       </div>
     </template>
     <template v-else>

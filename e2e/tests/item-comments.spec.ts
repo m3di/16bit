@@ -57,8 +57,14 @@ interface Hub {
   size: string
 }
 
-/** A hub with Title, Notes (rich text), Spec (rich text) and Size, all on its root folder. */
-async function buildHub(owner: Client, { description = true } = {}): Promise<Hub> {
+/**
+ * A hub with Title, Notes (rich text), Spec (rich text) and Size, all on its root folder. `notes`
+ * names the Notes attribute otherwise, such as "Description" in the Build hub.
+ */
+async function buildHub(
+  owner: Client,
+  { description = true, notes: notesName = 'Notes' } = {},
+): Promise<Hub> {
   const res = await owner.post('/hubs', {
     name: uniqueHubName('comments'),
     color: 'violet',
@@ -72,7 +78,7 @@ async function buildHub(owner: Client, { description = true } = {}): Promise<Hub
     return attributeSchema.parse(await created.json()).id
   }
   const title = await attr('Title', 'text')
-  const notes = await attr('Notes', 'rich_text')
+  const notes = await attr(notesName, 'rich_text')
   const spec = await attr('Spec', 'rich_text')
   const size = await attr('Size', 'number')
   await expectStatus(
@@ -314,6 +320,42 @@ test('the item page: Description above Comments, Details beside them, and at 390
   await expect(
     detailsOf(page).getByText('This folder has no fields besides the description.'),
   ).toBeVisible()
+})
+
+test('a description attribute named Description is announced once: one region, the editor named by its heading (BLD-57)', async ({
+  as,
+  invite,
+  pageWithSession,
+}) => {
+  const owner = as('owner')
+  const hub = await buildHub(owner, { notes: 'Description' })
+  const text = `Named once ${crypto.randomUUID().slice(0, 8)}`
+  const item = await owner.createItem(hub.id, {
+    [hub.title]: uniqueTitle('named once'),
+    [hub.notes]: doc(text),
+  })
+  for (const role of ['editor', 'viewer'] as const) {
+    const person = await personOn(owner, hub.id, role, invite)
+    const page = await pageWithSession(person.sid)
+    await page.goto(itemPath(item.id))
+    const description = descriptionOf(page)
+    await expect(description).toContainText(text)
+    // One "Description" region on the page, and inside it the heading is the only text that
+    // says so: no hidden label, and read-only no second region with the same name.
+    await expect(page.getByRole('region', { name: 'Description', exact: true })).toHaveCount(1)
+    await expect(description.getByText('Description', { exact: true })).toHaveCount(1)
+    await expect(description.getByRole('heading', { name: 'Description' })).toBeVisible()
+    await expect(description.getByRole('region')).toHaveCount(0)
+    if (role === 'editor') {
+      // Still labelled: named by the heading, not unnamed.
+      const box = description.getByRole('textbox', { name: 'Description', exact: true })
+      await expect(box).toHaveCount(1)
+      const heading = description.getByRole('heading', { name: 'Description' })
+      await expect(box).toHaveAttribute('aria-labelledby', (await heading.getAttribute('id')) ?? '')
+    } else {
+      await expect(description.getByRole('textbox')).toHaveCount(0)
+    }
+  }
 })
 
 test('a commenter posts with a mention, reacts, edits and deletes; a second browser sees each within 2 s', async ({

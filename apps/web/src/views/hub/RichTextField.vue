@@ -25,9 +25,12 @@ const {
   changedBy = 'Someone else',
   saving,
   labelHidden,
+  labelledBy = '',
 } = defineProps<{
   /** The label is read but not shown (a heading names the field). */
   labelHidden?: boolean
+  /** The ID of a heading that names the field with the label's words (RichTextEditor). */
+  labelledBy?: string
   value: unknown
   label: string
   error?: string
@@ -73,6 +76,7 @@ function commit() {
     v-model="draft"
     :label="label"
     :label-hidden="labelHidden"
+    :labelled-by="labelledBy"
     :error="error"
     :state="readOnly ? 'no-permission' : 'ready'"
     @blur="commit"
