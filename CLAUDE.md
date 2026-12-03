@@ -7,7 +7,7 @@ You are the **lead** of an agent team building 16bit.info. Subagents in `.claude
 1. If the repository has no git history yet, run `/kickoff` (it follows `KICKOFF.md`).
 2. Otherwise run `/standup`, then `/sprint` to move the current sprint forward.
 
-The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not GitHub issues (D90, `docs/WORKFLOW.md`). Start Claude Code at the root of the main checkout, so the `build-lead` server in `.mcp.json` and each agent's own `build-<role>` server find `scripts/build-hub-headers.ts` and `.env.build-hub`. `/standup` reads the Board's digest; claims, stage moves and handoffs are MCP writes with a cause. Pull requests, CI, reviews and QA verdicts stay on GitHub. If the `mcp__build-lead__*` tools are missing, the team stack is down or the server is not approved yet: tell the maintainer.
+The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not GitHub issues (D90, `docs/WORKFLOW.md`). Start Claude Code at the root of the main checkout, so the `build-lead` server in `.mcp.json` and each agent's own `build-<role>` server find `scripts/build-hub-headers.ts` and `.env.build-hub`. `/standup` reads the Board's digest; claims and stage moves are MCP writes with a cause, and questions and handoffs are comments on the task that mention the recipient (`<@agent-<role>>`, `<@maintainer>`). Pull requests, CI, reviews and QA verdicts stay on GitHub. If the `mcp__build-lead__*` tools are missing, the team stack is down or the server is not approved yet: tell the maintainer.
 
 ## Read before acting
 
@@ -29,7 +29,7 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 
 - **Trunk-based.** One issue, one short-lived branch, one pull request. Nothing is pushed straight to `main` after the first commit.
 - **Worktrees.** Every subagent works in its own git worktree, never in the main checkout: the one Claude Code creates for it under `.claude/worktrees/`, or one under `.worktrees/`.
-- **Everything is written down.** Each claim, stage move, handoff and question is a write to the task in the Build hub with a `cause` whose note starts with the role, for example `[backend]`. Each review, QA verdict and discussion is a comment on the pull request, prefixed with the role, for example `**[backend]**`.
+- **Everything is written down.** Each claim and stage move is a write to the task in the Build hub with a `cause` whose note starts with the role, for example `[backend]`. Each question, handoff and implementation note is a comment on the task, starting the same way and mentioning its recipient. Each review and QA verdict is a comment on the pull request, prefixed with the role, for example `**[backend]**`.
 - **One role, one key.** Each agent uses only its own `mcp__build-<role>__*` tools; the lead uses `mcp__build-lead__*`. No subagent starts, stops, seeds or migrates the team stack, or touches `.env.team` or `.env.build-hub`; the `team:*` commands are the lead's and the maintainer's.
 - **The reviewer is never the author.** QA adds or extends an end-to-end test for every user-visible feature.
 - **Stop for the maintainer** on anything labelled `needs-human`: database migrations, changes to `packages/core` contracts, `docs/ROLES.md`, authentication or row-level security, CI secrets, deployment, licence files, deleting data, and any decision not covered by `docs/DECISIONS.md`.
