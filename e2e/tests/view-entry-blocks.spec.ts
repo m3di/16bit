@@ -550,10 +550,11 @@ test('activity Show older with limit 5 and limit 50: one click shows older entri
   await older('log5').click()
   await expect(entries('log5')).toHaveCount(50)
   await expect(blockOf(page, 'log5').locator('[data-history-more-error]')).toHaveCount(0)
-  await expect(blockOf(page, 'log5')).toContainText('created the item')
-  // Nothing on that page is older than 50 back, so a cursor remains: one more click ends it.
+  await expect(blockOf(page, 'log5')).not.toContainText('created the item')
+  // The route has 10 more after its first page, so a cursor remains: one more click ends it.
   await older('log5').click()
   await expect(entries('log5')).toHaveCount(60)
+  await expect(blockOf(page, 'log5')).toContainText('created the item')
   await expect(older('log5')).toHaveCount(0)
 
   // limit 50: the route's first page holds only what is shown, so one click reads on.
