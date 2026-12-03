@@ -71,7 +71,7 @@ async function buildHub(owner: Client): Promise<Hub> {
       options: [
         { id: 'open', label: 'Open', color: 'blue' },
         { id: 'done', label: 'Done', color: 'green' },
-        { id: 'parked', label: 'Parked', color: 'gray' },
+        { id: 'parked', label: 'Parked', color: 'grey' },
       ],
     },
   })
