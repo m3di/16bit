@@ -16,6 +16,7 @@ function setup(rowCount = 1000, loaded = 50) {
   const state = reactive({
     store: new Map<number, Row>(),
     selectedId: null as string | null,
+    rowCount,
   })
   for (let i = 0; i < loaded; i++)
     state.store.set(i, { id: `r${String(i)}`, title: `Row ${String(i)}` })
@@ -23,6 +24,8 @@ function setup(rowCount = 1000, loaded = 50) {
   const via: string[] = []
   const windows: RowWindows[] = []
   const sorted: string[] = []
+  /** How many cells the table has rendered, to tell whether a task ran its render. */
+  const cells = { rendered: 0 }
   const table = ref<{ isInView: (index: number) => boolean } | null>(null)
   const Host = defineComponent({
     render: () =>
@@ -34,7 +37,7 @@ function setup(rowCount = 1000, loaded = 50) {
           columns,
           rows: [],
           mode: 'virtual',
-          rowCount,
+          rowCount: state.rowCount,
           height: 400,
           selectedId: state.selectedId,
           rowAt: (i: number) => state.store.get(i),
@@ -50,7 +53,12 @@ function setup(rowCount = 1000, loaded = 50) {
           onWindows: (w: RowWindows) => windows.push(w),
           onSort: (key: string) => sorted.push(key),
         },
-        { cell: ({ row }: { row: Row }) => row.title },
+        {
+          cell: ({ row }: { row: Row }) => {
+            cells.rendered++
+            return row.title
+          },
+        },
       ),
   })
   const { root } = mount(Host, {})
@@ -61,7 +69,7 @@ function setup(rowCount = 1000, loaded = 50) {
     return found
   }
   const text = (n: FakeNode): string => (n.tag === '#text' ? n.text : n.children.map(text).join(''))
-  return { root, state, selected, via, windows, sorted, rows, row, text, table }
+  return { root, state, selected, via, windows, sorted, rows, row, text, table, cells }
 }
 
 const key = (el: FakeNode, k: string) => {
@@ -221,7 +229,7 @@ describe('DataTable virtual mode, scrolling', () => {
 
   // A scroll box the virtualizer can observe: a window for its timers, a 400px height, and
   // the scroll height a browser would give 50,000 rows under the 36px header.
-  function scrollable() {
+  function scrollable(loaded = 50) {
     const win = {
       setTimeout: (fn: () => void, ms: number) => setTimeout(fn, ms),
       clearTimeout: (id: ReturnType<typeof setTimeout>) => {
@@ -242,7 +250,7 @@ describe('DataTable virtual mode, scrolling', () => {
           scrollLeft: 0,
         })
     })
-    const t = setup(50_000)
+    const t = setup(50_000, loaded)
     /** Scrolls the box, without waiting for the rows rendered in the task after (issue 307). */
     const scrollOnly = async (top: number) => {
       const el = box(t.root)
@@ -268,6 +276,67 @@ describe('DataTable virtual mode, scrolling', () => {
     await yieldToMain()
     await nextTick()
     expect(t.rows()[0]?.props['data-index']).toBe(297)
+  })
+
+  it('does not render in the scroll task, not even the spacer below the rows', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    const before = t.cells.rendered
+    await t.scrollOnly(300 * 38)
+    expect(t.cells.rendered).toBe(before)
+    await yieldToMain()
+    await nextTick()
+    expect(t.cells.rendered).toBeGreaterThan(before)
+    const spacers = findAll(t.root, (n) => n.tag === 'tr' && 'data-spacer' in n.props)
+    expect(spacers.map((n) => n.props['data-spacer'])).toEqual(['above', 'below'])
+  })
+
+  it('merges scrolls before the deferred render into one render of the latest position', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    const before = t.cells.rendered
+    await t.scrollOnly(300 * 38)
+    await t.scrollOnly(1000 * 38)
+    // Neither scroll has rendered yet.
+    expect(t.rows()[0]?.props['data-index']).toBe(0)
+    expect(t.cells.rendered).toBe(before)
+    await yieldToMain()
+    await nextTick()
+    // One render, of the second position: row 999 at the top, 2 above it for a quick scroll.
+    expect(t.rows()[0]?.props['data-index']).toBe(997)
+    const once = t.cells.rendered - before
+    expect(once).toBe(t.rows().length * columns.length)
+    await yieldToMain()
+    await nextTick()
+    expect(t.cells.rendered - before).toBe(once)
+  })
+
+  it('keeps the spacer below in step with the rows rendered when the row count changes mid-scroll', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    // The height the spacers and rows rendered add up to, which is the scroll height they give.
+    const height = () =>
+      findAll(t.root, (n) => n.tag === 'tr' && 'data-spacer' in n.props).reduce((sum, n) => {
+        const td = n.children.find((c) => c.tag === 'td')
+        const style = td?.props['style'] as { height: string } | undefined
+        return sum + Number.parseFloat(style?.height ?? '0')
+      }, 0) +
+      t.rows().length * 38
+    expect(height()).toBe(50_000 * 38)
+    await t.scrollOnly(300 * 38)
+    // A row is added before the deferred render: the rows and the spacer below wait together.
+    t.state.rowCount = 50_001
+    await nextTick()
+    expect(t.rows()[0]?.props['data-index']).toBe(0)
+    expect(height()).toBe(50_000 * 38)
+    await yieldToMain()
+    await nextTick()
+    expect(t.rows()[0]?.props['data-index']).toBe(297)
+    expect(height()).toBe(50_001 * 38)
+    // With the rows caught up to the scroll, a new row count renders at once.
+    t.state.rowCount = 50_002
+    await nextTick()
+    expect(height()).toBe(50_002 * 38)
   })
 
   it('asks for the new window when scrolling reaches it', async () => {
