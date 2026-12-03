@@ -173,6 +173,12 @@ export interface CommentsOptions {
    * until "Show more". All of them by default.
    */
   since?: () => number
+  /**
+   * Whether a `resync`, or a change naming someone the page cannot name, reads the whole list
+   * again. A block's list comes from view data, whose own refetch covers both, so it rereads only
+   * once expanded. Always by default.
+   */
+  reread?: () => boolean
 }
 
 /** The principals a comment shows by name: its author, its deleter and its mentions. */
@@ -192,6 +198,7 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     me = () => null,
     name = shortId,
     since = () => 0,
+    reread = () => true,
   } = options
   const base = `/v1/workspaces/${encodeURIComponent(workspaceId)}`
   const listPath = `${base}/items/${encodeURIComponent(itemId)}/comments`
@@ -363,6 +370,7 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
   }
   function onChange(change: CommentChange) {
     if (change.itemId !== itemId || !change.comment || state.value !== 'ready') return
+    if (!reread()) return
     if (shownPrincipals(change.comment).some((id) => !isNamed(id))) readSoon()
   }
   // Deleted elsewhere while the reader edits it (the feed brings the tombstone first, the usual
@@ -384,7 +392,7 @@ export function useComments(workspaceId: string, itemId: string, options: Commen
     store.on('comment', onChange),
     // Too much was missed: what the feed would have brought is read instead (D58).
     store.on('resync', (id) => {
-      if (id === hubId() && state.value === 'ready') void load()
+      if (id === hubId() && state.value === 'ready' && reread()) void load()
     }),
   ]
   function stop() {

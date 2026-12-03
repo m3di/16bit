@@ -7,7 +7,8 @@ import type { Actor } from '../../ui/index.ts'
 import type { CommentAccess } from '../item/useComments.ts'
 
 /**
- * What `comments` and `activity` blocks (D101) need to write and page like the item page does:
+ * What `comments` and `activity` blocks (D101) need to write and page like the item page does
+ * (the activity block uses its `workspaceId`, `fetchFn` and `remember` for "Show older"):
  * the store the view data feeds comments into, the reader's comment rights, and names (D106).
  */
 export interface CommentHost {

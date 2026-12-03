@@ -33,6 +33,8 @@ const comments = useComments(host.workspaceId, itemId, {
   me: () => host.access()?.me ?? null,
   loaded: true,
   since: () => since.value,
+  // Until expanded, the view data's refetch brings names and missed comments.
+  reread: () => expanded.value,
 })
 
 async function showMore() {

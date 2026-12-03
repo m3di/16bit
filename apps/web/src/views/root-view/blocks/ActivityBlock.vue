@@ -4,6 +4,7 @@ import { computed, shallowRef, watch } from 'vue'
 import type { ApiRequestError } from '../../../api/client.ts'
 import type { Load } from '../../home/useDashboard.ts'
 import HistoryBlock from '../../item/HistoryBlock.vue'
+import { entrySeq } from '../../item/history.ts'
 import { useHistory, type HistoryList } from '../../item/useHistory.ts'
 import type { BlockLoad } from '../useRootView.ts'
 import EntryBlockState from './EntryBlockState.vue'
@@ -64,10 +65,22 @@ async function more() {
   olderLoading.value = true
   olderError.value = null
   await history.load()
-  olderLoading.value = false
   const read = history.list.value
-  if (read.state === 'ready') older.value = { itemId: item.id, history }
-  else if (read.state === 'error') olderError.value = read.error
+  // The first page may hold no more than the block already shows (its `limit` is the page's
+  // size): read on once, so one click always shows something older when there is some.
+  const shown = b.data.value?.entries ?? []
+  const oldest = shown.at(-1)
+  if (read.state === 'ready' && read.data.nextCursor && oldest) {
+    const before = entrySeq(oldest)
+    if (!read.data.entries.some((e) => entrySeq(e) < before)) await history.loadMore()
+  }
+  olderLoading.value = false
+  const after = history.list.value
+  if (after.state === 'ready' && !after.data.moreError) {
+    older.value = { itemId: item.id, history }
+  } else if (after.state === 'ready') {
+    olderError.value = after.data.moreError
+  } else if (after.state === 'error') olderError.value = after.error
 }
 
 // New activity while older entries are shown: the newest are read again on top of them.

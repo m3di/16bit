@@ -34,9 +34,10 @@ function entriesOf(
 /**
  * An item's history from its activity (`GET /items/:itemId/activity?include=revisions`, D99),
  * newest first, page by page. Comments have their own section on the item page, so only
- * revisions are asked for there; an `activity` block (D101) passes its own `include`; the page's `principals` (D106) go to `onPrincipals`, so agents and removed
- * members who changed the item are named. `refresh`
- * reads the first page again after the item changed and puts the new entries on top.
+ * revisions are asked for there; an `activity` block (D101) passes its own `include`. The
+ * page's `principals` (D106) go to `onPrincipals`, so agents and removed members who changed
+ * the item are named. `refresh` reads the first page again after the item changed and puts the
+ * new entries on top.
  *
  * `version` is the item's version as the page shows it. `catchUp` refreshes when the history is
  * behind it, and runs after every first read too, so a change written while that read was on

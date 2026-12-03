@@ -437,6 +437,55 @@ describe('useComments: a block’s comments (D101)', () => {
     scope.stop()
   })
 
+  it('leaves rereads to the view data until the block is expanded', async () => {
+    vi.useFakeTimers()
+    const live = liveStore()
+    live.store.hold('bld')
+    live.store.noteRead('bld', 1)
+    live.socket()?.open()
+    live.store.applyComment(comment('c1', 4), 8)
+    const api = fakeApi(() => page([comment('c1', 4)], 20))
+    let expanded = false
+    const scope = effectScope()
+    scope.run(() =>
+      useComments('w', 'i1', {
+        store: live.store,
+        fetchFn: api.fetchFn,
+        hubId: () => 'bld',
+        isNamed: (id) => id === 'p1',
+        loaded: true,
+        reread: () => expanded,
+      }),
+    )
+    const unnamed = (seq: number) => {
+      live.store.receiveComments([
+        {
+          seq,
+          hubId: 'bld',
+          itemId: 'i1',
+          commentId: `c${String(seq)}`,
+          comment: comment(`c${String(seq)}`, seq, { author: 'agent-qa' }),
+        },
+      ])
+    }
+    live.socket()?.push({ type: 'resync', hubId: 'bld' })
+    unnamed(9)
+    await vi.advanceTimersByTimeAsync(NAMES_DELAY)
+    expect(api.calls).toHaveLength(0)
+    // Expanded: both read the list again, as on the item page.
+    expanded = true
+    live.socket()?.push({ type: 'resync', hubId: 'bld' })
+    await vi.advanceTimersByTimeAsync(0)
+    expect(api.calls).toHaveLength(1)
+    unnamed(10)
+    await vi.advanceTimersByTimeAsync(NAMES_DELAY)
+    expect(api.calls).toHaveLength(2)
+    expect(api.calls.every((x) => x.path.startsWith('/v1/workspaces/w/items/i1/comments'))).toBe(
+      true,
+    )
+    scope.stop()
+  })
+
   it('answers a failed read with its error and keeps the list', async () => {
     const store = createWorkspaceStore('w')
     store.applyComment(comment('c2', 6), 9)
