@@ -1,10 +1,12 @@
 import {
+  attributeSchema,
   digestSchema,
   MAX_DIGEST_BYTES,
   utf8ByteLength,
   viewDataSchema,
   viewSchema,
   type Digest,
+  type Item,
 } from '@16bit/core'
 import { Client, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { FastifyInstance } from 'fastify'
@@ -18,7 +20,7 @@ import { applySeed } from './demo-seed.ts'
 import { DEV_OWNER } from './dev-accounts.ts'
 import { loadSubject } from './access.ts'
 import { withScope } from './db/scope.ts'
-import { capDigest, readTargets } from './digest.ts'
+import { bucketStart, capDigest, inGroup, readTargets } from './digest.ts'
 import { applyProjectSeed, PARCEL_HUB, projectIds } from './project-seed.ts'
 
 // The digest (#319, D86): the seeded Parcel Tracker hub's views as Markdown, from the view data
@@ -987,5 +989,120 @@ Table "broken": needs fixing (Folder "nope" is not a folder of this hub).
     )
     // The home's sprint line gets it too.
     expect((await digest('sara', F.home)).markdown).toContain(`Start: ${dates.start} (stale)`)
+  })
+
+  it('groups a date with time on its day in the reader zone, as /aggregate does (D81)', async () => {
+    const created = await call(DEV, `/hubs/${HUB}/attributes`, 'POST', {
+      id: 'parcel-done-at',
+      name: 'Done at',
+      type: 'date',
+      indexed: true,
+      config: { includeTime: true },
+    })
+    expect(created.statusCode, created.body).toBe(201)
+    const doneAt = attributeSchema.parse(created.json())
+    const folder = await db
+      .selectFrom('folder')
+      .select('version')
+      .where('workspace_id', '=', WS)
+      .where('id', '=', F.sprints)
+      .executeTakeFirstOrThrow()
+    const attached = await db
+      .selectFrom('folder_attribute')
+      .select(['attribute_id', 'required'])
+      .where('workspace_id', '=', WS)
+      .where('folder_id', '=', F.sprints)
+      .orderBy('position')
+      .orderBy('attribute_id')
+      .execute()
+    const put = await call(DEV, `/folders/${F.sprints}/attributes`, 'PUT', {
+      version: folder.version,
+      attributes: [
+        ...attached.map((a) => ({ attributeId: a.attribute_id, required: a.required })),
+        { attributeId: doneAt.id },
+      ],
+    })
+    expect(put.statusCode, put.body).toBe(200)
+    // Sunday 2026-01-04: 21:00 UTC is Monday 00:30 in Tehran (+03:30) and Sunday 10:00 in
+    // Pago Pago (-11:00); 10:00 UTC is Sunday in Tehran and Saturday in Pago Pago.
+    const late = '2026-01-04T21:00:00.000Z'
+    const early = '2026-01-04T10:00:00.000Z'
+    for (const [title, at] of [
+      ['Sprint 24', late],
+      ['Sprint 25', early],
+    ] as const) {
+      const id = await itemId(title)
+      const { version } = await db
+        .selectFrom('item')
+        .select('version')
+        .where('workspace_id', '=', WS)
+        .where('id', '=', id)
+        .executeTakeFirstOrThrow()
+      const res = await call(DEV, `/items/${id}`, 'PATCH', { version, values: { [doneAt.id]: at } })
+      expect(res.statusCode, res.body).toBe(200)
+    }
+    const list = (bucket?: 'day' | 'week') => ({
+      id: 'by-done',
+      type: 'list',
+      config: {
+        binding: {
+          folderId: F.sprints,
+          where: { attribute: doneAt.id, op: 'is_not_empty' },
+          sort: [{ attribute: doneAt.id }],
+        },
+        fields: [],
+        groupBy: { attribute: doneAt.id, ...(bucket && { bucket }) },
+      },
+    })
+
+    // Item keys depend on the seed's order; the groups and their rows are what matter.
+    const grouped = async (tz = '') =>
+      (await digest('sara', F.sprints, tz)).markdown.replace(/PT-[0-9]+ /g, '')
+
+    // The digest's groups and their rows follow /aggregate's keys in every zone.
+    await putView(F.sprints, [list('day')])
+    expect(await grouped()).toBe('# Sprints\n\n## 2026-01-04 · 2 items\n- Sprint 25\n- Sprint 24\n')
+    expect(await grouped('?tz=Asia/Tehran')).toBe(
+      '# Sprints\n\n## 2026-01-04 · 1 item\n- Sprint 25\n\n## 2026-01-05 · 1 item\n- Sprint 24\n',
+    )
+    expect(await grouped('?tz=Pacific/Pago_Pago')).toBe(
+      '# Sprints\n\n## 2026-01-03 · 1 item\n- Sprint 25\n\n## 2026-01-04 · 1 item\n- Sprint 24\n',
+    )
+
+    // The week is taken from the local day: Monday in Tehran starts the next week.
+    await putView(F.sprints, [list('week')])
+    expect(await grouped()).toBe('# Sprints\n\n## 2025-12-29 · 2 items\n- Sprint 25\n- Sprint 24\n')
+    expect(await grouped('?tz=Asia/Tehran')).toBe(
+      '# Sprints\n\n## 2025-12-29 · 1 item\n- Sprint 25\n\n## 2026-01-05 · 1 item\n- Sprint 24\n',
+    )
+
+    // A date group with no bucket is refused when the view is saved, so no digest holds one.
+    const refused = await call(DEV, `/folders/${F.sprints}/view`, 'PUT', {
+      version: await versionOf(F.sprints),
+      tree: {
+        schemaVersion: 1,
+        root: { id: 'page', type: 'page', config: {}, children: [list()] },
+      },
+    })
+    expect(refused.statusCode).toBe(422)
+    expect(refused.body).toContain('A date group needs a bucket: day, week or month')
+    // Were one to reach the rows, it groups by day, as /aggregate's `date_trunc(bucket ?? 'day')`.
+    const row = { values: { [doneAt.id]: late } } as unknown as Item
+    const key = (value: string) => ({ kind: 'value' as const, value })
+    expect(inGroup(row, key('2026-01-05'), doneAt, undefined, 'Asia/Tehran')).toBe(true)
+    expect(inGroup(row, key('2026-01-04'), doneAt, undefined, 'UTC')).toBe(true)
+    expect(inGroup(row, key('2026-01-04'), doneAt, undefined, 'Asia/Tehran')).toBe(false)
+  })
+})
+
+describe('bucketStart', () => {
+  it('puts an instant on its day in the zone, a calendar date on its own, else UTC', () => {
+    expect(bucketStart('2026-01-04T21:00:00.000Z', 'day', 'Asia/Tehran')).toBe('2026-01-05')
+    expect(bucketStart('2026-01-04T21:00:00.000Z', 'week', 'Asia/Tehran')).toBe('2026-01-05')
+    expect(bucketStart('2026-01-04T21:00:00.000Z', 'week')).toBe('2025-12-29')
+    expect(bucketStart('2026-01-31T22:00:00.000Z', 'month', 'Asia/Tehran')).toBe('2026-02-01')
+    expect(bucketStart('2026-01-04', 'day', 'Pacific/Pago_Pago')).toBe('2026-01-04')
+    // A zone Postgres knows but Intl does not falls back to the stored (UTC) day.
+    expect(bucketStart('2026-01-04T21:00:00.000Z', 'day', 'Not/AZone')).toBe('2026-01-04')
   })
 })
