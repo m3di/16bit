@@ -1,4 +1,4 @@
-import type { ActivityEntry, ActivityKind, ActivityPage, Subject } from '@16bit/core'
+import type { ActivityEntry, ActivityKind, ActivityPage, Item, Subject } from '@16bit/core'
 import type { Transaction } from 'kysely'
 import { z } from 'zod'
 import { checkHub } from './access.ts'
@@ -25,6 +25,14 @@ import { REVISION_ENTRY_COLUMNS, toRevisionEntry } from './revisions.ts'
 /** The last entry's `seq`, and the bound on the versions of the revisions still to come. */
 const activityCursorSchema = z.tuple([z.int().min(1), z.int().min(1)])
 
+/** For callers that already hold the item: view data (view-data.ts). */
+export interface ActivityOptions {
+  /** The item as already read in this snapshot, its hub checked: skips the read and the check. */
+  item?: Item
+  /** Runs before each statement, so a caller's deadline re-arms the statement timeout. */
+  before?: () => Promise<void>
+}
+
 /**
  * One page of the item's activity, newest first. 404 exactly where `GET /items/:itemId` is.
  * Run in one snapshot (REPEATABLE READ), so the item, both ranges and `seq` agree.
@@ -35,15 +43,21 @@ export async function itemActivity(
   principal: Subject,
   itemId: string,
   page: { limit: number; cursor?: string | undefined; include: readonly ActivityKind[] },
+  options: ActivityOptions = {},
 ): Promise<ActivityPage> {
-  const item = await getItem(trx, workspaceId, itemId)
-  await checkHub(trx, workspaceId, principal, item.hubId, 'hub.read', 'Item')
+  const before = options.before ?? (() => Promise.resolve())
+  let item = options.item
+  if (!item) {
+    item = await getItem(trx, workspaceId, itemId)
+    await checkHub(trx, workspaceId, principal, item.hubId, 'hub.read', 'Item')
+  }
   // The first page starts above the item's newest revision.
   const [beforeSeq, beforeVersion] = page.cursor
     ? decodeCursor(activityCursorSchema, page.cursor)
     : [null, item.version + 1]
   const take = page.limit + 1
 
+  if (page.include.includes('revisions')) await before()
   const revisions = page.include.includes('revisions')
     ? await (() => {
         let q = trx
@@ -56,6 +70,7 @@ export async function itemActivity(
         return q.orderBy('version', 'desc').limit(take).execute()
       })()
     : []
+  if (page.include.includes('comments')) await before()
   const commentRows = page.include.includes('comments')
     ? await (() => {
         let q = trx
@@ -78,6 +93,7 @@ export async function itemActivity(
   ].sort((x, y) => y.seq - x.seq)
   const taken = merged.slice(0, page.limit)
 
+  await before()
   const comments = new Map(
     (
       await toComments(
@@ -108,10 +124,8 @@ export async function itemActivity(
     ...entries.flatMap((e) => (e.kind === 'revision' ? [e.actor] : [])),
     ...namedIn(entries.flatMap((e) => (e.kind === 'comment' ? [e.comment] : []))),
   ]
-  return {
-    items: entries,
-    nextCursor,
-    seq: await workspaceSeq(trx, workspaceId),
-    principals: await principalRefs(trx, names),
-  }
+  await before()
+  const seq = await workspaceSeq(trx, workspaceId)
+  await before()
+  return { items: entries, nextCursor, seq, principals: await principalRefs(trx, names) }
 }

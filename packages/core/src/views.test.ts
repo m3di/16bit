@@ -56,9 +56,10 @@ const sprint = attr('sprint', 'relation', { targetHubId: 'h' })
 const doneOn = attr('done-on', 'date')
 const title = attr('title', 'text')
 const notes = attr('notes', 'text', {}, false)
+const desc = attr('desc', 'rich_text', {}, false)
 const start = attr('start', 'date')
 const end = attr('end', 'date')
-const backlogAttrs = [title, stage, points, owner, sprint, doneOn, notes]
+const backlogAttrs = [title, stage, points, owner, sprint, doneOn, notes, desc]
 const sprintAttrs = [title, start, end]
 
 const context: ViewSchemaContext = {
@@ -166,6 +167,28 @@ const VALID: Record<(typeof BLOCK_TYPE_NAMES)[number], BlockInput> = {
     },
   },
   fields: currentSprint,
+  document: {
+    id: 'doc',
+    type: 'document',
+    config: { binding: { by: 'item', folderId: 'backlog', itemId: 'b1' }, attribute: 'desc' },
+  },
+  comments: {
+    id: 'cmt',
+    type: 'comments',
+    config: { binding: { by: 'item', folderId: 'backlog', itemId: 'b1' }, limit: 10 },
+  },
+  activity: {
+    id: 'act',
+    type: 'activity',
+    config: {
+      binding: {
+        by: 'rule',
+        folderId: 'backlog',
+        where: { attribute: 'owner', op: 'in', value: [me] },
+      },
+      include: ['revisions'],
+    },
+  },
 }
 
 const tree = (...children: BlockInput[]) => ({
@@ -183,9 +206,9 @@ const errorsOf = (raw: unknown) => {
 }
 
 describe('BLOCK_TYPES registry (D14, D77)', () => {
-  it('has the 11 M4 block types, each with a category, children and bindings', () => {
+  it('has the 11 M4 block types and the 3 of M6, each with a category, children and bindings', () => {
     expect(Object.keys(BLOCK_TYPES).sort()).toEqual([...BLOCK_TYPE_NAMES].sort())
-    expect(BLOCK_TYPE_NAMES).toHaveLength(11)
+    expect(BLOCK_TYPE_NAMES).toHaveLength(14)
     for (const name of BLOCK_TYPE_NAMES) {
       const def = BLOCK_TYPES[name]
       expect(['layout', 'content', 'data']).toContain(def.category)
@@ -458,6 +481,15 @@ describe('parseViewTree: structure (D14, D77)', () => {
       'A view has at most 20 data blocks',
     ])
     expect(errorsOf(tree(...tables.slice(0, 20)))).toEqual([])
+    // The M6 blocks are data blocks too (D101).
+    const entries = [VALID.document, VALID.comments, VALID.activity].map((b, i) => ({
+      ...b,
+      id: `m6-${String(i)}`,
+    }))
+    expect(errorsOf(tree(...tables.slice(0, 18), ...entries)).map((e) => e.message)).toEqual([
+      'A view has at most 20 data blocks',
+    ])
+    expect(errorsOf(tree(...tables.slice(0, 17), ...entries))).toEqual([])
   })
 
   it('counts the stored tree, with defaults filled in, against 128 KiB', () => {
@@ -829,6 +861,9 @@ describe('checkViewTree against the hub schema (D79)', () => {
       VALID.board,
       VALID.number,
       VALID.chart,
+      VALID.document,
+      VALID.comments,
+      VALID.activity,
     ),
   )
 
@@ -876,6 +911,58 @@ describe('checkViewTree against the hub schema (D79)', () => {
       ['c', 'root.children.2.config.binding.sort.0'],
       ['d', 'root.children.3.config.fields.0'],
     ])
+  })
+
+  it("refuses an M6 block on another hub's folder, and a document attribute that isn't rich text", () => {
+    const binding = { by: 'item' as const, folderId: 'backlog', itemId: 'b1' }
+    const t = parsed(
+      tree(
+        { id: 'a', type: 'document', config: { binding, attribute: 'notes' } },
+        { id: 'b', type: 'document', config: { binding, attribute: 'gone' } },
+        {
+          id: 'c',
+          type: 'comments',
+          config: { binding: { ...binding, folderId: 'elsewhere' } },
+        },
+        { id: 'd', type: 'activity', config: { binding: { ...binding, folderId: 'home' } } },
+      ),
+    )
+    expect(checkViewTree(t, context).map((e) => [e.blockId, e.path, e.message])).toEqual([
+      [
+        'a',
+        'root.children.0.config.attribute',
+        'Attribute "notes" is a text attribute, not rich_text',
+      ],
+      [
+        'b',
+        'root.children.1.config.attribute',
+        'Attribute "gone" is not an attribute of this folder',
+      ],
+      [
+        'c',
+        'root.children.2.config.binding.folderId',
+        'Folder "elsewhere" is not a folder of this hub',
+      ],
+      [
+        'd',
+        'root.children.3.config.binding.folderId',
+        'Folder "home" is views only and holds no items',
+      ],
+    ])
+  })
+
+  it('makes the M6 blocks item-bound, so `$block` may name them', () => {
+    const t = tree(VALID.comments, {
+      id: 'x',
+      type: 'table',
+      config: {
+        binding: {
+          folderId: 'backlog',
+          where: { attribute: 'sprint', op: 'in', value: [{ $block: 'cmt' }] },
+        },
+      },
+    })
+    expect(errorsOf(t)).toEqual([])
   })
 
   it('refuses a board column that is not an indexed select, or an unknown option', () => {

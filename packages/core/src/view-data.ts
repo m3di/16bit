@@ -103,7 +103,10 @@ export const burndownBlockDataSchema = z.strictObject({
   days: z.array(z.strictObject({ date: calendarDate, remaining: z.number().nullable() })),
 })
 
-/** `fields`, and the item a `number` (`days`) block reads: `null` when the binding found none. */
+/**
+ * `fields` and `document`, and the item a `number` (`days`) block reads: `null` when the binding
+ * found none.
+ */
 export const itemBlockDataSchema = z.strictObject({
   kind: z.literal('item'),
   item: itemSchema.nullable(),
@@ -138,8 +141,6 @@ export const activityBlockDataSchema = z.strictObject({
   principals: principalRefsSchema,
 })
 
-// `commentsBlockDataSchema` and `activityBlockDataSchema` join this union with the M6 block
-// types, in M6-09 (views.ts).
 export const blockDataSchema = z.discriminatedUnion('kind', [
   itemsBlockDataSchema,
   boardBlockDataSchema,
@@ -147,6 +148,8 @@ export const blockDataSchema = z.discriminatedUnion('kind', [
   daysBlockDataSchema,
   burndownBlockDataSchema,
   itemBlockDataSchema,
+  commentsBlockDataSchema,
+  activityBlockDataSchema,
 ])
 export type BlockData = z.infer<typeof blockDataSchema>
 
@@ -162,7 +165,7 @@ export const BLOCK_STATUSES = ['ok', 'invalid', 'not_found', 'unresolved', 'erro
  * - `unresolved`: a `$block` (or a burndown's range) names a block that resolved to nothing,
  *   listed in `blocks` (no current sprint, or it is hidden). A designed empty state.
  * - `error`: `timeout` past the request deadline, `item_cap` once the response holds
- *   `MAX_VIEW_DATA_ITEMS` items, or `internal`.
+ *   `MAX_VIEW_DATA_ITEMS` items, comments and activity entries together, or `internal`.
  */
 export const blockStatusSchema = z.discriminatedUnion('status', [
   z.strictObject({ status: z.literal('ok'), data: blockDataSchema }),

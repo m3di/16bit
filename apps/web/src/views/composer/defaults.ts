@@ -129,6 +129,15 @@ export function defaultConfig(
         fields: attrs.slice(0, 1).map((a) => a.id),
         layout: 'stacked',
       }
+    case 'document':
+      return {
+        binding: itemRule(bound),
+        attribute: attrs.find((a) => a.type === 'rich_text')?.id ?? '',
+      }
+    case 'comments':
+      return { binding: itemRule(bound), composer: true, limit: 20 }
+    case 'activity':
+      return { binding: itemRule(bound), include: ['revisions', 'comments'], limit: 20 }
   }
 }
 
@@ -136,7 +145,9 @@ export function defaultConfig(
 export function itemBound(root: DraftBlock): { id: string; label: string }[] {
   return walk(root).flatMap(({ block }) => {
     const c = block.config
-    const item = block.type === 'fields' || (block.type === 'number' && c['kind'] === 'days')
+    const item =
+      ['fields', 'document', 'comments', 'activity'].includes(block.type) ||
+      (block.type === 'number' && c['kind'] === 'days')
     return item ? [{ id: block.id, label: `${BLOCK_LABELS[block.type]} "${block.id}"` }] : []
   })
 }

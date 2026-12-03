@@ -244,9 +244,48 @@ export const fieldsBlockConfigSchema = z.strictObject({
 })
 
 // ----------------------------------------------------------------------------------------
+// The M6 blocks (D101; D15 and D77 amended)
+//
+// `document`, `comments` and `activity` show one item's description, comments and activity, so
+// each is bound to one item like `fields`. Their shapes were decided in M6-01; they joined
+// `BLOCK_TYPES` and `blockSchema` in M6-09, with view data and the digest that serve them. They
+// are data blocks and count against `MAX_VIEW_DATA_BLOCKS`.
+
+/** Fewest and most entries a `comments` or `activity` block shows (D101). */
+export const MIN_ENTRY_BLOCK_LIMIT = 5
+export const MAX_ENTRY_BLOCK_LIMIT = 50
+const entryLimitSchema = z.int().min(MIN_ENTRY_BLOCK_LIMIT).max(MAX_ENTRY_BLOCK_LIMIT).default(20)
+
+/** One item's rich text attribute, long form (the item page's "Description"). */
+export const documentBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  /** A `rich_text` attribute shown on the binding's folder (`checkEntryBlock`). */
+  attribute: idSchema,
+})
+
+/** One item's newest `limit` comments, with the composer unless `composer` is false. */
+export const commentsBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  composer: z.boolean().default(true),
+  limit: entryLimitSchema,
+})
+
+/** One item's newest `limit` activity entries: revisions, comments or both (`include`). */
+export const activityBlockConfigSchema = z.strictObject({
+  binding: itemBindingSchema,
+  include: z
+    .array(z.enum(ACTIVITY_KINDS))
+    .min(1)
+    .max(ACTIVITY_KINDS.length)
+    .refine((k) => new Set(k).size === k.length, { message: 'Each kind once' })
+    .default([...ACTIVITY_KINDS]),
+  limit: entryLimitSchema,
+})
+
+// ----------------------------------------------------------------------------------------
 // The registry (D14, D77)
 
-/** The block types M4 builds (D15 amended). */
+/** The block types built so far (D15 amended by D77 and D101). */
 export const BLOCK_TYPE_NAMES = [
   'page',
   'section',
@@ -259,6 +298,9 @@ export const BLOCK_TYPE_NAMES = [
   'number',
   'chart',
   'fields',
+  'document',
+  'comments',
+  'activity',
 ] as const
 export type BlockTypeName = (typeof BLOCK_TYPE_NAMES)[number]
 
@@ -266,7 +308,17 @@ export const BLOCK_CATEGORIES = ['layout', 'content', 'data'] as const
 export type BlockCategory = (typeof BLOCK_CATEGORIES)[number]
 
 const CONTENT = ['heading', 'text'] as const
-const DATA = ['table', 'list', 'board', 'number', 'chart', 'fields'] as const
+const DATA = [
+  'table',
+  'list',
+  'board',
+  'number',
+  'chart',
+  'fields',
+  'document',
+  'comments',
+  'activity',
+] as const
 
 export interface BlockTypeDefinition<C extends z.ZodType = z.ZodType> {
   category: BlockCategory
@@ -278,6 +330,34 @@ export interface BlockTypeDefinition<C extends z.ZodType = z.ZodType> {
   /** The binding kinds a config of this type can have; see `bindingOf`. */
   bindings: readonly BindingKind[]
 }
+
+export const M6_BLOCK_TYPE_NAMES = ['document', 'comments', 'activity'] as const
+export type M6BlockTypeName = (typeof M6_BLOCK_TYPE_NAMES)[number]
+
+/** Their registry entries in `BLOCK_TYPES`: leaves, data, bound to one item. */
+export const M6_BLOCK_TYPES = {
+  document: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: documentBlockConfigSchema,
+    bindings: ['item'],
+  },
+  comments: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: commentsBlockConfigSchema,
+    bindings: ['item'],
+  },
+  activity: {
+    category: 'data',
+    children: [],
+    root: false,
+    configSchema: activityBlockConfigSchema,
+    bindings: ['item'],
+  },
+} as const satisfies { [T in M6BlockTypeName]: BlockTypeDefinition }
 
 /**
  * Every block type, with its category, allowed children, config schema and binding kinds.
@@ -362,83 +442,29 @@ export const BLOCK_TYPES = {
     configSchema: fieldsBlockConfigSchema,
     bindings: ['item'],
   },
+  ...M6_BLOCK_TYPES,
 } as const satisfies { [T in BlockTypeName]: BlockTypeDefinition }
 
-// ----------------------------------------------------------------------------------------
-// The M6 blocks (D101; D15 and D77 amended)
-//
-// `document`, `comments` and `activity` show one item's description, comments and activity, so
-// each is bound to one item like `fields`. Their shapes are decided here (M6-01). They join
-// `BLOCK_TYPE_NAMES`, `BLOCK_TYPES` and `blockSchema` in M6-09, together with view data and the
-// digest that serve them, so no view can be saved with a block nothing renders. Once joined they
-// are data blocks and count against `MAX_VIEW_DATA_BLOCKS`.
+export type BlockConfig<T extends BlockTypeName> = z.output<(typeof BLOCK_TYPES)[T]['configSchema']>
+export type BlockConfigInput<T extends BlockTypeName> = z.input<
+  (typeof BLOCK_TYPES)[T]['configSchema']
+>
 
-/** Fewest and most entries a `comments` or `activity` block shows (D101). */
-export const MIN_ENTRY_BLOCK_LIMIT = 5
-export const MAX_ENTRY_BLOCK_LIMIT = 50
-const entryLimitSchema = z.int().min(MIN_ENTRY_BLOCK_LIMIT).max(MAX_ENTRY_BLOCK_LIMIT).default(20)
-
-/** One item's rich text attribute, long form (the item page's "Description"). */
-export const documentBlockConfigSchema = z.strictObject({
-  binding: itemBindingSchema,
-  /** A `rich_text` attribute shown on the binding's folder (`checkEntryBlock`). */
-  attribute: idSchema,
-})
-
-/** One item's newest `limit` comments, with the composer unless `composer` is false. */
-export const commentsBlockConfigSchema = z.strictObject({
-  binding: itemBindingSchema,
-  composer: z.boolean().default(true),
-  limit: entryLimitSchema,
-})
-
-/** One item's newest `limit` activity entries: revisions, comments or both (`include`). */
-export const activityBlockConfigSchema = z.strictObject({
-  binding: itemBindingSchema,
-  include: z
-    .array(z.enum(ACTIVITY_KINDS))
-    .min(1)
-    .max(ACTIVITY_KINDS.length)
-    .refine((k) => new Set(k).size === k.length, { message: 'Each kind once' })
-    .default([...ACTIVITY_KINDS]),
-  limit: entryLimitSchema,
-})
-
-export const M6_BLOCK_TYPE_NAMES = ['document', 'comments', 'activity'] as const
-export type M6BlockTypeName = (typeof M6_BLOCK_TYPE_NAMES)[number]
-
-/** Their registry entries, as `BLOCK_TYPES` will hold them: leaves, data, bound to one item. */
-export const M6_BLOCK_TYPES = {
-  document: {
-    category: 'data',
-    children: [],
-    root: false,
-    configSchema: documentBlockConfigSchema,
-    bindings: ['item'],
-  },
-  comments: {
-    category: 'data',
-    children: [],
-    root: false,
-    configSchema: commentsBlockConfigSchema,
-    bindings: ['item'],
-  },
-  activity: {
-    category: 'data',
-    children: [],
-    root: false,
-    configSchema: activityBlockConfigSchema,
-    bindings: ['item'],
-  },
-} as const satisfies { [T in M6BlockTypeName]: BlockTypeDefinition }
-
-export type M6Block = {
-  [T in M6BlockTypeName]: {
+/** A block: a stable ID unique in its tree, a type, its config, and children for layouts. */
+export type Block = {
+  [T in BlockTypeName]: { id: string; type: T; config: BlockConfig<T>; children?: Block[] }
+}[BlockTypeName]
+export type BlockInput = {
+  [T in BlockTypeName]: {
     id: string
     type: T
-    config: z.output<(typeof M6_BLOCK_TYPES)[T]['configSchema']>
+    config: BlockConfigInput<T>
+    children?: BlockInput[] | undefined
   }
-}[M6BlockTypeName]
+}[BlockTypeName]
+
+/** A `document`, `comments` or `activity` block. */
+export type M6Block = Extract<Block, { type: M6BlockTypeName }>
 
 /**
  * The schema checks of an M6 block beyond its binding's folder, which `checkViewTree` checks
@@ -467,24 +493,6 @@ export function checkEntryBlock(block: M6Block, attributes: readonly Attribute[]
   return []
 }
 
-export type BlockConfig<T extends BlockTypeName> = z.output<(typeof BLOCK_TYPES)[T]['configSchema']>
-export type BlockConfigInput<T extends BlockTypeName> = z.input<
-  (typeof BLOCK_TYPES)[T]['configSchema']
->
-
-/** A block: a stable ID unique in its tree, a type, its config, and children for layouts. */
-export type Block = {
-  [T in BlockTypeName]: { id: string; type: T; config: BlockConfig<T>; children?: Block[] }
-}[BlockTypeName]
-export type BlockInput = {
-  [T in BlockTypeName]: {
-    id: string
-    type: T
-    config: BlockConfigInput<T>
-    children?: BlockInput[] | undefined
-  }
-}[BlockTypeName]
-
 const blockVariant = <T extends BlockTypeName>(type: T) =>
   z.strictObject({
     id: idSchema,
@@ -508,6 +516,9 @@ export const blockSchema: z.ZodType<Block, BlockInput> = z.discriminatedUnion('t
   blockVariant('number'),
   blockVariant('chart'),
   blockVariant('fields'),
+  blockVariant('document'),
+  blockVariant('comments'),
+  blockVariant('activity'),
 ]) as unknown as z.ZodType<Block, BlockInput>
 
 /** The binding kind of a block as configured. */
@@ -521,6 +532,9 @@ export function bindingOf(block: Block): BindingKind {
     case 'number':
       return block.config.kind === 'days' ? 'item' : 'set'
     case 'fields':
+    case 'document':
+    case 'comments':
+    case 'activity':
       return 'item'
     default:
       return 'none'
@@ -1063,6 +1077,11 @@ export function checkViewTree(tree: ViewTree, context: ViewSchemaContext): ViewE
         break
       case 'fields':
         fieldsOn(attrs, block.config.fields, 'config.fields')
+        break
+      case 'document':
+      case 'comments':
+      case 'activity':
+        push(checkEntryBlock(block, attrs))
         break
       default:
         break
