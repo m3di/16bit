@@ -350,12 +350,57 @@ test('a description attribute named Description is announced once: one region, t
       // Still labelled: named by the heading, not unnamed.
       const box = description.getByRole('textbox', { name: 'Description', exact: true })
       await expect(box).toHaveCount(1)
-      const heading = description.getByRole('heading', { name: 'Description' })
-      await expect(box).toHaveAttribute('aria-labelledby', (await heading.getAttribute('id')) ?? '')
+      const headingId = await description
+        .getByRole('heading', { name: 'Description' })
+        .getAttribute('id')
+      if (!headingId) throw new Error('The Description heading has no id')
+      await expect(box).toHaveAttribute('aria-labelledby', headingId)
     } else {
       await expect(description.getByRole('textbox')).toHaveCount(0)
     }
   }
+})
+
+test('a description attribute named "description" in lower case is named once too, and still edits and saves at 390px (BLD-57)', async ({
+  as,
+  invite,
+  pageWithSession,
+}) => {
+  const owner = as('owner')
+  const hub = await buildHub(owner, { notes: 'description' })
+  const text = `Lower case ${crypto.randomUUID().slice(0, 8)}`
+  const item = await owner.createItem(hub.id, {
+    [hub.title]: uniqueTitle('lower case'),
+    [hub.notes]: doc(text),
+  })
+  const editor = await personOn(owner, hub.id, 'editor', invite)
+  const page = await pageWithSession(editor.sid)
+  await page.setViewportSize(PHONE)
+  await page.goto(itemPath(item.id))
+
+  const description = descriptionOf(page)
+  await expect(page.getByRole('region', { name: 'Description', exact: true })).toHaveCount(1)
+  await expect(description.getByText(/^description$/i)).toHaveCount(1)
+  await expect(description.getByRole('region')).toHaveCount(0)
+  // Named by the heading ("Description"), so not by the attribute's lower-case name.
+  const box = description.getByRole('textbox', { name: 'Description', exact: true })
+  await expect(box).toContainText(text)
+  await expect(description.getByRole('toolbar', { name: 'description formatting' })).toBeVisible()
+
+  // The editor named by the heading still saves when it loses focus, and keeps its name after.
+  const added = `edited ${crypto.randomUUID().slice(0, 8)}`
+  await box.click()
+  await page.keyboard.press('ControlOrMeta+End')
+  await page.keyboard.type(` ${added}`)
+  await page.getByRole('heading', { level: 1 }).click()
+  await expect
+    .poll(async () => JSON.stringify((await itemValues(owner, item.id))[hub.notes]))
+    .toContain(added)
+  await page.reload()
+  const reloaded = descriptionOf(page).getByRole('textbox', { name: 'Description', exact: true })
+  await expect(reloaded).toContainText(added)
+  await expect(descriptionOf(page).getByText(/^description$/i)).toHaveCount(1)
+  await expectNoOverflow(page)
 })
 
 test('a commenter posts with a mention, reacts, edits and deletes; a second browser sees each within 2 s', async ({
