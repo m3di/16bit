@@ -823,7 +823,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
             return reply.status(created ? 201 : 200).send(result)
           })
 
-          // Basic search (D70): the hub's title and text attributes, in one snapshot with `seq`.
+          // Search (D70, D102): text, rich text and live comments, in one snapshot with `seq`.
           ws.get('/hubs/:hubId/search', async (request): Promise<SearchResult> => {
             const { workspaceId, hubId } = parse(hubParams, request.params)
             const query = parse(searchQuerySchema, request.query)

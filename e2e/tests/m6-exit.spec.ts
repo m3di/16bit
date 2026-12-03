@@ -46,7 +46,7 @@ import {
 // - MCP: two agent keys hand a task over through comments. A mentions B; B finds it with
 //   `list_mentions`, replies mentioning A and claims the task; A finds the reply; `get_activity`
 //   shows both comments and the claim in order; a person's browser shows B's reply live. Search
-//   over comments is M6-07 (BLD-45), pinned with `test.fail()` in its own test until it lands.
+//   finds the task by a word from a comment (M6-07, BLD-45, D102), in its own test.
 //
 // The finer comment cases (Seen, taking a reaction back, deleting, each refusal, retries) are in
 // item-comments.spec.ts; who may do what is in roles/comments.spec.ts.
@@ -381,9 +381,7 @@ test('two agents hand a task over through comments and mentions over MCP, and th
 })
 
 test('search finds a task by a word from an agent’s comment', async ({ as, agentKey }) => {
-  // Pinned until M6-07 (BLD-45, "Search over rich text and comments") lands: search matches
-  // titles and text attributes only. The PR that lands M6-07 removes this line.
-  test.fail(true, 'M6-07 (BLD-45): search does not match comments yet')
+  // Search over comments (M6-07, BLD-45, D102).
   const url = mcpUrl()
   const owner = as('owner')
   const hub = await buildHub(owner)
@@ -402,10 +400,8 @@ test('search finds a task by a word from an agent’s comment', async ({ as, age
     // The search tool works, by title.
     const byTitle = searchResultSchema.parse(await expectCall(agent, 'search', { q: title }))
     expect(byTitle.items.map((i) => i.id)).toEqual([task.id])
-    // And by the comment's word. The count goes in the CI log, so the expected failure is
-    // seen to be this one.
+    // And by the comment's word.
     const byComment = searchResultSchema.parse(await expectCall(agent, 'search', { q: word }))
-    console.log(`[m6-exit] search by a comment's word found ${String(byComment.items.length)}`)
     expect(byComment.items.map((i) => i.id)).toEqual([task.id])
   } finally {
     await agent.close()
