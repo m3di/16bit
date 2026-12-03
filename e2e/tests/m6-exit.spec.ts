@@ -407,3 +407,60 @@ test('search finds a task by a word from an agent’s comment', async ({ as, age
     await agent.close()
   }
 })
+
+test('search finds a phrase across a bold mark in the brief, ranks title matches first, and drops a deleted comment', async ({
+  as,
+  agentKey,
+}) => {
+  // M6-07 (BLD-45, D102, Q10): QA's cases over MCP.
+  const url = mcpUrl()
+  const owner = as('owner')
+  const hub = await buildHub(owner)
+  const word = `zq${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`
+  // The brief splits the phrase across a bold mark: "the **courier** <word> drop".
+  const briefed = await owner.createItem(hub.id, {
+    [hub.title]: uniqueTitle('brief task'),
+    [hub.description]: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'the ' },
+            { type: 'text', text: 'courier', marks: [{ type: 'bold' }] },
+            { type: 'text', text: ` ${word} drop` },
+          ],
+        },
+      ],
+    },
+  })
+  // Both created after the brief's task, so newer; a title match still ranks first.
+  const titled = await owner.createItem(hub.id, { [hub.title]: `Courier ${word} title` })
+  const commented = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('quiet task') })
+  const key = await agentKey({ hubId: hub.id, hubRole: 'commenter' })
+  const agent = await connect(url, key.secret, 'e2e-m6-exit-search-rich')
+  try {
+    const search = async (q: string) =>
+      searchResultSchema.parse(await expectCall(agent, 'search', { q })).items.map((i) => i.id)
+    expect(await search(`COURIER ${word} DROP`)).toEqual([briefed.id])
+    // Mark names are not text.
+    expect(await search(`bold ${word}`)).toEqual([])
+
+    const posted = commentWriteResultSchema.parse(
+      await expectCall(
+        agent,
+        'add_comment',
+        { itemId: commented.id, body: `the courier ${word} again` },
+        201,
+      ),
+    )
+    // The title match first, then the newer comment match, then the brief's.
+    expect(await search(`courier ${word}`)).toEqual([titled.id, commented.id, briefed.id])
+
+    // A deleted comment no longer matches.
+    await expectCall(agent, 'delete_comment', { commentId: posted.comment.id }, 204)
+    expect(await search(`courier ${word}`)).toEqual([titled.id, briefed.id])
+  } finally {
+    await agent.close()
+  }
+})
