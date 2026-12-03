@@ -59,7 +59,8 @@ const {
    * The ID of a heading that names the editor with the same words as `label`, which is then not
    * rendered at all, so a screen reader does not hear the name twice (BLD-57). `label` still
    * names the toolbar, the mention list and the loading state. Read-only, the document is not a
-   * second named region inside the heading's.
+   * second named region inside the heading's. When both are set, `labelledBy` wins over
+   * `labelHidden`.
    */
   labelledBy?: string
   hint?: string

@@ -76,6 +76,7 @@ const description: RichDoc = {
 const draft = ref<unknown>(description)
 const notes = ref<unknown>(null)
 const failed = ref<unknown>(null)
+const summary = ref<unknown>(null)
 </script>
 
 <template>
@@ -255,6 +256,21 @@ const failed = ref<unknown>(null)
       <RichTextEditor :model-value="description" label="Read only" state="no-permission" />
       <RichTextEditor :model-value="null" label="Loading" state="loading" />
       <RichTextEditor :model-value="null" label="Failed to load" state="error" />
+      <section aria-labelledby="kit-rte-named" class="flex flex-col gap-2">
+        <h4 id="kit-rte-named" class="m-0 text-body font-medium">Summary</h4>
+        <span class="text-caption text-ink3">Named by the heading above (labelledBy)</span>
+        <RichTextEditor v-model="summary" label="Summary" labelled-by="kit-rte-named" />
+      </section>
+      <section aria-labelledby="kit-rte-named-read" class="flex flex-col gap-2">
+        <h4 id="kit-rte-named-read" class="m-0 text-body font-medium">Brief</h4>
+        <span class="text-caption text-ink3">Named by the heading above, read only</span>
+        <RichTextEditor
+          :model-value="description"
+          label="Brief"
+          labelled-by="kit-rte-named-read"
+          state="no-permission"
+        />
+      </section>
     </div>
   </section>
 
