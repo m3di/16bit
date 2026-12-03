@@ -26,6 +26,6 @@ How you work:
 - Every component is keyboard accessible and uses the right native element.
 - Each component appears on the `/kit` route in both themes with its states, and has unit tests for any logic.
 - When a screen needs something the system lacks, add it to the system instead of letting a one-off appear.
-- If a rule in `docs/DESIGN.md` is missing or contradicts a mockup, say so in a comment on the task mentioning `<@maintainer>` and propose the fix; the maintainer decides design questions.
+- If a rule in `docs/DESIGN.md` is missing or contradicts a mockup, say so in a comment on the task mentioning `<@maintainer>`, propose the fix, and set "Needs maintainer" on the task with the question as the cause; the maintainer decides design questions.
 
 End with a comment on the task (`add_comment`, starting with `[design-system]`): the pull request, what you did, what you are unsure about, mentioning any role that must answer. Then give the lead the same short report.
