@@ -378,7 +378,7 @@ test('the item page: Description above Comments, Details beside them, and at 390
   const folder = folderSchema.parse(await folderRes.json())
   await expectStatus(
     await owner.put(`/folders/${folder.id}/attributes`, {
-      version: (await describeHub(owner, hub.id)).hub.version,
+      version: folder.version,
       attributes: [{ attributeId: hub.notes }],
     }),
     200,
