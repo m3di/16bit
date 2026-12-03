@@ -144,6 +144,9 @@ describe('the root view composer', () => {
       'number',
       'chart',
       'fields',
+      'document',
+      'comments',
+      'activity',
     ])
     choose(select, 'list')
     fire(button(root, 'Add block'), 'click')

@@ -1,7 +1,13 @@
 import type { RevisionEntry, RevisionPatch } from '@16bit/core'
 import { describe, expect, it, vi } from 'vitest'
 import { fakeApi, json } from '../hub/fixtures.test-utils.ts'
-import { changesOf, evidenceLink } from './history.ts'
+import {
+  changesOf,
+  entrySeq,
+  evidenceLink,
+  type CommentEntry,
+  type HistoryEntry,
+} from './history.ts'
 import { useHistory } from './useHistory.ts'
 
 const rev = (seq: number, version: number, patch: RevisionPatch): RevisionEntry => ({
@@ -107,6 +113,59 @@ const act = (body: { items: RevisionEntry[]; nextCursor: string | null }) =>
     principals: [{ id: 'p1', name: 'Sara', kind: 'user' }],
   })
 
+const note = (id: string, seq: number): CommentEntry => ({
+  kind: 'comment',
+  comment: {
+    id,
+    itemId: 'i1',
+    hubId: 'bld',
+    seq,
+    author: 'p1',
+    body: null,
+    markdown: null,
+    createdAt: '2026-11-20T10:00:00.000Z',
+    deletedAt: '2026-11-20T11:00:00.000Z',
+    reactions: [],
+  },
+})
+
+describe('activity with comments (D101)', () => {
+  it('passes over comments when it looks for an old value', () => {
+    const entries: HistoryEntry[] = [
+      rev(9, 2, { op: 'update', values: { title: 'B' } }),
+      note('c1', 8),
+      rev(4, 1, { op: 'create', folderId: 'bld', values: { title: 'A' } }),
+    ]
+    expect(changesOf(entries, 0)).toEqual([
+      { attributeId: 'title', after: 'B', before: { value: 'A' } },
+    ])
+    expect(changesOf(entries, 1)).toEqual([])
+    expect(entries.map(entrySeq)).toEqual([9, 8, 4])
+  })
+
+  it('asks for the block’s kinds, keeps comments, and takes its version from a revision', async () => {
+    const api = fakeApi(() =>
+      json({
+        items: [
+          { ...note('c1', 8) },
+          { kind: 'revision', ...rev(4, 1, { op: 'create', folderId: 'b', values: {} }) },
+        ],
+        nextCursor: null,
+        seq: 99,
+        principals: [],
+      }),
+    )
+    const h = useHistory('w', 'i1', api.fetchFn, () => null, undefined, ['revisions', 'comments'])
+    await h.load()
+    expect(api.calls[0]?.path).toBe(
+      '/v1/workspaces/w/items/i1/activity?limit=50&include=revisions%2Ccomments',
+    )
+    const list = h.list.value
+    expect(list.state === 'ready' && list.data.entries.map(entrySeq)).toEqual([8, 4])
+    expect(h.newestVersion()).toBe(1)
+  })
+})
+
 describe('useHistory', () => {
   it('reads the first page newest first', async () => {
     const api = fakeApi(() =>
@@ -151,7 +210,7 @@ describe('useHistory', () => {
     await h.load()
     await h.loadMore()
     const list = h.list.value
-    expect(list.state === 'ready' && list.data.entries.map((e) => e.seq)).toEqual([9, 7, 4])
+    expect(list.state === 'ready' && list.data.entries.map(entrySeq)).toEqual([9, 7, 4])
     expect(list.state === 'ready' && list.data.nextCursor).toBeNull()
   })
 
@@ -186,7 +245,7 @@ describe('useHistory', () => {
     newest = 12
     await h.refresh()
     const list = h.list.value
-    expect(list.state === 'ready' && list.data.entries.map((e) => e.seq)).toEqual([12, 7])
+    expect(list.state === 'ready' && list.data.entries.map(entrySeq)).toEqual([12, 7])
     expect(list.state === 'ready' && list.data.nextCursor).toBe('c1')
   })
 
@@ -216,7 +275,7 @@ describe('useHistory', () => {
   const page = (seqs: number[], nextCursor: string | null = null) =>
     act({ items: seqs.map((seq) => rev(seq, seq, { op: 'update', values: {} })), nextCursor })
   const seqsOf = (h: ReturnType<typeof useHistory>) =>
-    h.list.value.state === 'ready' ? h.list.value.data.entries.map((e) => e.seq) : null
+    h.list.value.state === 'ready' ? h.list.value.data.entries.map(entrySeq) : null
 
   /** A response the test answers when it wants. */
   function deferred() {

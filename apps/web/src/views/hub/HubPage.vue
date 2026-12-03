@@ -49,6 +49,7 @@ import { httpViewSource, useViewSource } from '../root-view/source.ts'
 import { useRootView } from '../root-view/useRootView.ts'
 import ViewRenderer from '../root-view/ViewRenderer.vue'
 import { provideViewHost } from '../root-view/host.ts'
+import { commentAccess } from '../item/useComments.ts'
 
 const { workspaceId, hubId, folderId, itemId } = defineProps<{
   workspaceId: string
@@ -228,6 +229,7 @@ const rootView = useRootView({
   onLinked: (item) => {
     items.rememberLinked(item)
   },
+  onPrincipals: principals.remember,
 })
 const viewMode = rootView.mode
 // "Compose" on "No view yet" for hub admins only (D78): the composer on this folder.
@@ -246,6 +248,14 @@ const liveStatus = computed(() => {
   const status = items.store.status.value
   return status === 'idle' ? null : status
 })
+// What the reader may do with comments in this hub (D95), for `comments` blocks.
+const commentRights = computed(() =>
+  commentAccess(
+    session.me.value.state === 'ready' ? session.me.value.data : undefined,
+    workspaceId,
+    description.value?.hubRole,
+  ),
+)
 // What a view's data blocks read from this page (M3 store, panel, "New item").
 provideViewHost({
   description: () => description.value,
@@ -265,6 +275,27 @@ provideViewHost({
     startCreate({ folderId: id, values })
   },
   me: () => principals.self.value?.id ?? null,
+  // `comments` and `activity` blocks (D101) write and page as the item page does.
+  comments: {
+    workspaceId,
+    store: items.store,
+    fetchFn,
+    hubId: () => hubId,
+    access: () => commentRights.value,
+    principals: () => principals.refs.value,
+    remember: principals.remember,
+    isNamed: (id) => principals.actor(id).known,
+    // An unnamed principal's `name` is already its short ID.
+    name: (id) => principals.actor(id).name,
+    // As on the item page (Q5): the workspace's people, and the agents the page has named.
+    candidates: () => {
+      const out = new Map(principals.choices.value.map((a) => [a.id, a]))
+      for (const a of principals.named.values()) {
+        if (a.kind === 'agent' && !out.has(a.id)) out.set(a.id, a)
+      }
+      return [...out.values()]
+    },
+  },
 })
 const nameOfBlock = (block: Block) => {
   const config = block.config as { label?: string; binding?: { folderId?: string } }

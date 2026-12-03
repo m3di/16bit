@@ -565,9 +565,19 @@ test('each refusal is said in words and keeps the draft', async ({
   const hub = await buildHub(owner)
   const item = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('refusals') })
   const commenter = await personOn(owner, hub.id, 'commenter', invite)
-  // Someone who was a member and is no longer.
+  // Two people who were members and are no longer. The page knows `known` by name, since the
+  // item read names its last editor (Q14); nothing on the page names `gone`.
   const gone = await invite('member')
+  const known = await personOn(owner, hub.id, 'editor', invite)
+  await expectStatus(
+    await known.client.patch(`/items/${item.id}`, {
+      version: item.version,
+      values: { [hub.title]: uniqueTitle('refusals, edited') },
+    }),
+    200,
+  )
   await expectStatus(await owner.delete(`/members/${gone.principalId}`), 204)
+  await expectStatus(await owner.delete(`/members/${known.principalId}`), 204)
 
   const page = await pageWithSession(commenter.sid)
   await page.goto(itemPath(item.id))
@@ -602,20 +612,26 @@ test('each refusal is said in words and keeps the draft', async ({
   )
   await expect(box).toContainText('x'.repeat(100))
 
-  // A mention of a removed member (422 invalid_mention).
+  // Mentions of removed members (422 invalid_mention): the one the page knows is named, the
+  // other is its short ID, never the raw ID.
   await box.click()
   await page.keyboard.press('ControlOrMeta+a')
   await page.keyboard.press('Delete')
   await page.keyboard.type('Ping ')
+  await typeMention(page, known.principalId, /Mention by ID|E2E member/)
+  await page.keyboard.type(' and ')
   await typeMention(page, gone.principalId, /Mention by ID|E2E member/)
   await commentButton(page).click()
   await expect(alert).toContainText(
     'Your comment was not posted. It mentions someone who is not an active member or agent of this workspace',
   )
-  await expect(alert).toContainText(gone.principalId)
+  await expect(alert).toContainText(known.name)
+  await expect(alert).not.toContainText(known.principalId.slice(0, 8))
+  await expect(alert).toContainText(gone.principalId.slice(0, 8))
+  await expect(alert).not.toContainText(gone.principalId)
   await expect(alert).toContainText('Remove the mention and try again.')
   await expect(box).toContainText('Ping')
-  await expect(box.locator('[data-type="mention"]')).toHaveCount(1)
+  await expect(box.locator('[data-type="mention"]')).toHaveCount(2)
 
   // Nothing was posted.
   await expect(articles).toHaveCount(0)
@@ -688,6 +704,60 @@ test('a reaction and an edit on a comment deleted meanwhile are refused in words
   ).toHaveText(/Your reaction was not saved\. The comment was deleted in the meantime\./)
   await expect(mine.filter({ hasText: `This comment was deleted by ${ownerName}.` })).toHaveCount(2)
   expect((await commentsOf(owner, item.id)).find((x) => x.id === another.id)?.reactions).toEqual([])
+})
+
+test('a comment deleted in a second browser while it is being edited closes the editor with a notice', async ({
+  as,
+  invite,
+  pageWithSession,
+}) => {
+  const owner = as('owner')
+  const hub = await buildHub(owner)
+  const item = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('edit vs delete') })
+  const commenter = await personOn(owner, hub.id, 'commenter', invite)
+  const admin = await personOn(owner, hub.id, 'hub_admin', invite)
+  await postComment(commenter.client, item.id, 'Being edited')
+
+  // The editor's page hears of the delete through the feed (follow-up 1 from #378), not a 409.
+  const page = await pageWithSession(commenter.sid)
+  const feed = recordFeed(page)
+  await page.goto(itemPath(item.id))
+  const mine = commentBy(page, commenter.name).filter({ hasText: 'Being edited' })
+  await expect(mine).toBeVisible()
+  await feed.live
+  const draft = `Kept draft ${crypto.randomUUID().slice(0, 8)}`
+  await composerOf(page).click()
+  await page.keyboard.type(draft)
+  await menuOf(mine, commenter.name).click()
+  await page.getByRole('menuitem', { name: 'Edit', exact: true }).click()
+  const editBox = commentsOn(page).getByRole('textbox', { name: 'Edit comment' })
+  await editBox.click()
+  await page.keyboard.press('ControlOrMeta+a')
+  await page.keyboard.type('Not saved in time')
+
+  const other = await pageWithSession(admin.sid)
+  await other.goto(itemPath(item.id))
+  const theirs = commentBy(other, commenter.name).filter({ hasText: 'Being edited' })
+  await menuOf(theirs, commenter.name).click()
+  await other.getByRole('menuitem', { name: 'Delete', exact: true }).click()
+  await other
+    .getByRole('dialog', { name: `Delete the comment by ${commenter.name}?` })
+    .getByRole('button', { name: 'Delete comment' })
+    .click()
+
+  await expect(editBox).toHaveCount(0, LIVE)
+  await expect(
+    commentsOn(page)
+      .getByRole('alert')
+      .filter({ hasText: 'The comment was deleted in the meantime.' }),
+  ).toHaveText(/Your change was not saved\. The comment was deleted in the meantime\./)
+  await expect(
+    commentBy(page, commenter.name).filter({
+      hasText: `This comment was deleted by ${admin.name}.`,
+    }),
+  ).toHaveCount(1)
+  await expect(commentsOn(page)).not.toContainText('Not saved in time')
+  await expect(composerOf(page)).toContainText(draft)
 })
 
 test('a post whose answer is lost is retried once, and exactly one comment exists', async ({

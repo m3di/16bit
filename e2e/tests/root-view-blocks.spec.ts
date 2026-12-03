@@ -173,3 +173,143 @@ test('removing an attribute a block uses breaks only that block', async ({ as, p
     tasks: { status: 'ok' },
   })
 })
+
+// The M6 blocks in a root view (M6-10, D101): one item's description, comments and activity,
+// drawn with the item page's components, and a rule that finds no item shown as unresolved.
+// A comment posted in the block reaches the API, and the activity block reads it again.
+test('the document, comments and activity blocks show one item, and a comment posts from the view', async ({
+  as,
+  page,
+}) => {
+  const owner = as('owner')
+  const hub = await created(
+    owner.post('/hubs', {
+      name: uniqueHubName('entry blocks'),
+      color: 'violet',
+      idPrefix: uniquePrefix(),
+    }),
+    hubListEntrySchema,
+  )
+  const attr = (body: Record<string, unknown>) =>
+    created(owner.post(`/hubs/${hub.id}/attributes`, body), attributeSchema)
+  const title = await attr({ name: 'Title', type: 'text', config: {} })
+  const notes = await attr({ name: 'Notes', type: 'rich_text', config: {} })
+  const stage = await attr({
+    name: 'Stage',
+    type: 'select',
+    indexed: true,
+    config: {
+      options: [
+        { id: 'open', label: 'Open', color: 'blue' },
+        { id: 'done', label: 'Done', color: 'green' },
+      ],
+    },
+  })
+  await expectStatus(
+    await owner.put(`/folders/${hub.id}/attributes`, {
+      version: await hubVersion(owner, hub.id),
+      attributes: [{ attributeId: title.id }, { attributeId: notes.id }, { attributeId: stage.id }],
+    }),
+    200,
+  )
+  await expectStatus(
+    await owner.patch(`/hubs/${hub.id}`, {
+      version: await hubVersion(owner, hub.id),
+      titleAttributeId: title.id,
+    }),
+    200,
+  )
+  const words = `Print the labels at night ${crypto.randomUUID().slice(0, 8)}`
+  const item = await owner.createItem(hub.id, {
+    [title.id]: uniqueTitle('task'),
+    [notes.id]: {
+      type: 'doc',
+      content: [{ type: 'paragraph', content: [{ type: 'text', text: words }] }],
+    },
+    [stage.id]: 'open',
+  })
+  const first = `First thoughts ${crypto.randomUUID().slice(0, 8)}`
+  await expectStatus(await owner.post(`/items/${item.id}/comments`, { body: first }), 201)
+
+  const fixed = { by: 'item', folderId: hub.id, itemId: item.id }
+  await expectStatus(
+    await owner.put(`/folders/${hub.id}/view`, {
+      version: 0,
+      tree: {
+        schemaVersion: 1,
+        root: {
+          id: 'page',
+          type: 'page',
+          config: { title: 'Entry blocks' },
+          children: [
+            { id: 'notes', type: 'document', config: { binding: fixed, attribute: notes.id } },
+            { id: 'talk', type: 'comments', config: { binding: fixed, limit: 5 } },
+            { id: 'log', type: 'activity', config: { binding: fixed } },
+            {
+              id: 'finished',
+              type: 'comments',
+              config: {
+                binding: {
+                  by: 'rule',
+                  folderId: hub.id,
+                  where: { attribute: stage.id, op: 'eq', value: 'done' },
+                },
+              },
+            },
+          ],
+        },
+      },
+    }),
+    200,
+  )
+
+  await page.goto(hubPath(hub.id))
+  await expect(page.getByRole('heading', { level: 1, name: 'Entry blocks' })).toBeVisible()
+  const block = (id: string) => page.locator(`[data-view-block="${id}"]`)
+  await expect(block('notes')).toHaveAttribute('data-block-state', 'ready')
+  await expect(block('notes').getByRole('heading', { level: 2, name: 'Notes' })).toBeVisible()
+  await expect(block('notes')).toContainText(words)
+  await expect(block('talk')).toHaveAttribute('data-block-state', 'ready')
+  await expect(block('talk')).toContainText(first)
+  await expect(block('log')).toHaveAttribute('data-block-state', 'ready')
+  await expect(block('log').getByRole('heading', { level: 2, name: 'Activity' })).toBeVisible()
+  await expect(block('log')).toContainText(first)
+  await expect(block('log')).toContainText('created the item')
+  await expect(block('finished')).toHaveAttribute('data-block-state', 'unresolved')
+  await expect(block('finished')).toContainText('No item matches this block.')
+  await expect(page.locator('[data-block-broken]')).toHaveCount(0)
+
+  // Post from the view: the comment shows in the block and reaches the API, and the activity
+  // block, which reads again on a comment change, lists it too.
+  const second = `Posted from the view ${crypto.randomUUID().slice(0, 8)}`
+  await block('talk').getByRole('textbox', { name: 'Add a comment' }).click()
+  await page.keyboard.type(second)
+  await block('talk').getByRole('button', { name: 'Comment', exact: true }).click()
+  await expect(block('talk')).toContainText(second)
+  await expect(block('log')).toContainText(second)
+  const listed = await owner.get(`/items/${item.id}/comments?limit=100`)
+  await expectStatus(listed, 200)
+  const { items } = (await listed.json()) as { items: { markdown: string | null }[] }
+  expect(items).toHaveLength(2)
+  expect(items[1]?.markdown).toContain(second)
+
+  // View data says the same: three blocks with their item, and the rule's with none.
+  const view = (await (await owner.get(`/folders/${hub.id}/view`)).json()) as { version: number }
+  const data = await owner.get(`/folders/${hub.id}/view/data?version=${String(view.version)}`)
+  await expectStatus(data, 200)
+  const { blocks } = (await data.json()) as {
+    blocks: Record<string, { status: string; data?: { item: unknown } }>
+  }
+  expect(blocks['notes']?.status).toBe('ok')
+  expect(blocks['talk']?.status).toBe('ok')
+  expect(blocks['log']?.status).toBe('ok')
+  expect(blocks['finished']).toMatchObject({ status: 'ok', data: { item: null } })
+
+  // At phone width the blocks stack, and nothing scrolls sideways.
+  await page.setViewportSize({ width: 390, height: 844 })
+  await expect(block('talk')).toContainText(second)
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - window.innerWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+})

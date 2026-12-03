@@ -1,4 +1,4 @@
-import type { Change, HubDescription } from '@16bit/core'
+import type { Change, Comment, HubDescription, PrincipalRef } from '@16bit/core'
 import { effectScope, nextTick, shallowRef } from 'vue'
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { ApiRequestError } from '../../api/client.ts'
@@ -565,5 +565,104 @@ describe('useRootView: follow-ups', () => {
       stop()
       expect(held).toEqual([])
     })
+  })
+})
+
+describe('useRootView: comments and activity blocks (D101)', () => {
+  const binding = { by: 'item' as const, folderId: 'b', itemId: 'i1' }
+  const entryTree = page(
+    [
+      { id: 'talk', type: 'comments', config: { binding } },
+      { id: 'log', type: 'activity', config: { binding } },
+      { id: 'changes', type: 'activity', config: { binding, include: ['revisions'] } },
+    ],
+    'Task',
+  )
+  const task = { ...item('i1', 2), folderId: 'b' }
+  const comment = (id: string, seq: number): Comment => ({
+    id,
+    itemId: 'i1',
+    hubId: 'bld',
+    seq,
+    author: 'agent-qa',
+    body: { type: 'doc', content: [{ type: 'paragraph', content: [{ type: 'text', text: id }] }] },
+    markdown: id,
+    createdAt: '2026-11-23T10:00:00.000Z',
+    reactions: [],
+  })
+  const QA = { id: 'agent-qa', name: 'qa-agent', kind: 'agent' as const }
+  const activity = { kind: 'activity' as const, item: task, entries: [], more: false }
+  const answer = () =>
+    viewData({
+      talk: {
+        status: 'ok',
+        data: {
+          kind: 'comments',
+          item: task,
+          comments: [comment('c1', 30)],
+          more: false,
+          principals: [QA],
+        },
+      },
+      log: { status: 'ok', data: { ...activity, principals: [] } },
+      changes: { status: 'ok', data: { ...activity, principals: [] } },
+    })
+
+  function entrySetup() {
+    const t = testStore()
+    const source = fakeSource([rawView('home', entryTree)])
+    source.answer(answer)
+    const named: PrincipalRef[][] = []
+    const scope = effectScope()
+    const view = scope.run(() =>
+      useRootView({
+        source,
+        store: t.store,
+        hubId: () => 'bld',
+        folderId: () => 'home',
+        description: () => description,
+        onPrincipals: (refs) => named.push([...refs]),
+        queue: createRequestQueue(),
+        timeZone: 'UTC',
+      }),
+    )
+    if (!view) throw new Error('no scope')
+    return {
+      ...t,
+      source,
+      named,
+      view,
+      stop: () => {
+        scope.stop()
+      },
+    }
+  }
+
+  it('puts a comments block’s comments in the store, and its names on the page', async () => {
+    const { store, named, stop } = entrySetup()
+    await settle()
+    expect(store.commentsOf('i1').map((c) => c.id)).toEqual(['c1'])
+    expect(named).toEqual([[QA]])
+    stop()
+  })
+
+  it('reads again the blocks that show comments when a comment on their item changes', async () => {
+    const { listeners, source, stop } = entrySetup()
+    await settle()
+    vi.advanceTimersByTime(REFRESH_INTERVAL)
+    const fire = (itemId: string) => {
+      for (const fn of listeners.comment) {
+        fn({ seq: 60, hubId: 'bld', itemId, commentId: 'c2', comment: comment('c2', 60) })
+      }
+    }
+    fire('i9')
+    await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE)
+    expect(source.requests).toHaveLength(1)
+    fire('i1')
+    await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE)
+    expect(source.requests).toHaveLength(2)
+    // The activity of changes only has nothing new to show.
+    expect(source.requests[1]?.request.blocks).toEqual(['talk', 'log'])
+    stop()
   })
 })

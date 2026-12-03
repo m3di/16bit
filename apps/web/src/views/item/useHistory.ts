@@ -1,17 +1,18 @@
 import {
   activityPageSchema,
   DEFAULT_PAGE_LIMIT,
+  type ActivityKind,
   type ActivityPage,
   type PrincipalRef,
-  type RevisionEntry,
 } from '@16bit/core'
 import { ref } from 'vue'
 import { asRequestError, getJson, type ApiRequestError, type Fetch } from '../../api/client.ts'
 import type { Load } from '../home/useDashboard.ts'
+import { entrySeq, isCommentEntry, type HistoryEntry } from './history.ts'
 
 export interface HistoryList {
   /** Newest first. */
-  entries: RevisionEntry[]
+  entries: HistoryEntry[]
   nextCursor: string | null
   /** A "Show older" request is running. */
   more: boolean
@@ -20,22 +21,23 @@ export interface HistoryList {
   refreshError: ApiRequestError | null
 }
 
-/** The revisions of an activity page, as `/revisions` gives them (it asks for nothing else). */
-function revisionsOf(page: ActivityPage): { items: RevisionEntry[]; nextCursor: string | null } {
-  const items: RevisionEntry[] = []
-  for (const entry of page.items) {
-    // A revision entry is a RevisionEntry with `kind`, which the history ignores.
-    if (entry.kind === 'revision') items.push(entry)
-  }
+/** The entries of an activity page of the kinds asked for (a revision is a RevisionEntry). */
+function entriesOf(
+  page: ActivityPage,
+  include: readonly ActivityKind[],
+): { items: HistoryEntry[]; nextCursor: string | null } {
+  const comments = include.includes('comments')
+  const items = page.items.filter((e) => e.kind === 'revision' || comments)
   return { items, nextCursor: page.nextCursor }
 }
 
 /**
  * An item's history from its activity (`GET /items/:itemId/activity?include=revisions`, D99),
- * newest first, page by page. Comments have their own section on the page, so only revisions
- * are asked for; the page's `principals` (D106) go to `onPrincipals`, so agents and removed
- * members who changed the item are named. `refresh`
- * reads the first page again after the item changed and puts the new entries on top.
+ * newest first, page by page. Comments have their own section on the item page, so only
+ * revisions are asked for there; an `activity` block (D101) passes its own `include`. The
+ * page's `principals` (D106) go to `onPrincipals`, so agents and removed members who changed
+ * the item are named. `refresh` reads the first page again after the item changed and puts the
+ * new entries on top.
  *
  * `version` is the item's version as the page shows it. `catchUp` refreshes when the history is
  * behind it, and runs after every first read too, so a change written while that read was on
@@ -47,17 +49,21 @@ export function useHistory(
   fetchFn: Fetch = (...args) => fetch(...args),
   version: () => number | null = () => null,
   onPrincipals: (refs: readonly PrincipalRef[]) => void = () => undefined,
+  include: readonly ActivityKind[] = ['revisions'],
 ) {
   const list = ref<Load<HistoryList>>({ state: 'loading' })
   const path = (cursor: string | null) => {
-    const query = new URLSearchParams({ limit: String(DEFAULT_PAGE_LIMIT), include: 'revisions' })
+    const query = new URLSearchParams({
+      limit: String(DEFAULT_PAGE_LIMIT),
+      include: include.join(','),
+    })
     if (cursor) query.set('cursor', cursor)
     return `/v1/workspaces/${encodeURIComponent(workspaceId)}/items/${encodeURIComponent(itemId)}/activity?${query.toString()}`
   }
   async function read(cursor: string | null) {
     const page = await getJson(path(cursor), activityPageSchema, fetchFn)
     onPrincipals(page.principals)
-    return revisionsOf(page)
+    return entriesOf(page, include)
   }
   let generation = 0
   let refreshing: Promise<void> | null = null
@@ -102,8 +108,8 @@ export function useHistory(
     try {
       const page = await read(data.nextCursor)
       if (gen !== generation) return
-      const known = new Set(data.entries.map((e) => e.seq))
-      data.entries.push(...page.items.filter((e) => !known.has(e.seq)))
+      const known = new Set(data.entries.map(entrySeq))
+      data.entries.push(...page.items.filter((e) => !known.has(entrySeq(e))))
       data.nextCursor = page.nextCursor
     } catch (thrown) {
       if (gen === generation) data.moreError = asRequestError(thrown)
@@ -114,7 +120,9 @@ export function useHistory(
 
   /** The newest version the history holds, or null before it is loaded. */
   function newestVersion(): number | null {
-    return list.value.state === 'ready' ? (list.value.data.entries[0]?.version ?? 0) : null
+    if (list.value.state !== 'ready') return null
+    for (const e of list.value.data.entries) if (!isCommentEntry(e)) return e.version
+    return 0
   }
 
   async function readNewer() {
@@ -126,8 +134,9 @@ export function useHistory(
       const page = await read(null)
       if (gen !== generation) return
       data.refreshError = null
-      const newest = data.entries[0]?.seq ?? 0
-      const fresh = page.items.filter((e) => e.seq > newest)
+      const first = data.entries[0]
+      const newest = first ? entrySeq(first) : 0
+      const fresh = page.items.filter((e) => entrySeq(e) > newest)
       if (fresh.length === page.items.length && page.nextCursor) {
         // More changes than one page since the last read: start again from this page. A "Show
         // older" on its way holds the old cursor and would leave a gap, so it is dropped.

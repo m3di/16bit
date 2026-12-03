@@ -228,6 +228,13 @@ The settings mockups have no tabs, dialogs, menus, type picker, or options edito
 - A mention shows the name with no `@`, as the mockup's "Tomas" does, with the link's underline though it is not a link. It reads like a link that goes nowhere; a leading `@` in `--ink3`, or no underline, would tell them apart.
 - A reaction pill's border is the mockup's `--line`, though outlined buttons use `--line2`: the glyph and the count mark the pill, and the pressed one gets `--line3`.
 
+**The M6 blocks in root views (M6-10, waiting for the maintainer).** No mockup shows a root view with them; they reuse the item page's sections:
+
+- `document`: the attribute's name as the block's heading (13px, 500, at the block's level), then RichTextView. It is read-only in a view; the text is edited on the item. No text is RichTextView's "Empty".
+- `comments`: the item page's Comments (CommentList, CommentComposer, the edit and delete menu), without the composer when the block turns it off. When older comments exist, a small outline "Show older comments" above the list reads them all.
+- `activity`: the item page's History, headed "Activity" ("History" when it shows changes only). Comments in it are CommentItems with no reactions or menu: those are the comments block's. "Show older" when there are more.
+- Every state (loading, error, not found, invalid, unresolved) keeps the block's heading and puts BlockStatus under it, as the item page's sections keep theirs. The composer's preview shows `comments` read-only.
+
 ## Layout
 
 The maintainer's rule (D85): when looks and function trade off, pick function and efficiency.

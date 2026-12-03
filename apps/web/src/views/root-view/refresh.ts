@@ -117,6 +117,14 @@ export function staleBlocks(
   return stale
 }
 
+/**
+ * Blocks whose data holds an item's comments (D101): a `comments` block, and an `activity`
+ * block that includes them. A comment change on their item makes them stale.
+ */
+export const readsComments = (block: Block): boolean =>
+  block.type === 'comments' ||
+  (block.type === 'activity' && block.config.include.includes('comments'))
+
 /** Blocks that read the date, so they move on at midnight: `$now`, a day count, a burndown. */
 export function readsToday(block: Block): boolean {
   if (block.type === 'number' && block.config.kind === 'days') return true

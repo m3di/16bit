@@ -39,7 +39,14 @@ const CommentComposer = defineAsyncComponent({
   suspensible: false,
 })
 
-const { comments, access, principals, candidates } = defineProps<{
+const {
+  comments,
+  access,
+  principals,
+  candidates,
+  headingLevel = 2,
+  hideComposer,
+} = defineProps<{
   comments: Comments
   /** What the reader may do; `null` while that is not known yet. */
   access: CommentAccess | null
@@ -47,6 +54,15 @@ const { comments, access, principals, candidates } = defineProps<{
   principals: readonly PrincipalRef[]
   /** Who the `@` picker offers (Q5). */
   candidates: readonly Actor[]
+  /** The heading's element (CommentList): deeper in a root view's sections. */
+  headingLevel?: 2 | 3 | 4
+  /** No comment box under the list: a `comments` block can turn it off (D101). */
+  hideComposer?: boolean
+}>()
+
+defineSlots<{
+  /** "Show more", above the comments, for older ones (a root view's block). */
+  more?: () => unknown
 }>()
 
 const principal = computed(() => principalLookup(principals))
@@ -72,14 +88,15 @@ async function post(body: RichDoc) {
 }
 
 const composerState = computed(() => {
-  if (!access) return null
+  if (!access || hideComposer) return null
   if (!access.comment) return 'no-permission' as const
   return posting.value ? ('saving' as const) : ('ready' as const)
 })
 
 // ---- editing in place
 
-const editing = ref<string | null>(null)
+// Kept by useComments, which closes the editor when the comment is deleted meanwhile.
+const editing = comments.editing
 const editDraft = ref<unknown>(null)
 const savingEdit = ref(false)
 const editError = ref('')
@@ -108,10 +125,9 @@ async function saveEdit(id: string, body: RichDoc) {
   const result = await comments.edit(id, body as CommentBody)
   savingEdit.value = false
   if (result.ok) await endEdit(id)
-  // Deleted meanwhile: the comment is a tombstone now, which has no body to edit in, so the
-  // editor closes and the message shows in the comments' notice (useComments sets it).
-  else if (result.error.code === 'deleted') editing.value = null
-  else editError.value = result.message
+  // Deleted meanwhile: the comment is a tombstone now, which has no body to edit in, so
+  // useComments closed the editor and put the message in the comments' notice.
+  else if (result.error.code !== 'deleted') editError.value = result.message
 }
 
 // ---- deleting
@@ -187,8 +203,12 @@ function onAction(comment: Comment, key: string) {
       :me="access?.me ?? null"
       :can-react="!!access?.react"
       :pending="comments.pending.value"
+      :heading-level="headingLevel"
       @react="(id, kind, on) => comments.react(id, kind, on)"
     >
+      <template v-if="$slots.more" #more>
+        <slot name="more" />
+      </template>
       <template #actions="{ comment }">
         <RowActionsMenu
           :label="`Actions for the comment by ${nameOf(comment.author)}`"
