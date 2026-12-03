@@ -5,12 +5,12 @@ import {
   folderSchema,
   hubDescriptionSchema,
   hubListEntrySchema,
-  itemSchema,
   type Comment,
   type HubDescription,
   type HubRole,
 } from '@16bit/core'
 import type { Locator, Page } from '@playwright/test'
+import { parseItemRead } from './support/item-responses.ts'
 import {
   expect,
   expectStatus,
@@ -129,7 +129,7 @@ async function commentsOf(client: Client, itemId: string): Promise<Comment[]> {
 async function itemValues(client: Client, itemId: string): Promise<Record<string, unknown>> {
   const res = await client.get(`/items/${itemId}`)
   await expectStatus(res, 200)
-  return itemSchema.parse(await res.json()).values
+  return parseItemRead(await res.json()).values
 }
 
 const itemPath = (id: string) => `/w/${WS}/items/${id}`
@@ -674,7 +674,7 @@ test('a reaction and an edit on a comment deleted meanwhile are refused in words
   expect((await commentsOf(owner, item.id)).find((x) => x.id === forEdit.id)?.body).toBeNull()
 
   // The reaction: a second comment, deleted after it was shown and before the page heard of it.
-  await notice.getByRole('button', { name: 'Dismiss' }).click()
+  await commentsOn(page).getByRole('button', { name: 'Dismiss' }).click()
   await expect(notice).toHaveCount(0)
   const another = await postComment(commenter.client, item.id, 'React to me')
   await page.reload()
