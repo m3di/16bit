@@ -318,9 +318,32 @@ function measureText(measure: Measure, value: MeasureValue | undefined, ctx: Con
   }
 }
 
-/** The first day of the bucket a date falls in, as the page groups rows (format.ts). */
-function bucketStart(value: string, bucket: 'day' | 'week' | 'month'): string {
-  const day = value.slice(0, 10)
+const dayFormats = new Map<string, Intl.DateTimeFormat | null>()
+
+/** The calendar day of an instant in `tz`, `YYYY-MM-DD`; `undefined` for a bad value or zone. */
+function localDay(value: string, tz: string): string | undefined {
+  const at = new Date(value)
+  if (Number.isNaN(at.getTime())) return undefined
+  let format = dayFormats.get(tz)
+  if (format === undefined) {
+    try {
+      format = new Intl.DateTimeFormat('en-CA', { timeZone: tz })
+    } catch {
+      // Known to Postgres but not to Intl, as in `instant`: the stored (UTC) day.
+      format = null
+    }
+    dayFormats.set(tz, format)
+  }
+  return format?.format(at)
+}
+
+/**
+ * The first day of the bucket a date falls in, as the page groups rows (format.ts): the day,
+ * its week (from Monday) or month. With `tz`, a date with time is first put on its calendar day
+ * in that zone (D81), as `/aggregate` buckets it; without, on its stored (UTC) day.
+ */
+export function bucketStart(value: string, bucket: 'day' | 'week' | 'month', tz?: string): string {
+  const day = (value.length > 10 && tz && localDay(value, tz)) || value.slice(0, 10)
   if (bucket === 'day') return day
   if (bucket === 'month') return `${day.slice(0, 7)}-01`
   const d = new Date(`${day}T00:00:00Z`)
@@ -329,14 +352,22 @@ function bucketStart(value: string, bucket: 'day' | 'week' | 'month'): string {
   return d.toISOString().slice(0, 10)
 }
 
-/** Whether a row falls in a group, by its value; hidden and folded groups hold no rows. */
-function inGroup(
+/**
+ * Whether a row falls in a group, by its value; hidden and folded groups hold no rows. Dates
+ * bucket as `/aggregate` keys them: by day when no bucket is set, a date with time on its day in
+ * `tz`, a calendar date on its own day.
+ */
+export function inGroup(
   item: Item,
   key: AggregateGroupKey,
   attribute: Attribute,
   bucket: 'day' | 'week' | 'month' | undefined,
+  tz: string,
 ) {
   const value = item.values[attribute.id]
+  const isDate = attribute.type === 'date'
+  const by = bucket ?? (isDate ? 'day' : undefined)
+  const zone = isDate && attribute.config.includeTime ? tz : undefined
   switch (key.kind) {
     case 'all':
       return true
@@ -344,8 +375,8 @@ function inGroup(
       return isEmpty(value)
     case 'value':
       if (Array.isArray(value)) return value.map(String).includes(String(key.value))
-      if (bucket && typeof value === 'string' && typeof key.value === 'string') {
-        return bucketStart(value, bucket) === key.value.slice(0, 10)
+      if (by && typeof value === 'string' && typeof key.value === 'string') {
+        return bucketStart(value, by, zone) === key.value.slice(0, 10)
       }
       return value === key.value
     default:
@@ -547,7 +578,9 @@ function dataBlock(block: Block, status: BlockStatus | undefined, outline: numbe
           const said = groupBy.measures.length > 0 ? groupBy.measures : [{ fn: 'count' as const }]
           const measures = said.map((m, i) => measureText(m, g.values[i], ctx)).filter(Boolean)
           const title = [groupLabel(g.key, attribute, ctx), ...measures].join(' · ')
-          const rows = data.items.filter((item) => inGroup(item, g.key, attribute, groupBy.bucket))
+          const rows = data.items.filter((item) =>
+            inGroup(item, g.key, attribute, groupBy.bucket, ctx.tz),
+          )
           lines.push(heading(outline + 1, title), ...rows.map(line), '')
         }
         lines.pop()
