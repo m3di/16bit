@@ -23,6 +23,17 @@ function editor(attribute: Attribute, value?: unknown) {
   return { input: get('input'), commits }
 }
 
+describe('FieldEditor label', () => {
+  it('shows the label, or keeps it for screen readers only with labelHidden', () => {
+    const shown = mount(FieldEditor, { attribute: text, value: 'x' }).get('label')
+    expect(shown.props['class']).not.toContain('sr-only')
+    const hidden = mount(FieldEditor, { attribute: text, value: 'x', labelHidden: true }).get(
+      'label',
+    )
+    expect(hidden.props['class']).toBe('sr-only')
+  })
+})
+
 describe('FieldEditor commits', () => {
   it('saves a typed number as a number on change', async () => {
     const { input, commits } = editor(number)

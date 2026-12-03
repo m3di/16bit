@@ -17,6 +17,7 @@ import {
   newGrantRoles,
   sourceLabel,
   titleChoices,
+  descriptionChoices,
   viewerOf,
 } from './access.ts'
 import { description, meAs, WS } from './fixtures.test-utils.ts'
@@ -56,6 +57,17 @@ describe('general settings', () => {
 
   it('offer only text attributes as the title (D50)', () => {
     expect(titleChoices(description()).map((a) => a.id)).toEqual(['title'])
+  })
+
+  it('offer only rich text attributes as the description (D101)', () => {
+    const d = description()
+    const title = d.attributes.find((a) => a.id === 'title')
+    if (!title) throw new Error('fixture')
+    const notes = { ...title, id: 'notes', name: 'Notes', type: 'rich_text' as const, config: {} }
+    expect(descriptionChoices(d)).toEqual([])
+    expect(
+      descriptionChoices({ ...d, attributes: [...d.attributes, notes] }).map((a) => a.id),
+    ).toEqual(['notes'])
   })
 
   it('say the item total counts every folder', () => {

@@ -34,7 +34,13 @@ const {
   changedBy = 'Someone else',
   refused = null,
   saving,
+  labelHidden,
 } = defineProps<{
+  /**
+   * The label is read but not shown, where a heading already names the field (the item page's
+   * Description). Text, number, date, select and rich text fields; others always show it.
+   */
+  labelHidden?: boolean
   attribute: Attribute
   value: Value
   required?: boolean
@@ -211,6 +217,7 @@ function onToggle(checked: boolean) {
     ref="richEditor"
     :value="value"
     :label="label"
+    :label-hidden="labelHidden"
     :error="shownError"
     :disabled="disabled"
     :read-only="readOnly"
@@ -232,6 +239,7 @@ function onToggle(checked: boolean) {
     v-else-if="attribute.type === 'select'"
     v-model="draft"
     :label="label"
+    :label-hidden="labelHidden"
     :options="selectOptions"
     :error="shownError"
     :hint="readOnly ? readOnlyHint : ''"
@@ -242,6 +250,7 @@ function onToggle(checked: boolean) {
     v-else
     v-model="draft"
     :label="label"
+    :label-hidden="labelHidden"
     :type="inputType"
     :error="shownError"
     :hint="readOnly ? readOnlyHint : ''"

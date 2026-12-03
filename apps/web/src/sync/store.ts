@@ -1,4 +1,4 @@
-import type { Change, Item, ItemValues } from '@16bit/core'
+import type { Change, Comment, CommentChange, Item, ItemValues } from '@16bit/core'
 import { computed, shallowReactive, type ComputedRef } from 'vue'
 import { notifyUnauthorized } from '../api/client.ts'
 import { createFeed, feedUrl, type FeedClient, type FeedHandlers, type FeedStatus } from './feed.ts'
@@ -8,6 +8,11 @@ import { createFeed, feedUrl, type FeedClient, type FeedHandlers, type FeedStatu
 // Every item that reaches it, from a read, a write response or the feed, goes through `apply`,
 // which keeps an item only if its version is newer than the one held and never brings back an
 // item that was deleted (D58).
+//
+// Comments (M6, D93, D96) sit beside items, by item, each with the workspace `seq` it is known
+// as of: a read's `seq`, a write's, or the feed change's. A copy replaces the held one only when
+// it is newer, a tombstone is final (D94), and an item's comments go with it: the feed never
+// sends `comment: null` for them, only `item: null` for the item.
 
 /** A write of the reader's own, shown before the server confirms it (D59). */
 export type PendingWrite =
@@ -21,6 +26,14 @@ export interface StoreEvents {
   hub: (hubId: string, version: number) => void
   accessLost: (hubId: string) => void
   resync: (hubId: string) => void
+  /** One comment change from the feed, after the store took it in. */
+  comment: (change: CommentChange) => void
+}
+
+/** A comment as held, with the workspace `seq` it is known as of. */
+interface HeldComment {
+  comment: Readonly<Comment>
+  asOf: number
 }
 
 type Listeners = { [K in keyof StoreEvents]: Set<StoreEvents[K]> }
@@ -51,6 +64,18 @@ export interface WorkspaceStore {
   /** Records that an item is gone; nothing brings it back (D58). */
   tombstone(id: string): void
   isDeleted(id: string): boolean
+  /**
+   * Keeps `comment`, known as of `asOf`, if it is newer than the copy held. A tombstone is never
+   * replaced by a live copy, and a deleted item takes no comments. Returns whether it was kept.
+   */
+  applyComment(comment: Comment, asOf: number): boolean
+  /**
+   * Shows the reader's own delete before the feed brings the tombstone (the delete answers 204
+   * with no body). It stays at the `seq` held, so the feed's copy replaces it.
+   */
+  markCommentDeleted(itemId: string, commentId: string, by: string | undefined, at: string): void
+  /** An item's comments, oldest first (by `seq`). */
+  commentsOf(itemId: string): readonly Readonly<Comment>[]
   pending(id: string): readonly PendingWrite[]
   addPending(id: string, write: PendingWrite): void
   /** Drops one pending write, by its mutation ID. */
@@ -73,6 +98,8 @@ export interface WorkspaceStore {
   on<K extends keyof StoreEvents>(event: K, fn: StoreEvents[K]): () => void
   /** Feeds a `changes` message in, as the feed client does; exposed for tests. */
   receive(changes: readonly Change[]): void
+  /** Feeds a `changes` message's comment changes in, after its item changes; for tests too. */
+  receiveComments(changes: readonly CommentChange[]): void
   dispose(): void
 }
 
@@ -92,7 +119,9 @@ export function createWorkspaceStore(
     hub: new Set(),
     accessLost: new Set(),
     resync: new Set(),
+    comment: new Set(),
   }
+  const comments = shallowReactive(new Map<string, ReadonlyMap<string, HeldComment>>())
 
   function apply(item: Item): boolean {
     if (deleted.has(item.id)) return false
@@ -105,6 +134,75 @@ export function createWorkspaceStore(
   function tombstone(id: string) {
     deleted.add(id)
     server.delete(id)
+    // Deleting an item deletes its comments (D94).
+    comments.delete(id)
+  }
+
+  function putComment(itemId: string, held: HeldComment) {
+    const next = new Map(comments.get(itemId))
+    next.set(held.comment.id, held)
+    comments.set(itemId, next)
+  }
+
+  function applyComment(comment: Comment, asOf: number): boolean {
+    if (deleted.has(comment.itemId)) return false
+    const held = comments.get(comment.itemId)?.get(comment.id)
+    if (held) {
+      if (held.asOf >= asOf) return false
+      if (held.comment.deletedAt !== undefined && comment.deletedAt === undefined) return false
+    }
+    putComment(comment.itemId, { comment: Object.freeze({ ...comment }), asOf })
+    return true
+  }
+
+  function markCommentDeleted(
+    itemId: string,
+    commentId: string,
+    by: string | undefined,
+    at: string,
+  ) {
+    const held = comments.get(itemId)?.get(commentId)
+    if (!held || held.comment.deletedAt !== undefined) return
+    const c = held.comment
+    putComment(itemId, {
+      comment: Object.freeze({
+        id: c.id,
+        itemId: c.itemId,
+        hubId: c.hubId,
+        seq: c.seq,
+        author: c.author,
+        createdAt: c.createdAt,
+        body: null,
+        markdown: null,
+        deletedAt: at,
+        ...(by ? { deletedBy: by } : {}),
+        reactions: [],
+      }),
+      asOf: held.asOf,
+    })
+  }
+
+  function removeComment(itemId: string, commentId: string) {
+    const held = comments.get(itemId)
+    if (!held?.has(commentId)) return
+    const next = new Map(held)
+    next.delete(commentId)
+    comments.set(itemId, next)
+  }
+
+  function commentsOf(itemId: string): readonly Readonly<Comment>[] {
+    const held = comments.get(itemId)
+    if (!held) return []
+    return [...held.values()].map((h) => h.comment).sort((a, b) => a.seq - b.seq)
+  }
+
+  function receiveComments(changes: readonly CommentChange[]) {
+    for (const change of changes) {
+      if (change.comment) applyComment(change.comment, change.seq)
+      // Not sent today (an item's comments go with it), but the contract allows it.
+      else removeComment(change.itemId, change.commentId)
+      for (const fn of listeners.comment) fn(change)
+    }
   }
 
   const pending = (id: string) => pendingWrites.get(id) ?? []
@@ -145,6 +243,7 @@ export function createWorkspaceStore(
         changes: (message) => {
           for (const hubId of message.hubIds) behind.delete(hubId)
           receive(message.changes)
+          receiveComments(message.comments ?? [])
         },
         hub: (hubId, version) => {
           for (const fn of listeners.hub) fn(hubId, version)
@@ -178,6 +277,9 @@ export function createWorkspaceStore(
     apply,
     tombstone,
     isDeleted: (id) => deleted.has(id),
+    applyComment,
+    markCommentDeleted,
+    commentsOf,
     pending,
     addPending: (id, write) => {
       setPending(id, [...pending(id), write])
@@ -227,6 +329,7 @@ export function createWorkspaceStore(
       return () => set.delete(fn)
     },
     receive,
+    receiveComments,
     dispose: () => feed?.close(),
   }
 }

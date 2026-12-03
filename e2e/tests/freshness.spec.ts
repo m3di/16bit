@@ -270,7 +270,7 @@ test('a hub admin sets "Fresh for"; stale dates are flagged and the table filter
 
   // 5. The item page flags the field and says by how much.
   await page.goto(`/w/${WS}/items/${oldItem.id}`)
-  const fields = page.getByRole('region', { name: 'Fields' })
+  const fields = page.getByRole('region', { name: 'Details', exact: true })
   await expect(fields.locator('[data-stale]')).toHaveText('Stale: older than 2 hours')
   // The history shows the value as it was written, never flagged: only the field is.
   const written = page.locator(`[data-history] [data-history-change="${checked.id}"]`)
@@ -388,7 +388,7 @@ test('"Fresh for" is set when creating a date; the flag follows the server clock
   await expect(rows.filter({ hasText: fresh })).toBeVisible()
   await expect(rows.filter({ hasText: fresh }).locator('[data-stale]')).toHaveCount(0)
   await page.goto(`/w/${WS}/items/${freshItem.id}`)
-  const fields = page.getByRole('region', { name: 'Fields' })
+  const fields = page.getByRole('region', { name: 'Details', exact: true })
   await expect(fields.getByLabel('Checked', { exact: true })).toBeVisible()
   await expect(page.locator('[data-stale]')).toHaveCount(0)
 

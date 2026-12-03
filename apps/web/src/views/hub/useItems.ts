@@ -11,6 +11,7 @@ import {
   type ItemWriteResult,
   type Change,
   type ItemValues,
+  type PrincipalRef,
   type ValueError,
 } from '@16bit/core'
 import { getCurrentScope, onScopeDispose, ref, shallowRef } from 'vue'
@@ -171,6 +172,8 @@ export interface ItemsOptions {
    * are read again, so a burst of changes costs one read (D61). In ms.
    */
   refetchDelay?: number
+  /** The principals a single-item read names (D106), for naming agents and removed members. */
+  onPrincipals?: (refs: readonly PrincipalRef[]) => void
 }
 
 /** The default wait before the rows in view are read again after a reordering change. */
@@ -798,8 +801,10 @@ export function useItems(
       seq,
       linked: links,
       linkedTruncated,
+      principals,
       ...read
     } = await getJson(path, itemReadSchema, fetchFn)
+    if (principals) options.onPrincipals?.(principals)
     const item = absorb(read)
     noteRead(read.hubId, seq)
     return { links, linkedTruncated, item }

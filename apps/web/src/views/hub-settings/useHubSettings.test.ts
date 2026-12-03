@@ -402,6 +402,24 @@ describe('the hub itself (general settings)', () => {
     expect(data().hub).toMatchObject({ color: 'red', titleAttributeId: null, version: 4 })
   })
 
+  it('sets and clears the description attribute, which the hub leaves out when none (D101)', async () => {
+    const { model, writes, data } = await setup({
+      [`PATCH ${hubPath}`]: (call) => {
+        const { descriptionAttributeId, ...rest } = call.body as Record<string, unknown>
+        return json(saved(descriptionAttributeId ? { ...rest, descriptionAttributeId } : rest))
+      },
+    })
+    const set = model.updateHub({ descriptionAttributeId: 'notes' })
+    expect(data().hub.descriptionAttributeId).toBe('notes')
+    expect((await set).ok).toBe(true)
+    await model.updateHub({ descriptionAttributeId: null })
+    expect(writes().map((w) => w.body)).toEqual([
+      { version: 2, descriptionAttributeId: 'notes' },
+      { version: 3, descriptionAttributeId: null },
+    ])
+    expect('descriptionAttributeId' in data().hub).toBe(false)
+  })
+
   it('puts the saved value back and says why when the API refuses', async () => {
     const { model, data } = await setup({
       [`PATCH ${hubPath}`]: () =>

@@ -24,7 +24,10 @@ const {
   version = null,
   changedBy = 'Someone else',
   saving,
+  labelHidden,
 } = defineProps<{
+  /** The label is read but not shown (a heading names the field). */
+  labelHidden?: boolean
   value: unknown
   label: string
   error?: string
@@ -69,6 +72,7 @@ function commit() {
   <RichTextEditor
     v-model="draft"
     :label="label"
+    :label-hidden="labelHidden"
     :error="error"
     :state="readOnly ? 'no-permission' : 'ready'"
     @blur="commit"

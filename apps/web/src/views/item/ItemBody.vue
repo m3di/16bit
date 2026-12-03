@@ -23,8 +23,10 @@ import { folderLink, itemFolder } from './item-page.ts'
 import type { BacklinkList } from './useBacklinks.ts'
 import type { HistoryList } from './useHistory.ts'
 
-// One item on its own page, after the task mockup: the trail and title, the folder's
-// attributes as editors, then details, the items that link here, and the history beside them.
+// One item on its own page, after the task mockup (Q9, D101): the trail and title, the hub's
+// description attribute as the long-form Description, then the comments (the `comments` slot).
+// Beside them, Details holds the folder's other attributes as editors and the item's own facts,
+// then the items that link here and the history.
 const {
   workspaceId,
   item,
@@ -70,11 +72,27 @@ const emit = defineEmits<{
   refreshHistory: []
 }>()
 
-const fieldsId = useId()
+defineSlots<{
+  /** The Comments section, under the description. */
+  comments?: () => unknown
+}>()
+
+const descriptionId = useId()
 const detailsId = useId()
 const title = computed(() => itemTitle(item, hub))
 const label = computed(() => displayId(hub, item))
 const folder = computed(() => itemFolder(hub, item))
+
+// The hub's description attribute (D101) shows as the Description when the item's folder has
+// it, and not again among the fields. Without one, rich text attributes stay fields.
+const description = computed(() => {
+  const id = hub.hub.descriptionAttributeId
+  if (!id) return null
+  return columns.find((c) => c.attribute.id === id && c.attribute.type === 'rich_text') ?? null
+})
+const fields = computed(() =>
+  description.value ? columns.filter((c) => c !== description.value) : columns,
+)
 
 // The page moves focus here when the Delete button it came from is gone (a refused delete).
 const readOnlyNote = useTemplateRef<HTMLElement>('readOnlyNote')
@@ -88,6 +106,13 @@ const changedBy = computed(() => nameFor(context, item.updatedBy))
 const refusedFor = (attributeId: string) => {
   const refused = refusedValue(attributeId)
   return refused ? { value: refused.value, by: nameFor(context, refused.by) } : null
+}
+
+function commitDescription(value: ItemValues[string], basedOn: number | null) {
+  if (description.value) commit(description.value.attribute.id, value, basedOn)
+}
+function dismissDescription() {
+  if (description.value) emit('dismissRefused', description.value.attribute.id)
 }
 
 function commit(attributeId: string, value: ItemValues[string], basedOn: number | null) {
@@ -159,13 +184,41 @@ function commit(attributeId: string, value: ItemValues[string], basedOn: number 
       </template>
     </FormNotice>
 
-    <section :aria-labelledby="fieldsId" class="flex max-w-[620px] flex-col gap-3">
+    <section
+      v-if="description"
+      :aria-labelledby="descriptionId"
+      class="flex max-w-[620px] flex-col gap-3"
+      data-description
+    >
+      <h2 :id="descriptionId" class="m-0 text-body font-medium">Description</h2>
+      <FieldEditor
+        :attribute="description.attribute"
+        label-hidden
+        :value="item.values[description.attribute.id]"
+        :required="description.required"
+        :error="errors[description.attribute.id]"
+        :read-only="readOnly"
+        :item-id="item.id"
+        :version="item.version"
+        :changed-by="changedBy"
+        :refused="refusedFor(description.attribute.id)"
+        :saving="savingField(description.attribute.id)"
+        @commit="commitDescription"
+        @dismiss-refused="dismissDescription"
+      />
+    </section>
+
+    <slot name="comments" />
+  </div>
+
+  <aside aria-label="Details" class="flex min-w-0 flex-[2_1_280px] flex-col gap-6">
+    <section :aria-labelledby="detailsId" class="flex flex-col gap-3" data-details>
       <div class="flex flex-wrap items-baseline justify-between gap-2">
-        <h2 :id="fieldsId" class="m-0 text-body font-medium">Fields</h2>
+        <h2 :id="detailsId" class="m-0 text-body font-medium">Details</h2>
         <p class="m-0 text-secondary text-ink3" role="status">{{ saving ? 'Saving…' : '' }}</p>
       </div>
       <FieldEditor
-        v-for="{ attribute, required } in columns"
+        v-for="{ attribute, required } in fields"
         :key="attribute.id"
         :attribute="attribute"
         :value="item.values[attribute.id]"
@@ -180,13 +233,13 @@ function commit(attributeId: string, value: ItemValues[string], basedOn: number 
         @commit="(value, basedOn) => commit(attribute.id, value, basedOn)"
         @dismiss-refused="emit('dismissRefused', attribute.id)"
       />
-      <p v-if="columns.length === 0" class="m-0 text-ink2">This folder has no fields yet.</p>
-    </section>
-  </div>
-
-  <aside aria-label="Details" class="flex min-w-0 flex-[2_1_280px] flex-col gap-6">
-    <section :aria-labelledby="detailsId" class="flex flex-col gap-2.5">
-      <h2 :id="detailsId" class="m-0 text-body font-medium">Details</h2>
+      <p v-if="fields.length === 0" class="m-0 text-ink2">
+        {{
+          description
+            ? 'This folder has no fields besides the description.'
+            : 'This folder has no fields yet.'
+        }}
+      </p>
       <dl class="m-0 grid grid-cols-[84px_minmax(0,1fr)] gap-x-3 gap-y-2">
         <dt class="text-ink3">ID</dt>
         <dd class="m-0 font-mono text-secondary">{{ label }}</dd>

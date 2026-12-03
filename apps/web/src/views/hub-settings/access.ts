@@ -41,7 +41,7 @@ export const canEditGeneral = (viewer: Subject | null, hubRole: HubRole) =>
   !!viewer && allows(can(viewer, 'hub.rename', { hubGrant: hubRole }))
 
 export const GENERAL_READ_ONLY =
-  'Only hub admins can rename this hub or change its colour and title.'
+  'Only hub admins can rename this hub or change its colour, title and description.'
 
 /** List who holds a grant (`grant.list`): the hub's hub admins, and owners and admins. */
 export const canListGrants = (viewer: Subject | null, hubRole: HubRole) =>
@@ -167,6 +167,12 @@ export function keyExpiry(value: string, now: Date = new Date()): string | null 
 export const titleChoices = (description: HubDescription): Attribute[] =>
   description.attributes
     .filter((a) => a.type === 'text')
+    .sort((a, b) => a.name.localeCompare(b.name))
+
+/** The hub's `rich_text` attributes: the only ones that may be its description (D101). */
+export const descriptionChoices = (description: HubDescription): Attribute[] =>
+  description.attributes
+    .filter((a) => a.type === 'rich_text')
     .sort((a, b) => a.name.localeCompare(b.name))
 
 const formatCount = (n: number) => new Intl.NumberFormat('en').format(n)

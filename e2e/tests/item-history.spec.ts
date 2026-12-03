@@ -113,7 +113,7 @@ test("an unreadable change says it can't be shown, with who, when and why", asyn
   const [newest, broken, create] = await api.revisions(created.id)
   if (!newest || !broken || !create) throw new Error('Expected three revisions')
 
-  await page.route(`**/items/${encodeURIComponent(created.id)}/revisions?*`, async (route) => {
+  await page.route(`**/items/${encodeURIComponent(created.id)}/activity?*`, async (route) => {
     const response = await route.fetch()
     const body = (await response.json()) as { items: Record<string, unknown>[] }
     body.items = body.items.map((entry) =>

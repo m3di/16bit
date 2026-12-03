@@ -457,6 +457,10 @@ describe('HubSettingsPage, general', () => {
     expect(html).toContain('data-opens-on')
     expect(html).toMatch(/<option value="bld" selected[^>]*>Build \(hub root\)</)
     expect(html).toMatch(/<option value="sprint-1"[^>]*>– – Sprint 1</)
+    // The description attribute (D101): only rich text attributes, none here yet.
+    expect(html).toContain('data-description-attribute')
+    expect(html).toMatch(/<option value=""[^>]*selected[^>]*>None: rich text shows as fields</)
+    expect(html).toContain('The hub has no rich text attribute yet.')
   })
 
   it('anyone else sees the values read-only, with the reason', async () => {
@@ -478,6 +482,8 @@ describe('HubSettingsPage, general', () => {
       expect(html, role).toContain('data-hub-prefix')
       expect(html, role).toContain('data-opens-on-read-only')
       expect(html, role).not.toMatch(/<select[^>]*data-opens-on/)
+      expect(html, role).toContain('data-description-read-only')
+      expect(html, role).not.toMatch(/<select[^>]*data-description-attribute/)
     }
   })
 })
