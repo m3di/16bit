@@ -5,7 +5,6 @@ import {
   hubListEntrySchema,
   type Item,
 } from '@16bit/core'
-import { Client as McpClient, StreamableHTTPClientTransport } from '@modelcontextprotocol/client'
 import type { APIResponse, Page } from '@playwright/test'
 import {
   type Client,
@@ -18,6 +17,7 @@ import {
   uniquePrefix,
   uniqueTitle,
 } from './support/roles.ts'
+import { call, connect, expectCall, mcpUrl } from './support/mcp.ts'
 
 // The M5 exit loop (issue 322): two agents work one hub over MCP with the official SDK client,
 // as an agent outside the app would. Both read the hub and its ready tasks, both claim the same
@@ -25,23 +25,7 @@ import {
 // cause, `digest` shows the task as Done, the winner releases the claim, and a person watching
 // the folder sees the new stage within two seconds, without a reload (M3's check, D57 to D60).
 //
-// `/mcp` is on the API, not behind the web dev server's `/v1` proxy, and answers only the
-// `Host` values in `MCP_ALLOWED_HOSTS`, by default the API's loopback addresses on its port.
-// Against an app running elsewhere, set `E2E_MCP_URL`.
-
-/** Where `/mcp` is: `E2E_MCP_URL`, or the API the suite starts or reuses on this machine. */
-function mcpUrl(): string {
-  const set = process.env['E2E_MCP_URL']
-  if (set) return set
-  if (process.env['E2E_BASE_URL']) {
-    throw new Error(
-      'E2E_BASE_URL points the suite at an app elsewhere, but /mcp is served by its API, not ' +
-        "through the web origin: set E2E_MCP_URL to that API's /mcp (for example " +
-        'http://127.0.0.1:3000/mcp), with a host its MCP_ALLOWED_HOSTS lists.',
-    )
-  }
-  return `http://${process.env['HOST'] ?? '127.0.0.1'}:${process.env['PORT'] ?? '3000'}/mcp`
-}
+// `/mcp` and how to reach it elsewhere: support/mcp.ts.
 
 /** How soon after a write the browser must show it. */
 const AGREE_MS = 2_000
@@ -122,46 +106,6 @@ async function buildHub(owner: Client) {
   }
 }
 
-/** An MCP client signed in with an agent key, over Streamable HTTP. */
-async function connect(url: string, secret: string): Promise<McpClient> {
-  const client = new McpClient({ name: 'e2e-mcp-exit', version: '1.0.0' })
-  const transport = new StreamableHTTPClientTransport(new URL(url), {
-    requestInit: { headers: { authorization: `Bearer ${secret}` } },
-  })
-  await client.connect(transport)
-  return client
-}
-
-interface Answer {
-  status: number | undefined
-  isError: boolean
-  body: Record<string, unknown>
-}
-
-/** One tool call: the HTTP status the route answered, and its JSON body. */
-async function call(client: McpClient, name: string, args: Record<string, unknown> = {}) {
-  const result = await client.callTool({ name, arguments: args })
-  const answer: Answer = {
-    status: (result._meta as { httpStatus?: number } | undefined)?.httpStatus,
-    isError: result.isError === true,
-    body: (result.structuredContent ?? {}) as Record<string, unknown>,
-  }
-  return answer
-}
-
-/** A call that must answer `status`; the body is in the message when it doesn't. */
-async function expectCall<T = Record<string, unknown>>(
-  client: McpClient,
-  name: string,
-  args: Record<string, unknown>,
-  status = 200,
-): Promise<T> {
-  const answer = await call(client, name, args)
-  expect(answer.status, `${name}: ${JSON.stringify(answer.body)}`).toBe(status)
-  expect(answer.isError).toBe(status >= 400)
-  return answer.body as T
-}
-
 /** Resolves once the page's feed has answered its first subscribe, so it is live. */
 function feedLive(page: Page): Promise<void> {
   return new Promise((resolve) => {
@@ -218,8 +162,8 @@ test('two agents race for a task over MCP, the winner moves it, and the browser 
     if (frame === page.mainFrame()) reloaded = true
   })
 
-  const a = await connect(url, keyA.secret)
-  const b = await connect(url, keyB.secret)
+  const a = await connect(url, keyA.secret, 'e2e-mcp-exit')
+  const b = await connect(url, keyB.secret, 'e2e-mcp-exit')
   try {
     // 1. describe_hub: the hub, its attributes by ID, the claim pair among them.
     for (const agent of [a, b]) {

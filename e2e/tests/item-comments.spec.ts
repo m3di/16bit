@@ -1,15 +1,24 @@
+import { attributeSchema, folderSchema, hubListEntrySchema } from '@16bit/core'
+import type { Page } from '@playwright/test'
 import {
-  attributeSchema,
-  commentPageSchema,
-  commentWriteResultSchema,
-  folderSchema,
-  hubDescriptionSchema,
-  hubListEntrySchema,
-  type Comment,
-  type HubDescription,
-  type HubRole,
-} from '@16bit/core'
-import type { Locator, Page } from '@playwright/test'
+  anyMenu,
+  commentBy,
+  commentButton,
+  commentsOf,
+  commentsOn,
+  composerOf,
+  descriptionOf,
+  describeHub,
+  detailsOf,
+  doc,
+  itemPath,
+  LIVE,
+  menuOf,
+  personOn,
+  postComment,
+  recordFeed,
+  typeMention,
+} from './support/comments.ts'
 import { parseItemRead } from './support/item-responses.ts'
 import {
   expect,
@@ -21,7 +30,6 @@ import {
   uniqueTitle,
   WS,
   type Client,
-  type Invited,
 } from './support/roles.ts'
 
 // The item page as the task mockup, with comments (M6-08, BLD-46, PR 378): the hub's Description
@@ -31,12 +39,10 @@ import {
 //
 // Every test builds its own hub, and every browser is someone invited for the test with a grant
 // there: the feed allows 10 sockets per session (#171), and the rest of the suite shares the
-// seeded owner's. The owner, a hub admin of every hub, writes through the API. The full M6
-// handoff journey is M6-13's.
+// seeded owner's. The owner, a hub admin of every hub, writes through the API. The M6 exit
+// journey, the agent handoff included, is m6-exit.spec.ts (M6-13).
 
 const PHONE = { width: 390, height: 844 }
-/** M3's live check: a change shows up in another browser within 2 s. */
-const LIVE = { timeout: 2_000 }
 
 interface Hub {
   id: string
@@ -49,12 +55,6 @@ interface Hub {
   spec: string
   /** Number, a field. */
   size: string
-}
-
-async function describeHub(client: Client, hubId: string): Promise<HubDescription> {
-  const res = await client.get(`/hubs/${hubId}`)
-  await expectStatus(res, 200)
-  return hubDescriptionSchema.parse(await res.json())
 }
 
 /** A hub with Title, Notes (rich text), Spec (rich text) and Size, all on its root folder. */
@@ -93,81 +93,14 @@ async function buildHub(owner: Client, { description = true } = {}): Promise<Hub
   return { id: hub.id, name: hub.name, title, notes, spec, size }
 }
 
-async function grant(owner: Client, hubId: string, principalId: string, hubRole: HubRole) {
-  await expectStatus(await owner.put(`/hubs/${hubId}/grants/${principalId}`, { hubRole }), 200)
-}
-
-/** Someone new with `hubRole` on the hub. */
-async function personOn(
-  owner: Client,
-  hubId: string,
-  hubRole: HubRole,
-  invite: (role: 'member') => Promise<Invited>,
-): Promise<Invited> {
-  const person = await invite('member')
-  await grant(owner, hubId, person.principalId, hubRole)
-  return person
-}
-
-const doc = (text: string) => ({
-  type: 'doc',
-  content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
-})
-
-async function postComment(client: Client, itemId: string, body: string): Promise<Comment> {
-  const res = await client.post(`/items/${itemId}/comments`, { body })
-  await expectStatus(res, 201)
-  return commentWriteResultSchema.parse(await res.json()).comment
-}
-
-async function commentsOf(client: Client, itemId: string): Promise<Comment[]> {
-  const res = await client.get(`/items/${itemId}/comments?limit=100`)
-  await expectStatus(res, 200)
-  return commentPageSchema.parse(await res.json()).items
-}
-
 async function itemValues(client: Client, itemId: string): Promise<Record<string, unknown>> {
   const res = await client.get(`/items/${itemId}`)
   await expectStatus(res, 200)
   return parseItemRead(await res.json()).values
 }
 
-const itemPath = (id: string) => `/w/${WS}/items/${id}`
 const settingsPath = (hubId: string, section: string) =>
   `/w/${WS}/hubs/${hubId}/settings/${section}`
-
-const descriptionOf = (page: Page) => page.getByRole('region', { name: 'Description' })
-const commentsOn = (page: Page) => page.getByRole('region', { name: 'Comments', exact: true })
-const detailsOf = (page: Page) => page.getByRole('complementary', { name: 'Details' })
-const composerOf = (page: Page) => commentsOn(page).getByRole('textbox', { name: 'Add a comment' })
-const commentButton = (page: Page) =>
-  commentsOn(page).getByRole('button', { name: 'Comment', exact: true })
-const commentBy = (page: Page, name: string) =>
-  commentsOn(page).getByRole('article', { name: `Comment by ${name}` })
-const menuOf = (comment: Locator, name: string) =>
-  comment.getByRole('button', { name: `Actions for the comment by ${name}` })
-const anyMenu = (scope: Locator) => scope.getByRole('button', { name: /^Actions for the comment/ })
-
-/**
- * The frames the page's feed receives. `live` resolves once it has answered its first
- * subscribe, so the page is live.
- */
-function recordFeed(page: Page): { live: Promise<void>; frames: string[] } {
-  const frames: string[] = []
-  let markLive: () => void = () => undefined
-  const live = new Promise<void>((resolve) => {
-    markLive = resolve
-  })
-  page.on('websocket', (ws) => {
-    if (!ws.url().endsWith('/feed')) return
-    ws.on('framereceived', (frame) => {
-      const payload = String(frame.payload)
-      frames.push(payload)
-      if (payload.includes('"type":"changes"')) markLive()
-    })
-  })
-  return { live, frames }
-}
 
 /**
  * The page's feed through a route that can hold back what the server sends, so a write the
@@ -194,17 +127,6 @@ async function holdableFeed(page: Page) {
       held = true
     },
   }
-}
-
-/** Types `@query` where the caret is, and picks the one option offered with Enter. */
-async function typeMention(page: Page, query: string, option: string | RegExp) {
-  await page.keyboard.type(`@${query}`)
-  const options = commentsOn(page)
-    .getByRole('listbox', { name: 'Mention in Add a comment' })
-    .getByRole('option')
-  await expect(options).toHaveCount(1)
-  await expect(options).toContainText(option)
-  await page.keyboard.press('Enter')
 }
 
 /** No sideways scroll. */
