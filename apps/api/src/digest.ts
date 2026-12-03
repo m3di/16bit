@@ -55,8 +55,9 @@ import { readViewData, type ViewDataOptions } from './view-data.ts'
 //
 // Actors are their principal IDs, never names: the digest answers agents, who never read the
 // member list (ROLES.md, D80). Comment and activity lines are the exception: their view data
-// names the principals in them (D106), and each line starts with that name. Every name or label a hub admin wrote (attribute, option, block
-// label, empty text) passes `label`, so none can break a line or start Markdown structure; text
+// names the principals in them (D106), and each line starts with that name. Every name or label
+// a hub admin wrote (attribute, option, block label, empty text) passes `label`, so none can
+// break a line or start Markdown structure; text
 // blocks keep their lines, each with a leading marker escaped. Each block is one chunk; past
 // `MAX_DIGEST_BYTES` of UTF-8 the digest ends after the last whole chunk that fits, with
 // `truncated` and a last line saying so.
@@ -394,33 +395,68 @@ function statusLine(block: Block, status: BlockStatus | undefined): string {
 const heading = (level: number, text: string) => `${'#'.repeat(level)} ${oneLine(text)}`
 
 /**
+ * The longest start of `text` within `maxBytes` of UTF-8, never ending inside a surrogate pair.
+ * `maxBytes` characters are at least `maxBytes` bytes, so only that much is searched.
+ */
+function cutToBytes(text: string, maxBytes: number): string {
+  if (maxBytes <= 0) return ''
+  let lo = 0
+  let hi = Math.min(text.length, maxBytes)
+  while (lo < hi) {
+    const mid = Math.ceil((lo + hi) / 2)
+    if (utf8ByteLength(text.slice(0, mid)) <= maxBytes) lo = mid
+    else hi = mid - 1
+  }
+  const code = text.charCodeAt(lo - 1)
+  return text.slice(0, code >= 0xd800 && code <= 0xdbff ? lo - 1 : lo)
+}
+
+/** A fence line, at any indent: a code block in a list item is indented. */
+const FENCE = /^(\s*)(`{3,})\s*$/
+
+interface Fence {
+  indent: string
+  marker: string
+}
+
+/**
  * `markdown` cut after its last whole line within `maxBytes` of UTF-8, with a last line saying
- * so; a code fence the cut leaves open is closed. A first line longer than that is cut inside.
+ * so; a code fence the cut leaves open is closed at its opener's indent. A first line longer
+ * than that is cut inside. Linear in the input.
  */
 export function cutMarkdown(markdown: string, maxBytes: number = MAX_DIGEST_DOCUMENT_BYTES) {
   if (utf8ByteLength(markdown) <= maxBytes) return markdown
   const tail = `… (cut at ${String(maxBytes / 1024)} KiB)`
-  const lines: string[] = []
-  let fence: string | null = null
-  // Room for the closing fence and the tail after what is kept.
-  const fits = (extra: string, open: string | null) =>
-    utf8ByteLength([...lines, extra, ...(open ? [open] : []), tail].join('\n')) <= maxBytes
+  const tailBytes = utf8ByteLength(tail)
+  const kept: string[] = []
+  // Bytes of the kept lines, each with the line break after it.
+  let used = 0
+  let fence: Fence | null = null
+  const closing = (f: Fence | null) => (f ? `${f.indent}${f.marker}` : null)
+  const closingBytes = (f: Fence | null) => (f ? utf8ByteLength(closing(f) ?? '') + 1 : 0)
   for (const line of markdown.split('\n')) {
-    const marker = /^(`{3,})/.exec(line)?.[1]
-    const next: string | null =
-      marker === undefined ? fence : fence === null ? marker : line === fence ? null : fence
-    if (!fits(line, next)) {
-      if (lines.length === 0) {
-        let cut = line
-        while (cut.length > 0 && !fits(`${cut}…`, null)) cut = cut.slice(0, -1)
-        if (cut.length > 0) lines.push(`${cut}…`)
+    const match = FENCE.exec(line)
+    let next: Fence | null = fence
+    if (match) {
+      const indent = match[1] ?? ''
+      const marker = match[2] ?? ''
+      if (fence === null) next = { indent, marker }
+      else if (marker.length >= fence.marker.length) next = null
+    }
+    const size = utf8ByteLength(line) + 1
+    if (used + size + closingBytes(next) + tailBytes > maxBytes) {
+      if (kept.length === 0) {
+        const cut = cutToBytes(line, maxBytes - tailBytes - 1 - utf8ByteLength('…'))
+        if (cut.length > 0) kept.push(`${cut}…`)
       }
       break
     }
-    lines.push(line)
+    kept.push(line)
+    used += size
     fence = next
   }
-  return [...lines, ...(fence ? [fence] : []), tail].join('\n')
+  const close = closing(fence)
+  return [...kept, ...(close === null ? [] : [close]), tail].join('\n')
 }
 
 /**

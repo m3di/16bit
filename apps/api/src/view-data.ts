@@ -452,12 +452,17 @@ async function blockData(run: Run, block: Block): Promise<BlockData> {
     case 'activity': {
       const item = run.items.get(block.id) ?? null
       if (!item) return { kind: 'activity', item, entries: [], more: false, principals: [] }
-      // The activity route's first page, in this snapshot (activity.ts).
-      await beforeStatement(run)
-      const page = await itemActivity(run.trx, run.workspaceId, run.me, item.id, {
-        limit: block.config.limit,
-        include: block.config.include,
-      })
+      // The activity route's first page, in this snapshot (activity.ts). The item is the one the
+      // binding resolved under row-level security, in the view's hub, so it isn't read again;
+      // each statement gets what is left of the deadline.
+      const page = await itemActivity(
+        run.trx,
+        run.workspaceId,
+        run.me,
+        item.id,
+        { limit: block.config.limit, include: block.config.include },
+        { item, before: () => beforeStatement(run) },
+      )
       spend(run, 1 + page.items.length)
       return {
         kind: 'activity',

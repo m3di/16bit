@@ -506,6 +506,25 @@ describe('the M6 blocks in view data and the digest (D101)', () => {
     expect(statuses[19]).toEqual({ status: 'error', error: 'item_cap' })
   }, 60_000)
 
+  it('renders the empty cases in a golden digest', async () => {
+    const quiet = await newItem({ title: 'Quiet' })
+    const put = await putView(
+      page(
+        { id: 'talk', type: 'comments', config: { binding: fixed(quiet.id) } },
+        {
+          id: 'said',
+          type: 'activity',
+          config: { binding: fixed(quiet.id), include: ['comments'] },
+        },
+        { id: 'doc', type: 'document', config: { binding: fixed(quiet.id), attribute: 'desc' } },
+      ),
+    )
+    expect(put.statusCode, put.body).toBe(200)
+    expect(await digestOf('vw')).toBe(
+      ['# Task', '', 'No comments yet.', '', 'No activity yet.', '', 'Empty.', ''].join('\n'),
+    )
+  })
+
   it('counts comments toward the cap too', async () => {
     const capped = buildApp({ db: appDb, viewDataMaxItems: 4 })
     try {
@@ -549,6 +568,42 @@ describe('cutMarkdown (D101: a document is cut to 2 KiB)', () => {
     expect(cut.endsWith('… (cut at 0.0625 KiB)')).toBe(true)
     expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(64)
     expect(cut.startsWith('éé')).toBe(true)
+  })
+
+  it('cuts a 60,000-character first line in linear time, within 2 KiB', () => {
+    const line = 'x'.repeat(60_000)
+    const started = performance.now()
+    const cut = cutMarkdown(line)
+    expect(performance.now() - started).toBeLessThan(50)
+    expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(2048)
+    expect(Buffer.byteLength(cut)).toBeGreaterThan(2000)
+    // Many short lines are linear too.
+    const many = Array.from({ length: 60_000 }, () => 'y').join('\n')
+    const at = performance.now()
+    expect(Buffer.byteLength(cutMarkdown(many))).toBeLessThanOrEqual(2048)
+    expect(performance.now() - at).toBeLessThan(200)
+  })
+
+  it('never splits a surrogate pair', () => {
+    const cut = cutMarkdown('😀'.repeat(100), 64)
+    const kept = cut.split('\n')[0] ?? ''
+    expect(kept.endsWith('😀…')).toBe(true)
+    expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(64)
+    expect(Buffer.from(cut).toString()).toBe(cut)
+  })
+
+  it('closes an indented fence in a list item at its indent', () => {
+    const code = Array.from({ length: 200 }, (_, i) => `  code line ${String(i)}`)
+    const markdown = ['- Steps', '', '  ```', ...code, '  ```', '', 'After.'].join('\n')
+    const cut = cutMarkdown(markdown, 1024)
+    const lines = cut.split('\n')
+    expect(lines.at(-1)).toBe('… (cut at 1 KiB)')
+    expect(lines.at(-2)).toBe('  ```')
+    expect(lines.slice(0, 3)).toEqual(['- Steps', '', '  ```'])
+    expect(Buffer.byteLength(cut)).toBeLessThanOrEqual(1024)
+    // A fence closed before the cut is not closed again.
+    const closed = cutMarkdown(['  ```', 'a', '  ```', ...code].join('\n'), 256)
+    expect(closed.split('\n').filter((l) => l.trim() === '```')).toHaveLength(2)
   })
 })
 
