@@ -45,6 +45,11 @@ export interface ViewHost {
   /** The reader's principal ID in this workspace, for `$me` presets. */
   me: () => string | null
   /**
+   * The zone the view data was asked in (D81), so rows group as the server's groups do;
+   * `undefined` is UTC. Without it, the reader's browser zone, as view data asks by default.
+   */
+  timeZone?: () => string | undefined
+  /**
    * Comment writes and "Show more" for `comments` and `activity` blocks. Without it (the
    * composer's preview) they show their data read-only.
    */

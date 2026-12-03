@@ -191,9 +191,31 @@ export function measureText(
 
 export type DateBucket = 'day' | 'week' | 'month'
 
-/** The first day of the bucket a date falls in: the day, its week (from Monday) or month. */
-export function bucketStart(value: string, bucket: DateBucket): string {
-  const day = value.slice(0, 10)
+const dayFormats = new Map<string, Intl.DateTimeFormat>()
+
+/** The calendar day of an instant in `timeZone`, `YYYY-MM-DD`; `undefined` if either is bad. */
+function localDay(value: string, timeZone: string): string | undefined {
+  const at = new Date(value)
+  if (Number.isNaN(at.getTime())) return undefined
+  let f = dayFormats.get(timeZone)
+  if (!f) {
+    try {
+      f = new Intl.DateTimeFormat('en-CA', { timeZone })
+    } catch {
+      return undefined
+    }
+    dayFormats.set(timeZone, f)
+  }
+  return f.format(at)
+}
+
+/**
+ * The first day of the bucket a date falls in: the day, its week (from Monday) or month. With
+ * `timeZone`, a date with time is first put on its calendar day in that zone (D81), as
+ * `/aggregate` buckets it; without, and for a calendar date, on its stored (UTC) day.
+ */
+export function bucketStart(value: string, bucket: DateBucket, timeZone?: string): string {
+  const day = (value.length > 10 && timeZone && localDay(value, timeZone)) || value.slice(0, 10)
   if (bucket === 'day') return day
   if (bucket === 'month') return `${day.slice(0, 7)}-01`
   const d = new Date(`${day}T00:00:00Z`)
@@ -208,6 +230,7 @@ function inGroup(
   key: AggregateGroupKey,
   attribute: Attribute,
   bucket: DateBucket | undefined,
+  timeZone: string | undefined,
 ) {
   const value = item.values[attribute.id]
   switch (key.kind) {
@@ -218,7 +241,7 @@ function inGroup(
     case 'value':
       if (Array.isArray(value)) return value.map(String).includes(String(key.value))
       if (bucket && typeof value === 'string' && typeof key.value === 'string') {
-        return bucketStart(value, bucket) === key.value.slice(0, 10)
+        return bucketStart(value, bucket, timeZone) === key.value.slice(0, 10)
       }
       return value === key.value
     default:
@@ -231,13 +254,16 @@ function inGroup(
  * A list's groups: the server's groups (in its order, with their measures) holding the rows of
  * each, as the rows' values say. A multi-valued attribute puts a row in each of its groups
  * (D80). Hidden (`no_access`) and folded (`other`) groups get no rows, since a row's value does
- * not name them; they show their measures. Timestamps bucket by their UTC day.
+ * not name them; they show their measures. Dates bucket as `/aggregate` does: by day when no
+ * bucket is set, a date with time on its day in the reader's zone, a calendar date on its own.
  */
 export function listGroups(options: {
   items: readonly Item[]
   groups: readonly AggregateGroup[] | undefined
   attribute: Attribute | undefined
   bucket?: DateBucket | undefined
+  /** The zone the view data was asked in (D81); `undefined` is UTC. */
+  timeZone?: string | undefined
   measures: readonly Measure[]
   description: HubDescription | null
   names: Names
@@ -249,11 +275,14 @@ export function listGroups(options: {
   if (!groups || !attribute) {
     return [{ id: 'all', label: '', rows: items.map(row), more: options.more }]
   }
+  const isDate = attribute.type === 'date'
+  const bucket = options.bucket ?? (isDate ? 'day' : undefined)
+  const zone = isDate && attribute.config.includeTime ? options.timeZone : undefined
   return groups.map((g, i) => ({
     id: g.key.kind === 'value' ? `v:${String(g.key.value)}` : `${g.key.kind}:${String(i)}`,
     label: groupLabel(g.key, attribute, names),
     measures: measures.map((m, j) => measureText(m, g.values[j], description)).filter(Boolean),
-    rows: items.filter((item) => inGroup(item, g.key, attribute, options.bucket)).map(row),
+    rows: items.filter((item) => inGroup(item, g.key, attribute, bucket, zone)).map(row),
   }))
 }
 

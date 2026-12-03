@@ -453,6 +453,8 @@ export function useRootView(options: RootViewOptions) {
      * the view instead of reading the folder's items alongside it.
      */
     knownStored: (folderId: string) => stored.has(folderId),
+    /** The zone view data is asked in (D81); `undefined` is UTC. */
+    timeZone,
     retry,
     reload: () => {
       const id = options.folderId()
