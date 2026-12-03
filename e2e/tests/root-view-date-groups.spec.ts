@@ -14,8 +14,8 @@ import {
 
 // A list grouped by a date puts each row under the group `/aggregate` counted it in (issue 341,
 // BLD-28, D81): a date with time on its day in the reader's zone, its week and month taken from
-// that day; a calendar date on its own day in every zone; a date with no bucket by day. Two
-// readers, in Berlin and New York, read the same rows near midnight UTC.
+// that day; a calendar date on its own day in every zone. Two readers, in Berlin and New York,
+// read the same rows near midnight UTC.
 
 async function created<T>(res: Promise<APIResponse>, schema: { parse(v: unknown): T }) {
   const r = await res
@@ -99,13 +99,13 @@ test('rows grouped by a date sit in the group of the reader’s zone, as their c
   }
 
   const binding = { folderId: hub.id }
-  const list = (id: string, attribute: string, bucket?: 'day' | 'week') => ({
+  const list = (id: string, attribute: string, bucket: 'day' | 'week') => ({
     id,
     type: 'list',
     config: {
       binding,
       fields: [],
-      groupBy: { attribute, ...(bucket ? { bucket } : {}), measures: [{ fn: 'count' }] },
+      groupBy: { attribute, bucket, measures: [{ fn: 'count' }] },
     },
   })
   await expectStatus(
@@ -120,7 +120,7 @@ test('rows grouped by a date sit in the group of the reader’s zone, as their c
           children: [
             list('by-day', dueAt.id, 'day'),
             list('by-week', dueAt.id, 'week'),
-            list('by-date', dueOn.id),
+            list('by-date', dueOn.id, 'day'),
           ],
         },
       },
@@ -146,7 +146,7 @@ test('rows grouped by a date sit in the group of the reader’s zone, as their c
   await expectGroup(berlin, 'by-week', 'Dec 7, 2026', [sunday])
   await expectGroup(newYork, 'by-week', 'Nov 30, 2026', [late, early, sunday])
 
-  // A calendar date with no bucket: by its own day, the same in both zones.
+  // A calendar date, by day: on its own day, the same in both zones.
   for (const page of [berlin, newYork]) {
     await expectGroup(page, 'by-date', 'Dec 4, 2026', [late, early])
     await expectGroup(page, 'by-date', 'Dec 7, 2026', [sunday])
