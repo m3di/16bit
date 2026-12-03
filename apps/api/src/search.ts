@@ -7,11 +7,18 @@ import { workspaceSeq } from './db/scope.ts'
 import { decodeCursor, encodeCursor, HttpError, sqlState } from './http.ts'
 import { toItem } from './mappers.ts'
 
-// Basic search (D70, #210): `GET /hubs/:hubId/search`. Items of the hub, in every folder, whose
-// title or any other `text` attribute contains `q`, ignoring case. Ranked title matches first,
-// then newest update, then item ID, all descending, so one row comparison continues a page.
-// No index (D70): a hub at D75's size is a few thousand rows, read through `item_hub_item_key`
-// (0017); search-budget.test.ts holds the timing at 2,000 items.
+// Search (D70, #210; D102, M6-07): `GET /hubs/:hubId/search`. Items of the hub, in every folder,
+// where `q` is found, ignoring case, in:
+// - the title or any other `text` attribute;
+// - any `rich_text` attribute, in its text nodes joined in document order with `''`, so a phrase
+//   across a bold mark matches. The join can't see block boundaries, so the end of one paragraph
+//   runs into the next and can give a false match (accepted, Q10);
+// - the `body_text` of one of the item's comments that isn't deleted, read under the caller's
+//   row-level security. A comment match is not a title match.
+// Ranked title matches first, then newest update, then item ID, all descending, so one row
+// comparison continues a page. No index (D70, D102): a hub at D75's size is a few thousand rows,
+// read through `item_hub_item_key` (0017), and its comments once, as a hashed set of item IDs;
+// search-budget.test.ts holds the timing at 2,000 items with 20,000 comments.
 
 /**
  * Statement timeout of one search, answered as 503 `timeout`. The scan reads every item of the
@@ -66,16 +73,16 @@ export async function searchHub(
     .where('id', '=', hubId)
     .where('parent_id', 'is', null)
     .executeTakeFirst()
-  const textAttributes = await trx
+  const attributes = await trx
     .selectFrom('attribute')
-    .select('id')
+    .select(['id', 'type'])
     .where('workspace_id', '=', workspaceId)
     .where('hub_id', '=', hubId)
-    .where('type', '=', 'text')
+    .where('type', 'in', ['text', 'rich_text'])
     .execute()
   const seq = await workspaceSeq(trx, workspaceId)
-  const textIds = textAttributes.map((a) => a.id)
-  if (textIds.length === 0) return { items: [], nextCursor: null, seq }
+  const textIds = attributes.filter((a) => a.type === 'text').map((a) => a.id)
+  const richIds = attributes.filter((a) => a.type === 'rich_text').map((a) => a.id)
 
   const pattern = `%${escapeLike(query.q)}%`
   // `checkHub` has answered 404 for a missing hub or a subfolder, so `hub` is the hub row.
@@ -98,9 +105,28 @@ export async function searchHub(
       FROM item i
       WHERE i.workspace_id = ${workspaceId}
         AND i.hub_id = ${hubId}
-        AND EXISTS (
-          SELECT 1 FROM unnest(${textIds}::text[]) AS a(id)
-          WHERE (i.values ->> a.id) ILIKE ${pattern}
+        AND (
+          EXISTS (
+            SELECT 1 FROM unnest(${textIds}::text[]) AS a(id)
+            WHERE (i.values ->> a.id) ILIKE ${pattern}
+          )
+          OR EXISTS (
+            SELECT 1 FROM unnest(${richIds}::text[]) AS a(id)
+            WHERE jsonb_typeof(i.values -> a.id) = 'object'
+              AND (
+                SELECT string_agg(t.node #>> '{}', '' ORDER BY t.n)
+                FROM jsonb_path_query(i.values -> a.id, 'strict $.**.text')
+                  WITH ORDINALITY AS t(node, n)
+              ) ILIKE ${pattern}
+          )
+          -- Uncorrelated, so Postgres reads the hub's live comments once into a hashed set.
+          OR i.id IN (
+            SELECT c.item_id FROM comment c
+            WHERE c.workspace_id = ${workspaceId}
+              AND c.hub_id = ${hubId}
+              AND c.deleted_at IS NULL
+              AND c.body_text ILIKE ${pattern}
+          )
         )
     ) q
     WHERE ${

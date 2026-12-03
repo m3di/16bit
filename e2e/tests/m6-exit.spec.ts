@@ -46,7 +46,7 @@ import {
 // - MCP: two agent keys hand a task over through comments. A mentions B; B finds it with
 //   `list_mentions`, replies mentioning A and claims the task; A finds the reply; `get_activity`
 //   shows both comments and the claim in order; a person's browser shows B's reply live. Search
-//   over comments is M6-07 (BLD-45), pinned with `test.fail()` in its own test until it lands.
+//   finds the task by a word from a comment (M6-07, BLD-45, D102), in its own test.
 //
 // The finer comment cases (Seen, taking a reaction back, deleting, each refusal, retries) are in
 // item-comments.spec.ts; who may do what is in roles/comments.spec.ts.
@@ -381,9 +381,7 @@ test('two agents hand a task over through comments and mentions over MCP, and th
 })
 
 test('search finds a task by a word from an agent’s comment', async ({ as, agentKey }) => {
-  // Pinned until M6-07 (BLD-45, "Search over rich text and comments") lands: search matches
-  // titles and text attributes only. The PR that lands M6-07 removes this line.
-  test.fail(true, 'M6-07 (BLD-45): search does not match comments yet')
+  // Search over comments (M6-07, BLD-45, D102).
   const url = mcpUrl()
   const owner = as('owner')
   const hub = await buildHub(owner)
@@ -402,11 +400,66 @@ test('search finds a task by a word from an agent’s comment', async ({ as, age
     // The search tool works, by title.
     const byTitle = searchResultSchema.parse(await expectCall(agent, 'search', { q: title }))
     expect(byTitle.items.map((i) => i.id)).toEqual([task.id])
-    // And by the comment's word. The count goes in the CI log, so the expected failure is
-    // seen to be this one.
+    // And by the comment's word.
     const byComment = searchResultSchema.parse(await expectCall(agent, 'search', { q: word }))
-    console.log(`[m6-exit] search by a comment's word found ${String(byComment.items.length)}`)
     expect(byComment.items.map((i) => i.id)).toEqual([task.id])
+  } finally {
+    await agent.close()
+  }
+})
+
+test('search finds a phrase across a bold mark in the brief, ranks title matches first, and drops a deleted comment', async ({
+  as,
+  agentKey,
+}) => {
+  // M6-07 (BLD-45, D102, Q10): QA's cases over MCP.
+  const url = mcpUrl()
+  const owner = as('owner')
+  const hub = await buildHub(owner)
+  const word = `zq${crypto.randomUUID().replaceAll('-', '').slice(0, 10)}`
+  // The brief splits the phrase across a bold mark: "the **courier** <word> drop".
+  const briefed = await owner.createItem(hub.id, {
+    [hub.title]: uniqueTitle('brief task'),
+    [hub.description]: {
+      type: 'doc',
+      content: [
+        {
+          type: 'paragraph',
+          content: [
+            { type: 'text', text: 'the ' },
+            { type: 'text', text: 'courier', marks: [{ type: 'bold' }] },
+            { type: 'text', text: ` ${word} drop` },
+          ],
+        },
+      ],
+    },
+  })
+  // Both created after the brief's task, so newer; a title match still ranks first.
+  const titled = await owner.createItem(hub.id, { [hub.title]: `Courier ${word} title` })
+  const commented = await owner.createItem(hub.id, { [hub.title]: uniqueTitle('quiet task') })
+  const key = await agentKey({ hubId: hub.id, hubRole: 'commenter' })
+  const agent = await connect(url, key.secret, 'e2e-m6-exit-search-rich')
+  try {
+    const search = async (q: string) =>
+      searchResultSchema.parse(await expectCall(agent, 'search', { q })).items.map((i) => i.id)
+    expect(await search(`COURIER ${word} DROP`)).toEqual([briefed.id])
+    // Mark names are not text.
+    expect(await search(`bold ${word}`)).toEqual([])
+
+    const posted = commentWriteResultSchema.parse(
+      await expectCall(
+        agent,
+        'add_comment',
+        { itemId: commented.id, body: `the courier ${word} again` },
+        201,
+      ),
+    )
+    // The title match first, then the newer comment match, then the brief's.
+    expect(await search(`courier ${word}`)).toEqual([titled.id, commented.id, briefed.id])
+
+    // A deleted comment no longer matches.
+    await expectCall(agent, 'delete_comment', { commentId: posted.comment.id }, 204)
+    expect(await search(`courier ${word}`)).toEqual([titled.id, briefed.id])
   } finally {
     await agent.close()
   }

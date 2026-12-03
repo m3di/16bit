@@ -7,7 +7,7 @@ import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { sessionCookie } from './db/test-session.ts'
 
-// Basic search (D70, #210): `GET /hubs/:hubId/search`, under row-level security.
+// Search (D70, #210; D102, M6-07): `GET /hubs/:hubId/search`, under row-level security.
 
 let db: Kysely<Database>
 let appDb: Kysely<Database>
@@ -187,9 +187,9 @@ describe('search (D70)', () => {
 
   it('ranks title matches first, then the newest, across folders, ignoring case', async () => {
     const result = await found('q=parcel')
-    // c and a match on the title (c is newer); b only in notes. The url, rich text and the
-    // other hub's item are not searched.
-    expect(ids(result)).toEqual(['c', 'a', 'b'])
+    // c and a match on the title (c is newer); e (created last, so newest) in rich text, b in
+    // notes. The url and the other hub's item are not searched.
+    expect(ids(result)).toEqual(['c', 'a', 'e', 'b'])
     expect(result.nextCursor).toBeNull()
     expect(result.items[0]).toMatchObject({ id: 'c', folderId: 'sub', hubId: 'h' })
     const seq = await db
@@ -237,9 +237,10 @@ describe('search (D70)', () => {
       cursor = result.nextCursor
       pages++
     } while (cursor && pages < 10)
-    // Microsecond timestamps survive the cursor; b3 and b2 tie and order by ID.
-    expect(seen).toEqual(['c', 'a', 'b3', 'b2', 'b'])
-    expect(pages).toBe(5)
+    // Microsecond timestamps survive the cursor; b3 and b2 tie and order by ID. e matches in
+    // rich text.
+    expect(seen).toEqual(['c', 'a', 'e', 'b3', 'b2', 'b'])
+    expect(pages).toBe(6)
   })
 
   it('answers an empty page for a hub with no text attributes', async () => {
@@ -308,6 +309,96 @@ describe('search (D70)', () => {
     const headers = { authorization: `Bearer ${key.json<{ secret: string }>().secret}` }
     expect(ids(await found('q=parcel', headers, 'h2'))).toEqual(['x'])
     expect((await search('q=parcel', headers, 'h')).statusCode).toBe(404)
+  })
+
+  const text = (t: string, bold = false) =>
+    bold ? { type: 'text', text: t, marks: [{ type: 'bold' }] } : { type: 'text', text: t }
+  const paragraph = (...content: unknown[]) => ({ type: 'paragraph', content })
+
+  async function comment(itemId: string, body: string): Promise<string> {
+    const res = await app.inject({
+      method: 'POST',
+      url: `/v1/workspaces/w1/items/${itemId}/comments`,
+      headers: owner,
+      payload: { body },
+    })
+    expect(res.statusCode, res.body).toBe(201)
+    return res.json<{ comment: { id: string } }>().comment.id
+  }
+
+  it('matches a phrase across marks in rich text, its text nodes joined in order (D102)', async () => {
+    await create('r', 'h', {
+      title: 'Rich one',
+      body: {
+        type: 'doc',
+        content: [
+          paragraph(text('the courier '), text('drop', true), text(' point moved')),
+          {
+            type: 'bulletList',
+            content: [{ type: 'listItem', content: [paragraph(text('second'), text('ary hub'))] }],
+          },
+          paragraph(text('end')),
+          paragraph(text('start')),
+        ],
+      },
+    })
+    expect(ids(await found('q=COURIER%20DROP%20point'))).toEqual(['r'])
+    expect(ids(await found('q=secondary%20hub'))).toEqual(['r'])
+    // Accepted (Q10): the join can't see block boundaries.
+    expect(ids(await found('q=endstart'))).toEqual(['r'])
+    // Mark names and node types are not text.
+    expect(ids(await found('q=bold'))).toEqual([])
+    expect(ids(await found('q=bulletList'))).toEqual([])
+  })
+
+  it('matches an item by a live comment, below title matches (D102)', async () => {
+    await create('k', 'h', { title: 'Quiet' })
+    await comment('k', 'The PARCEL came back damaged.')
+    // k is the newest of all, yet a comment match is not a title match.
+    await updatedAt('k', 30)
+    await updatedAt('e', 2)
+    expect(ids(await found('q=parcel'))).toEqual(['c', 'a', 'k', 'b', 'e'])
+    expect(ids(await found('q=came%20back'))).toEqual(['k'])
+    // Pages through comment matches with the same cursor.
+    const first = await found('q=parcel&limit=3')
+    expect(ids(first)).toEqual(['c', 'a', 'k'])
+    expect(ids(await found(`q=parcel&limit=3&cursor=${first.nextCursor ?? ''}`))).toEqual([
+      'b',
+      'e',
+    ])
+  })
+
+  it('does not match a deleted comment, nor a comment in another hub (D102)', async () => {
+    await create('k', 'h', { title: 'Quiet' })
+    const id = await comment('k', 'a walrus on the loading dock')
+    await comment('x', 'a narwhal on the loading dock')
+    expect(ids(await found('q=walrus'))).toEqual(['k'])
+    expect(ids(await found('q=narwhal'))).toEqual([])
+    expect(ids(await found('q=narwhal', owner, 'h2'))).toEqual(['x'])
+    const res = await app.inject({
+      method: 'DELETE',
+      url: `/v1/workspaces/w1/comments/${id}`,
+      headers: owner,
+    })
+    expect(res.statusCode, res.body).toBe(204)
+    expect(ids(await found('q=walrus'))).toEqual([])
+  })
+
+  it('answers 404 for a hidden hub whose comments match (D102)', async () => {
+    await create('k', 'h', { title: 'Quiet' })
+    await comment('k', 'a walrus on the loading dock')
+    const hidden = await search('q=walrus', outsider)
+    expect(hidden.statusCode).toBe(404)
+    expect(hidden.json()).toEqual((await search('q=walrus', owner, 'nope')).json())
+  })
+
+  it('matches comments and rich text in a hub with no text attributes', async () => {
+    await db.deleteFrom('folder_attribute').where('hub_id', '=', 'h').execute()
+    await db.updateTable('folder').set({ title_attribute_id: null }).where('id', '=', 'h').execute()
+    await db.deleteFrom('attribute').where('id', 'in', ['title', 'notes']).execute()
+    await comment('a', 'a walrus on the loading dock')
+    expect(ids(await found('q=walrus'))).toEqual(['a'])
+    expect(ids(await found('q=parcel'))).toEqual(['e'])
   })
 
   it('answers 503 timeout past its statement timeout', async () => {
