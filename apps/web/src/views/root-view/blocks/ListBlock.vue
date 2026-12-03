@@ -3,6 +3,7 @@ import type { Block, Item } from '@16bit/core'
 import { computed } from 'vue'
 import { GroupedList, type ListRow } from '../../../ui/index.ts'
 import { attributeOf, groupPreset, listFields, listGroups, rowValues, titleOf } from '../format.ts'
+import { browserTimeZone } from '../refresh.ts'
 import type { BlockLoad } from '../useRootView.ts'
 import { newItemPresets } from './presets.ts'
 import { useBlock } from './use-block.ts'
@@ -49,6 +50,7 @@ const groups = computed(() => {
     groups: c.groupBy ? d.groups : undefined,
     attribute: groupAttribute.value,
     bucket: c.groupBy?.bucket,
+    timeZone: b.host.timeZone ? b.host.timeZone() : browserTimeZone(),
     measures: c.groupBy?.measures ?? [],
     description: b.description(),
     names: b.names,

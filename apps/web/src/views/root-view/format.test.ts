@@ -115,6 +115,72 @@ describe('groups and measures', () => {
     expect(bucketStart('2026-11-22', 'week')).toBe('2026-11-16')
     expect(bucketStart('2026-11-18', 'month')).toBe('2026-11-01')
   })
+
+  it('puts a date with time on its day in the given zone before bucketing (D81, issue 341)', () => {
+    // 23:30 UTC on Monday 30 November is Tuesday 1 December in Berlin.
+    const at = '2026-11-30T23:30:00.000Z'
+    expect(bucketStart(at, 'day')).toBe('2026-11-30')
+    expect(bucketStart(at, 'day', 'UTC')).toBe('2026-11-30')
+    expect(bucketStart(at, 'day', 'Europe/Berlin')).toBe('2026-12-01')
+    expect(bucketStart(at, 'month', 'UTC')).toBe('2026-11-01')
+    expect(bucketStart(at, 'month', 'Europe/Berlin')).toBe('2026-12-01')
+    // 23:30 UTC on Sunday 29 November is Monday in Berlin: the next week there.
+    const sunday = '2026-11-29T23:30:00.000Z'
+    expect(bucketStart(sunday, 'week', 'UTC')).toBe('2026-11-23')
+    expect(bucketStart(sunday, 'week', 'Europe/Berlin')).toBe('2026-11-30')
+    expect(bucketStart('2026-12-01T03:00:00.000Z', 'day', 'America/New_York')).toBe('2026-11-30')
+    // A calendar date is its own day in any zone; an unknown zone falls back to the UTC day.
+    expect(bucketStart('2026-12-01', 'day', 'America/New_York')).toBe('2026-12-01')
+    expect(bucketStart(at, 'day', 'Not/AZone')).toBe('2026-11-30')
+  })
+
+  it('groups rows by a date with time in the reader zone, as the server groups them', () => {
+    const at = {
+      ...a('done'),
+      id: 'at',
+      name: 'Closed at',
+      config: { includeTime: true },
+    } as Attribute
+    const description = { ...dataDescription, attributes: [...dataDescription.attributes, at] }
+    const items = [
+      task('i1', 1, { at: '2026-11-30T23:30:00.000Z' }),
+      task('i2', 2, { at: '2026-11-30T12:00:00.000Z' }),
+    ]
+    const options = {
+      items,
+      groups: [
+        { key: { kind: 'value' as const, value: '2026-12-01' }, values: [1] },
+        { key: { kind: 'value' as const, value: '2026-11-30' }, values: [1] },
+      ],
+      attribute: at,
+      measures: [{ fn: 'count' as const }],
+      description,
+      names,
+      row: (i: (typeof items)[number]) => ({ id: i.id, title: i.id, values: {} }),
+      more: 0,
+    }
+    // No bucket groups by day, as `/aggregate` does for every date.
+    const berlin = listGroups({ ...options, timeZone: 'Europe/Berlin' })
+    expect(berlin.map((g) => g.rows.map((r) => r.id))).toEqual([['i1'], ['i2']])
+    const utc = listGroups({ ...options, timeZone: undefined })
+    expect(utc.map((g) => g.rows.map((r) => r.id))).toEqual([[], ['i1', 'i2']])
+  })
+
+  it('keeps a calendar date on its own day whatever the reader zone', () => {
+    const groups = listGroups({
+      items: [task('i1', 1, { done: '2026-12-01' })],
+      groups: [{ key: { kind: 'value', value: '2026-12-01' }, values: [1] }],
+      attribute: a('done'),
+      bucket: 'day',
+      timeZone: 'America/New_York',
+      measures: [],
+      description: dataDescription,
+      names,
+      row: (i) => ({ id: i.id, title: i.id, values: {} }),
+      more: 0,
+    })
+    expect(groups[0]?.rows.map((r) => r.id)).toEqual(['i1'])
+  })
 })
 
 describe('"New item" presets (D77)', () => {

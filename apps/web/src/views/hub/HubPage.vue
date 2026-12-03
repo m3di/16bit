@@ -275,6 +275,7 @@ provideViewHost({
     startCreate({ folderId: id, values })
   },
   me: () => principals.self.value?.id ?? null,
+  timeZone: () => rootView.timeZone,
   // `comments` and `activity` blocks (D101) write and page as the item page does.
   comments: {
     workspaceId,
