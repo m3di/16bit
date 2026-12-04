@@ -1,124 +1,164 @@
-# Sprint 8 backlog: running as a team's shared memory
+# Sprint 8 backlog: hardening
 
-The initial plan for M7. Once the maintainer has answered the questions, each entry becomes a task in the Build hub (`create_item` in `build-tasks`, D90). From then on the Build hub is the source of truth, and this file is not edited.
+The initial plan for M7. Once the maintainer has answered the questions, each entry becomes a task in the Build hub (`create_item` in `build-tasks`, D90). The M7 issues already in the hub (#214, #215, #338) are reused, not duplicated. From then on the Build hub is the source of truth, and this file is not edited.
 
-**Direction (maintainer, 2026-12-04):** M7 makes 16bit ready to run inside an organization as the place where its people's agents keep work state: the current state of the code, open items, problems, plans and coordination. That organization's tracker keeps top-level tasks and human conversation. The first deployment is the maintainer's company; its specifics (cluster, identity service, conventions) live in that deployment's own private repository, not here (D62: use cases are layers on top). This plan covers only what 16bit itself needs, in general form:
-- **People sign in through a login gateway and join automatically.** Every member of the organization reads and writes general knowledge, and some hubs are restricted.
-- **Agents sign in through the organization's OAuth server,** act for their person, and stay traceable and observable.
-- **Structure is shared and changed together.** Folders, attributes and views are shared like items, any change to them is visible to everyone, and the shape follows written rules kept as data.
-- **It runs in Kubernetes:** probes, logs and metrics.
-- The UI is good for now. A separate, focused UI pass comes later.
+**Direction (maintainer, 2026-12-05):** finish 16bit's development before any deployment. The milestones are:
+- **M7:** hardening, this plan.
+- **M8:** a focused UI pass, which the maintainer starts later (`team/draft-M8-ui-pass.md`).
+- **M9:** running as a team's shared memory (`team/draft-M9-shared-memory.md`).
+- **M10:** the first deployment, planned in that deployment's own private repository.
 
-The hardening and deployment plan first proposed in this PR (sharding, a load test, webhooks, export, OIDC) moves to M8.
+OIDC is dropped (D73 amended): the first deployment signs people in through a login gateway (D72).
+
+**Sprint goal:** 16bit can be trusted with real data. Every major function has an end-to-end test, sharded across runners. The backend runs as several instances behind a load balancer and holds up under D75's load. It has probes, logs and metrics. Hubs can be exported whole and webhooks are signed, and operators have backup and restore docs.
 
 **What exists today** (checked against `main` at dfaf321):
-- **Gateway sign-in (D72):** a login header, trusted only from an allowlist of proxy addresses. It is invite-only: an unknown login gets no account (D43). Accounts may have an external login (0018). Accounts have an email (D46).
-- **Access:** a hub shows nothing without a grant per principal (D27, D45). Only hub admins manage folders, attributes and root views (ROLES). Folder grants are deferred (D54).
-- **Agents:** each agent key is its own principal with exactly one hub grant (D28, D47), created by an owner or admin. `/mcp` accepts only agent keys (D87), keys spanning hubs are ruled out (D74), and the MCP tools work on the key's one hub.
-- **History:** item writes carry causes (D63), and access changes go to `access_log` (D48). Changes to folders, attributes and views are in no history a member can read.
-- **Operations:** `/health` (`SELECT 1`) is the only probe. Fastify runs with `logger: false`. There is no metrics endpoint, and the pool is fixed at 10. The sign-in rate limiter is in memory. Sessions, MCP and the feed already work across pods. The last migration is `0021`.
+- **E2E:**
+  - 39 spec files run as one CI job of 6 to 7.5 minutes against a 15-minute limit, with no sharding. Specs are written shard-safe (ARCHITECTURE "CI").
+  - No spec covers `POST /items/batch`, upsert by key, `GET /changes`, neighbours, attribute usage, search over HTTP or in the UI, or trusted-header sign-in (D72).
+  - The MCP tools `batch_write`, `upsert_item`, `neighbours`, `get_changes`, `read_view`, `renew_claim`, `create_item` and `react` aren't exercised end to end.
+  - D35 asks for every major function.
+- **Load:** the budget tests (vitest and Playwright) time single requests on one process. There is no load harness. D75's target is up to 2,000 items per hub and 5 to 15 agents writing tens of times a minute.
+- **Several instances:**
+  - **Already fine:** sessions are in Postgres, MCP is stateless (D87), schema locks are advisory locks, `seq` comes from the database, and the feed fans out because each instance LISTENs (ARCHITECTURE).
+  - **Not fine:**
+    - the sign-in and invite rate limiter is in memory, per process (`auth/rate-limit.ts` names M7);
+    - Fastify has no `trustProxy`, so behind a proxy every client shares one IP and one sign-in budget (#338);
+    - D83's in-flight limit (4 per principal) and the feed's 10 sockets per session are counted per instance, and their comments accept that.
+- **Operations:** `/health` (`SELECT 1`) is the only probe. Fastify runs with `logger: false`, so nothing is logged per request. There's no metrics endpoint, and the pool is fixed at `max: 10`. SIGTERM closes sockets with 1001. Config comes only from env.
+- **Webhooks:** D23 ("signed webhooks") and D73. No code, schema or contract.
+- **Export:** D71 templates (structure, no items). Full export is #214 (BLD-10).
+- **Backup:** only the team stack's `team:backup` and `team:restore`, tested in CI. Operator docs are #215 (BLD-11).
+- **Carried from M6:** BLD-60 (CET/EET/MET/WET group differently in summer) and the core-docs batch waiting for the maintainer's yes. BLD-14 (#219) is unscheduled.
+- The last migration is `0021_active_principals`, so M7's is 0022.
 
 ## Questions for the maintainer
 
 Each has a recommendation.
 
-**Q1. Gateway-only deployments.**
-- A setting turns password sign-in off. Operator password reset stays for break-glass access.
-- The docs say a gateway must overwrite the login header, and that only the gateway may reach the app.
+**Q1. Running as several instances.**
+- Sign-in and invite rate limits move to Postgres: one small table of buckets, swept by the same query that checks them (migration 0022). The alternative, per-instance limits, multiplies the budget by the instance count.
+- `trustProxy` comes from `TRUSTED_PROXIES` (D72's allowlist), so `request.ip` is the client's. #338 also keys the limits by login.
+- D83's in-flight limit and the 10 sockets per session stay per instance, as their comments already accept, and ARCHITECTURE says so.
+- `DATABASE_POOL_MAX` becomes an env var (default 10). Aggregate `work_mem` keeps sizing against it.
+- **Recommendation:** all four. The Postgres limiter is gated (migration).
+
+**Q2. Probes, logs and metrics.**
+- `/health/live` (the process is up, no database) and `/health/ready` (the database is reachable and the instance isn't shutting down). `/health` stays as an alias of ready.
+- Fastify's JSON logger is on, one line per request: method, route pattern, status, duration and principal ID. Never bodies, cookies, keys or emails.
+- `/metrics` in Prometheus format: requests by route and status, MCP tool calls by tool, feed sockets, pool use and webhook deliveries.
 - **Recommendation:** yes.
 
-**Q2. Gateway identity.**
-- The gateway may send a stable numeric or opaque user ID beside the login name (`TRUSTED_ID_HEADER`). 16bit stores it as the account's external identity, since login names can change, and shows the login as the name.
-- Email becomes optional for accounts created through a gateway.
-- **Recommendation:** yes. This is a contract change and a migration.
+**Q3. Rollouts.** During a rolling update, instances of two releases serve at once. Migrations stay compatible with the previous release for one deploy: expand, then contract. This becomes a rule in ARCHITECTURE, and the reviewer checks it on every migration. **Recommendation:** yes; this is a new decision.
 
-**Q3. Joining and open knowledge.**
-- **Auto-join:** with `GATEWAY_AUTO_JOIN=<workspace>`, a first sign-in through the gateway creates the account and makes it a `member` of that workspace. This amends D43 for gateway sign-in only, and only when the operator turns it on.
-- **Open hubs:** a hub can be marked open. Every member of the workspace then has an implicit editor role on it, without a grant row. Viewers and finance stay capped as today. A hub that isn't open keeps explicit grants, which is the restriction. D27 and D45 are amended.
-- Restricted folders wait for folder grants (D54).
-- **Recommendation:** yes. ROLES, auth and row-level security are gated.
+**Q4. Webhooks (D23).** Gated: migration, contracts, ROLES.
+- **Who:** hub admins create, list, pause, resume, rotate and delete a hub's webhooks, in hub settings and through the HTTP API. Agents can't manage them.
+- **What:**
+  - The events `/changes` already carries (item created, changed, deleted; comment created, edited, deleted), filtered by folder and event kind.
+  - The body is the same `change` shape with its `seq`. `seq` is the workspace's counter, shared by every hub's revisions and comments, so a hub's webhook sees gaps. Receivers order by it and must not expect it to be dense.
+- **Signing:**
+  - HMAC-SHA256 over `timestamp.body`, with a per-webhook secret shown once on create, in a `16bit-Signature: t=…,v1=…` header. Receivers reject anything older than 5 minutes.
+  - HMAC needs the secret readable, so it can't be hashed like agent keys. Either it is **encrypted with an operator key** (`WEBHOOK_SECRET_KEY`, AES-256-GCM; losing the key means re-creating webhooks) or **stored in plain text** in a column only the delivery path reads, and no API read returns it.
+  - **Rotate** issues a new secret, shown once. The old one keeps signing as a second `v1=` for 24 hours.
+  - **Recommendation:** encrypted.
+- **Delivery:**
+  - At least once, in `seq` order per webhook, from a Postgres outbox worked by whichever instance takes it, so nothing needs a leader.
+  - An instance claims a webhook with a short lease (`delivering_until`, set in a quick transaction), so it holds no connection during the HTTP request. It then sends only that webhook's oldest pending delivery, so two instances never send one webhook's rows out of order.
+  - A failing delivery holds its webhook back. It retries with backoff for 24 hours, then the webhook pauses itself, and resuming starts from the held row.
+  - Deliveries are kept 7 days for a log in the UI, and the delivery query deletes older ones as it goes, so there's no separate expiry job (D74).
+  - The delivery loop in each instance is the API's first background work. It exists because D23 promises webhooks, and ARCHITECTURE says so.
+- **Safety:**
+  - HTTPS only. Private, loopback and link-local addresses are refused, checked after DNS resolution, and the request connects to the address that was checked, so DNS rebinding can't slip in. The operator can allow private addresses with `WEBHOOK_ALLOW_PRIVATE=1`.
+  - A 10-second timeout and no redirects.
+- **Recommendation:** as above.
 
-**Q4. Agents through an external OAuth server.**
-- **Discovery:** 16bit serves `/.well-known/oauth-protected-resource/mcp` naming the configured authorization server (`OAUTH_ISSUER`). An MCP client that gets a 401 from `/mcp` follows it, gets a token for 16bit's resource (RFC 8707), and the person approves once.
-- **Verification:** 16bit checks the token by introspection (RFC 7662) at the server, with its own client credentials, and caches the answer for up to 60 seconds. It accepts only tokens whose audience is 16bit and refuses everything else. Agent keys keep working unchanged.
-- **Delegated agent principals:** each grant becomes its own principal, named "<client name> for <person>", kind `agent`, linked to the person (`on_behalf_of`). It has the person's hub access, capped at editor, and no workspace actions (D28's limit on the blast radius, kept in spirit). A `write` scope is needed for writes.
-- **Traceable and observable:**
-  - every write names the delegated principal and carries a cause;
-  - connecting and disconnecting go to `access_log`;
-  - `last_used_at` is kept;
-  - a "Connected agents" page lists your agents and disconnects one at once;
-  - request logs and metrics name the principal kind and client.
-- **Across hubs:** delegated agents work in every hub their person can see, so the MCP tools gain a hub argument and a `list_hubs` tool.
-- This amends D28, D47, D74 and D87, and ARCHITECTURE gains an "external OAuth" section.
-- **Recommendation:** yes, with introspection rather than JWTs, since introspection keeps the server's instant revocation.
+**Q5. Full hub export (#214).**
+- One streamed NDJSON file. Its first line is `{ format: "16bit.hub-export", version: 1 }`, followed by:
+  - the D71 template;
+  - items with values and external keys;
+  - links (a relation into a hub the exporter can't see is listed by ID only);
+  - revisions with causes;
+  - comments with reactions.
+- Hub admins only, under their row-level security.
+- No import in M7: restore is the database backup (Q6).
+- **Recommendation:** yes, export only.
 
-**Q5. Structure changed by editors, with history.**
-- **Editors may:** add and rename folders and attributes, add select options, mark an attribute required, and create and edit root views.
-- **Only hub admins may:** do anything that loses data (D51's removals, deleting folders or attributes, D52), and manage access.
-- **Every structural change is recorded** with its actor and cause (D63's shape) in a structure history that everyone on the hub can read, in the UI and through MCP.
-- **Recommendation:** yes. This is a ROLES change and a migration.
-
-**Q6. Rules for the structure are data, not code (D62).**
-- 16bit adds no rule engine. An organization keeps its rules as items in a hub it chooses.
-- 16bit's MCP server instructions are configurable (`MCP_INSTRUCTIONS`, or a hub setting naming a "conventions" hub), so every agent is told where the rules are before it writes.
-- **Recommendation:** yes. A general rule engine is not planned (D23).
-
-**Q7. Operations.**
-- `/health/live` and `/health/ready`.
-- A JSON request log: route, status, duration, principal and client. Never bodies, tokens or emails.
-- `/metrics` in Prometheus format: requests and MCP tool calls by tool, principal kind and status.
-- `DATABASE_POOL_MAX`.
-- Migrations stay compatible with the previous release for one deploy (expand, then contract). This is a new ARCHITECTURE rule, since pods of two releases overlap during a rollout.
+**Q6. Backup and restore docs (#215).**
+- `docs/OPERATIONS.md` covers `pg_dump -Fc` on a schedule, restoring into a fresh database and then migrating, and a restore drill. It also covers the env vars, probes, logs and metrics from Q1 and Q2.
+- It's general, with no particular platform. The team stack's commands stay as they are.
 - **Recommendation:** yes.
 
-**Q8. Held items.** The core-docs batch rides in M7-01 if you said yes to it. BLD-60 joins wave 1. BLD-14 stays unscheduled.
+**Q7. Load test.**
+- k6 (pinned), in CI only, never locally. CI's compose runs 3 API instances behind a small proxy, with one Postgres.
+- The load: a 2,000-task project hub (`seed:large --project`), 15 agents patching and claiming over MCP and HTTP, and 50 people reading views and holding feed sockets.
+- **Pass:**
+  - p95 within the existing budgets, and no errors;
+  - every feed client sees every change, whichever instance it's connected to;
+  - an instance killed mid-run loses no acknowledged write, and its clients reconnect and catch up.
+- Throughput at 1 and 3 instances is recorded in the job summary, but it isn't a gate: one CI machine shares its CPUs with Postgres, so the ratio says little.
+- **Recommendation:** yes.
+
+**Q8. E2E sharding.** Three shards in a matrix, with a merged HTML report, and the `budgets` project in its own job. New specs cover every gap above, plus webhooks (with a receiver inside the test) and export. **Recommendation:** yes.
+
+**Q9. OIDC is dropped.** #216 (BLD-12), #337 (BLD-24) and #339 (BLD-26) are closed as not planned, and D73 is amended. A gateway (D72) covers single sign-on. **Recommendation:** yes, as you decided.
+
+**Q10. Held items.** The core-docs batch rides in M7-01 if you say yes to it. BLD-60 joins wave 1. BLD-14 stays unscheduled.
 
 ## Tasks
 
 ### Gate batch (maintainer review)
 
-**M7-01 Contracts, migration 0022, ROLES and decisions** (backend, needs-human). Q1 to Q6 in one PR, reviewed, then your yes.
+**M7-01 Contracts and migration 0022** (backend, needs-human). One PR, reviewed, then your yes. It contains:
+- the rate-limit bucket table;
+- the webhook and delivery tables with row-level security;
+- the webhook and export shapes in `packages/core`;
+- ROLES rows for webhooks and export;
+- the ARCHITECTURE and DECISIONS entries for Q1, Q3, Q4 and Q9;
+- the core-docs batch, if you say yes.
 
 ### Backend
 
-- **M7-02 Operations** (Q7). It can start before M7-01.
-- **M7-03 Gateway auto-join, identity and open hubs** (Q1 to Q3). Depends on M7-01.
-- **M7-04 External OAuth on `/mcp`** and delegated principals (Q4), tested against a small fake authorization server in CI. Depends on M7-01.
-- **M7-05 Structure rights and history** (Q5). Depends on M7-01.
-- **M7-06 Configurable MCP instructions** (Q6).
+- **M7-02 Several instances** (Q1, #338). Depends on M7-01.
+- **M7-03 Probes, logs and metrics** (Q2). It can start before M7-01.
+- **M7-04 Webhooks API and delivery** (Q4). Depends on M7-01.
+- **M7-05 Full hub export** (#214, Q5). Depends on M7-01.
 - **BLD-60**, the time-zone grouping.
 
 ### Frontend
 
-- **M7-07** The Connected agents page and the hub's structure history, from kit parts that already exist. Depends on M7-04 and M7-05.
+**M7-06 Webhooks in hub settings, and export** (list, create with the secret shown once, pause, resume, rotate, delete, the delivery log, the export button). It uses existing kit parts; the M8 UI pass restyles it. Depends on M7-04 and M7-05.
 
-### QA and lead
+### Infra
 
-- **M7-08 End-to-end:**
-  - gateway sign-in with auto-join;
-  - open and closed hubs;
-  - a delegated agent through the fake server: connect, write, disconnect, and the history naming it;
-  - an editor's structure change and its history.
-- **M7-09** The M7 report.
+- **M7-07 E2E sharding** (Q8): the matrix, the merged report, and the budgets job.
+- **M7-08 `docs/OPERATIONS.md`** (#215, Q6). After M7-02 and M7-03.
+
+### QA
+
+- **M7-09 The coverage gaps** (Q8), split across the shards, plus specs for webhooks and export once they land.
+- **M7-10 The load test** (Q7). Depends on M7-02 and M7-03.
+
+### Lead
+
+**M7-11 The M7 report.**
 
 ## Sequence (3 agents at a time)
 
-- **Wave 0:** you answer the questions. M7-01 is built, then merged after your yes.
-- **Wave 1:** M7-02, BLD-60 and M7-06, then M7-03.
-- **Wave 2:** M7-04 and M7-05, then M7-07.
-- **Wave 3:** M7-08, then a release the first deployment can run.
-- **Wave 4:** the M7 report.
+- **Wave 0:** you answer Q1 to Q10. M7-01 is built, then merged after your yes.
+- **Wave 1** (none of these needs M7-01): M7-03 (backend), M7-07 (infra) and M7-09's first gaps (QA), then BLD-60.
+- **Wave 2:** M7-02, then M7-04 and M7-05 (backend). M7-09 continues.
+- **Wave 3:** M7-06 (frontend), M7-08 (infra), and M7-10 (QA) once M7-02 and M7-03 are in.
+- **Wave 4:** the M7 report, then stop for you. M8 starts when you start it.
 
 ## Exit
 
-Behind a login gateway, every member of an organization is signed in on first visit and reads and writes its open hubs. An agent that gets a token from the organization's OAuth server connects to `/mcp` with one approval and works across its person's hubs. Every write and every structural change says which agent made it, for whom, and why.
+Every major function has an end-to-end test, and the suite runs in three shards. The load test passes with 3 instances behind a proxy, including losing one mid-run. Hubs export whole, and webhooks deliver signed, in order, and safely. `docs/OPERATIONS.md` covers running, backing up and restoring.
 
-## Moved to M8
+## Deferred
 
-- End-to-end sharding and coverage for every major function (D35).
-- A load test and horizontal scaling under load.
-- The Postgres rate limiter, and the in-flight limit and socket caps shared across pods.
-- Signed webhooks (D23), full hub export (#214), and backup and restore docs (#215).
-- OIDC (#216), #337 and #339.
-- A personal space for one's own views. Folder grants (D54).
-- The focused UI pass.
+- Hub import from an export, and export across a whole workspace.
+- Tracing, dashboards and alerts.
+- An event or automation engine (D23).
+- A shared in-flight limit and socket cap across instances.
+- Read replicas, caching and sharding ("Later" in ROADMAP).
+- Kubernetes manifests: M10 writes them for its cluster.
