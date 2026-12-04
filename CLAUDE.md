@@ -23,7 +23,7 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 
 ## Current milestone
 
-**M7, hardening: planned, waiting for the maintainer's answers** (`team/backlog-M7.md`, Q1 to Q10). M6 is done (`docs/reports/M6.md`). Then M8, the UI pass, which the maintainer starts (`team/draft-M8-ui-pass.md`); M9 is a draft (`team/draft-M9-shared-memory.md`); M10 is planned privately (ROADMAP). M0 to M6 reports are in `docs/reports/`; tasks are in the Build hub.
+**M7, hardening: in progress** (`team/backlog-M7.md`; the maintainer accepted every recommendation on 2026-12-05). M6 is done (`docs/reports/M6.md`). Then M8, the UI pass, which the maintainer starts (`team/draft-M8-ui-pass.md`); M9 is a draft (`team/draft-M9-shared-memory.md`); M10 is planned privately (ROADMAP). M0 to M6 reports are in `docs/reports/`; tasks are in the Build hub.
 
 ## Rules that always apply
 

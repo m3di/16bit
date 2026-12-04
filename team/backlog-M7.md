@@ -34,7 +34,7 @@ OIDC is dropped (D73 amended): the first deployment signs people in through a lo
 
 ## Questions for the maintainer
 
-Each has a recommendation.
+**Answered (maintainer, 2026-12-05): every recommendation is accepted.** In particular, Q4's secret is encrypted with `WEBHOOK_SECRET_KEY`, Q7's pass rules stand, and the core-docs batch rides in M7-01 (which still waits for the maintainer's yes before it merges, as every gated PR does).
 
 **Q1. Running as several instances.**
 - Sign-in and invite rate limits move to Postgres: one small table of buckets, swept by the same query that checks them (migration 0022). The alternative, per-instance limits, multiplies the budget by the instance count.
@@ -144,7 +144,7 @@ Each has a recommendation.
 
 ## Sequence (3 agents at a time)
 
-- **Wave 0:** you answer Q1 to Q10. M7-01 is built, then merged after your yes.
+- **Wave 0:** answered. M7-01 is built, then merged after your yes.
 - **Wave 1** (none of these needs M7-01): M7-03 (backend), M7-07 (infra) and M7-09's first gaps (QA), then BLD-60.
 - **Wave 2:** M7-02, then M7-04 and M7-05 (backend). M7-09 continues.
 - **Wave 3:** M7-06 (frontend), M7-08 (infra), and M7-10 (QA) once M7-02 and M7-03 are in.
