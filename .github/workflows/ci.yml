@@ -136,7 +136,7 @@ jobs:
           name: blob-report-${{ matrix.shard }}
           path: e2e/blob-report
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 3
 
       # The M4 exit's screenshots of the project views in both themes (root-views.spec.ts), from
       # whichever shard ran it. They are attached in the merged report too.
@@ -211,14 +211,15 @@ jobs:
           name: blob-report-built
           path: e2e/blob-report
           if-no-files-found: ignore
-          retention-days: 1
+          retention-days: 3
 
   e2e:
     # The required check's name from before the split, so branch protection needs no change.
     name: End-to-end
     needs: [e2e-shard, e2e-built]
-    # Also when a job above failed: then its report is the one worth reading.
-    if: ${{ !cancelled() }}
+    # Also when a job above failed, so its report is merged, and when the run is cancelled: a
+    # skipped required check counts as passed, so this one must run and fail instead.
+    if: ${{ always() }}
     runs-on: ubuntu-24.04
     timeout-minutes: 10
     steps:
@@ -254,9 +255,10 @@ jobs:
           path: e2e/playwright-report
           retention-days: 7
 
-      # Last, and even when the merge failed: the check passes only if every job above passed.
+      # Last, and even when the merge failed or the run was cancelled: the check passes only if
+      # every job above passed.
       - name: Every end-to-end job passed
-        if: ${{ !cancelled() }}
+        if: ${{ always() }}
         env:
           SHARDS: ${{ needs.e2e-shard.result }}
           BUILT: ${{ needs.e2e-built.result }}
