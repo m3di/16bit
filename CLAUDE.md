@@ -23,7 +23,7 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 
 ## Current milestone
 
-**M7, hardening and deployment: planned, waiting for the maintainer's answers** (`team/backlog-M7.md`, Q1 to Q13). M6 is done (`docs/reports/M6.md`). M0 to M6 reports are in `docs/reports/`; tasks are in the Build hub.
+**M7, a team's shared memory: planned, waiting for the maintainer's answers** (`team/backlog-M7.md`, Q1 to Q8). Hardening moved to M8. The company deployment's own plan is in its private deploy repository. M6 is done (`docs/reports/M6.md`). M0 to M6 reports are in `docs/reports/`; tasks are in the Build hub.
 
 ## Rules that always apply
 

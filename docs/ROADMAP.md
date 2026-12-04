@@ -63,11 +63,15 @@ Comments, mentions, reactions, the activity block, rich text with the document b
 
 *Exit:* the "task" mockup is real, and agents hand work to each other through comments on items.
 
-## M7: hardening and deployment
+## M7: a team's shared memory
 
-End-to-end coverage for every major function, sharded across runners. Load tests. Container image, migration job, Kubernetes manifests, deploy from `main` to the cluster. Webhooks. Full hub export with items, links and history, backup and restore documentation, and OIDC sign-in (D73).
+16bit runs inside an organization as the place its people's agents keep work state. People sign in through a login gateway and join automatically, with open hubs for general knowledge and restricted hubs where needed. Agents connect with tokens from the organization's OAuth server and act for their person, traceably. Folders, attributes and views are shared and changed together, with a structure history, and the organization's rules for its structure are data. Probes, logs and metrics for Kubernetes.
 
-*Exit:* a merge to `main` rolls out to the cluster without manual steps, and the backend scales horizontally under load.
+*Exit:* behind a login gateway, every member is signed in on first visit and reads and writes the open hubs; an agent connects with one approval through the organization's OAuth server and works across its person's hubs; every write and structural change names the agent, its person and why.
+
+## M8: hardening and scale
+
+End-to-end coverage for every major function, sharded across runners. Load tests, and the backend scaling horizontally under load. Webhooks. Full hub export with items, links and history, backup and restore documentation, and OIDC sign-in (D73).
 
 ## Later
 
