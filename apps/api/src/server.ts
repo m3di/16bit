@@ -4,6 +4,7 @@ import { createDb } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
+import { logLevelFromEnv, type LogLevel } from './observability.ts'
 import { trustedHeaderFromEnv, type TrustedHeaderOptions } from './auth/trusted-header.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
@@ -48,6 +49,14 @@ try {
   console.error(`api: ${(error as Error).message}`)
   process.exit(1)
 }
+// One JSON line per request on stdout (M7-03), at LOG_LEVEL (default info).
+let logLevel: LogLevel
+try {
+  logLevel = logLevelFromEnv(process.env)
+} catch (error) {
+  console.error(`api: ${(error as Error).message}`)
+  process.exit(1)
+}
 const app = buildApp({
   db,
   ...signInLimits,
@@ -58,6 +67,7 @@ const app = buildApp({
   // `Host` values `/mcp` answers (D87); the API's loopback addresses on its port by default.
   mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
   ...(trustedHeader && { trustedHeader }),
+  log: { level: logLevel },
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {

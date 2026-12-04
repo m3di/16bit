@@ -14,6 +14,7 @@ import { readCookie, SESSION_COOKIE } from './auth/session.ts'
 import type { Database } from './db/database.ts'
 import { HttpError } from './http.ts'
 import { MCP_CLAIM_TOOLS, runClaim, type ClaimTool } from './mcp-claims.ts'
+import type { Counter } from './metrics.ts'
 
 // The MCP server (D22, D87, D88, #318): `POST /mcp` in the API process, Streamable HTTP,
 // stateless, with the official SDK v2. Clients that open with a 2025-era `initialize` get the
@@ -265,9 +266,27 @@ async function runRoute(
   }
 }
 
+/** Counts one tool call by the HTTP status of its route, or `error` when it threw. */
+async function counted(
+  toolCalls: Counter | undefined,
+  tool: string,
+  call: () => Promise<CallToolResult>,
+): Promise<CallToolResult> {
+  try {
+    const result = await call()
+    const status = (result._meta as { httpStatus?: unknown } | undefined)?.httpStatus
+    toolCalls?.inc({ tool, status: typeof status === 'number' ? String(status) : 'none' })
+    return result
+  } catch (error) {
+    toolCalls?.inc({ tool, status: 'error' })
+    throw error
+  }
+}
+
 function buildServer(
   app: FastifyInstance,
   caller: { token: string; agent: AgentIdentity },
+  toolCalls: Counter | undefined,
 ): McpServer {
   const server = new McpServer(SERVER_INFO, { instructions: INSTRUCTIONS })
   for (const name of MCP_SERVED_TOOLS) {
@@ -282,11 +301,13 @@ function buildServer(
       },
       (args: Args, ctx: ServerContext) => {
         const signal = ctx.mcpReq.signal
-        if (isClaimTool(name)) {
-          const run = (inner: InnerRequest) => runRoute(app, caller, inner, signal)
-          return runClaim(run, name, args, caller.agent.principalId, caller.agent.hubId)
-        }
-        return runRoute(app, caller, ROUTES[name](args, caller.agent.hubId), signal)
+        return counted(toolCalls, name, () => {
+          if (isClaimTool(name)) {
+            const run = (inner: InnerRequest) => runRoute(app, caller, inner, signal)
+            return runClaim(run, name, args, caller.agent.principalId, caller.agent.hubId)
+          }
+          return runRoute(app, caller, ROUTES[name](args, caller.agent.hubId), signal)
+        })
       },
     )
   }
@@ -360,7 +381,13 @@ function protocolHeaders(request: FastifyRequest): Headers {
   return headers
 }
 
-export function registerMcp(app: FastifyInstance, db: Kysely<Database>, options: McpOptions): void {
+/** `toolCalls` counts each tool call for `/metrics` (M7-03). */
+export function registerMcp(
+  app: FastifyInstance,
+  db: Kysely<Database>,
+  options: McpOptions,
+  toolCalls?: Counter,
+): void {
   const allowed = new Set(options.allowedHosts.map(normaliseHost))
   const handler = createMcpHandler(
     ({ authInfo }) => {
@@ -368,7 +395,7 @@ export function registerMcp(app: FastifyInstance, db: Kysely<Database>, options:
         { token: string; agent: AgentIdentity } | undefined
       // Unreachable: the route authenticates before the handler runs.
       if (!caller) throw new Error('MCP request without a caller')
-      return buildServer(app, caller)
+      return buildServer(app, caller, toolCalls)
     },
     // `maxSubscriptions: 0` refuses every `subscriptions/listen` in-band (-32603): nothing here
     // publishes list changes, and a long-lived stream would outlive its key's revocation, since
@@ -389,6 +416,7 @@ export function registerMcp(app: FastifyInstance, db: Kysely<Database>, options:
       }
       throw error
     }
+    request.logPrincipalId = caller.agent.principalId
     // A client that hangs up aborts the exchange, and with it any inner request (`toNodeHandler`
     // does the same).
     const abort = new AbortController()

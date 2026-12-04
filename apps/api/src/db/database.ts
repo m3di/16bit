@@ -328,6 +328,9 @@ function logPoolError(error: Error): void {
   )
 }
 
+/** The pool behind each `createDb` instance, for `/metrics` (M7-03). */
+const pools = new WeakMap<Kysely<Database>, { pool: pg.Pool; max: number }>()
+
 /**
  * The pool emits `error` when Postgres drops a connection it holds (a restart,
  * `pg_terminate_backend`, a network drop). pg-pool has already discarded that client, and the next
@@ -336,9 +339,29 @@ function logPoolError(error: Error): void {
  * flight, the next query can still fail once on the dying connection before the pool drops it.
  */
 export function createDb(connectionString: string): Kysely<Database> {
-  const pool = new ClosingPool({ connectionString, max: 10, types })
+  const max = 10
+  const pool = new ClosingPool({ connectionString, max, types })
   pool.on('error', logPoolError)
-  return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) })
+  const db = new Kysely<Database>({ dialect: new PostgresDialect({ pool }) })
+  pools.set(db, { pool, max })
+  return db
+}
+
+export interface PoolStats {
+  /** Connections open, checked out or idle. */
+  total: number
+  idle: number
+  /** Queries waiting for a connection. */
+  waiting: number
+  max: number
+}
+
+/** How `db`'s pool is used now, or null for a Kysely instance `createDb` did not make. */
+export function poolStats(db: Kysely<Database>): PoolStats | null {
+  const entry = pools.get(db)
+  if (!entry) return null
+  const { pool, max } = entry
+  return { total: pool.totalCount, idle: pool.idleCount, waiting: pool.waitingCount, max }
 }
 
 /** Applies every pending migration. Throws if one fails; earlier ones stay applied. */
