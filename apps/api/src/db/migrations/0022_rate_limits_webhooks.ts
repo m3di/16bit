@@ -269,6 +269,12 @@ export async function up(db: Kysely<unknown>): Promise<void> {
       RETURN QUERY
       WITH candidate AS (
         SELECT w.workspace_id, w.id,
+               -- "delivers_as is in rls_hubs(4) for this hub", for a principal other than the
+               -- caller: rls_hubs() (0008) answers only for rls_principal(). The rank rules are
+               -- the same: removed members have none, viewer and finance act as viewer, and agents
+               -- are never hub admins (an agent's hub_admin grant would count as editor, and
+               -- hub_grant_agent_role_check refuses one anyway). A change to rls_hubs()
+               -- changes this too.
                EXISTS (
                  SELECT 1 FROM hub_grant g
                  JOIN principal p ON p.workspace_id = g.workspace_id AND p.id = g.principal_id

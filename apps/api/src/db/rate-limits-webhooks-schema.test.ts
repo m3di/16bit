@@ -428,6 +428,11 @@ describe('0022_rate_limits_webhooks', () => {
       expect(
         await code('ha', (trx) => insertWebhook(trx, 'wh-http', { url: 'http://example.com' })),
       ).toBe(CHECK)
+      // Case-sensitive on purpose: the API stores webhookUrlSchema's normalised URL, so an
+      // upper-case scheme never reaches the table (m7-contracts.test.ts).
+      expect(
+        await code('ha', (trx) => insertWebhook(trx, 'wh-upper', { url: 'HTTPS://example.com/' })),
+      ).toBe(CHECK)
       expect(
         await code('ha', (trx) => insertWebhook(trx, 'wh-ev', { events: ['item.moved'] })),
       ).toBe(CHECK)
@@ -614,6 +619,53 @@ describe('0022_rate_limits_webhooks', () => {
                   WHERE workspace_id = 'w1' AND hub_id = 'h1' AND principal_id = 'ha'`.execute(db)
       }
     })
+
+    // has_access repeats rls_hubs(4) for delivers_as: each way rls_hubs() ranks a hub admin grant
+    // below hub admin pauses the webhook too. (An agent never holds a hub admin grant:
+    // hub_grant_agent_role_check, 0003.)
+    const lostAccess: [string, string, ReturnType<typeof sql>, ReturnType<typeof sql>][] = [
+      [
+        'a removed member',
+        'ha',
+        sql`UPDATE principal SET removed_at = now() WHERE workspace_id = 'w1' AND id = 'ha'`,
+        sql`UPDATE principal SET removed_at = NULL WHERE workspace_id = 'w1' AND id = 'ha'`,
+      ],
+      [
+        'a workspace viewer',
+        'ha',
+        sql`UPDATE principal SET workspace_role = 'viewer' WHERE workspace_id = 'w1' AND id = 'ha'`,
+        sql`UPDATE principal SET workspace_role = 'member' WHERE workspace_id = 'w1' AND id = 'ha'`,
+      ],
+      [
+        'finance',
+        'ha',
+        sql`UPDATE principal SET workspace_role = 'finance' WHERE workspace_id = 'w1' AND id = 'ha'`,
+        sql`UPDATE principal SET workspace_role = 'member' WHERE workspace_id = 'w1' AND id = 'ha'`,
+      ],
+    ]
+    for (const [name, principal, demote, restore] of lostAccess) {
+      it(`pauses a webhook delivered as ${name}, as rls_hubs(4) would leave it out`, async () => {
+        await resetWebhooks()
+        await insertWebhook(
+          db,
+          'wa',
+          { createdBy: principal, deliversAs: principal, cursor: 50 },
+          'w1',
+        )
+        await insertWebhook(db, 'wb', { createdBy: 'own', deliversAs: 'own', cursor: 50 }, 'w1')
+        await demote.execute(db)
+        try {
+          expect(await lease(appDb)).toEqual(['w1/wb'])
+          expect(await webhookRow('wa')).toMatchObject({
+            status: 'paused',
+            paused_reason: 'access_lost',
+            delivering_until: null,
+          })
+        } finally {
+          await restore.execute(db)
+        }
+      })
+    }
 
     it('never gives two instances the same webhook', async () => {
       await resetWebhooks()

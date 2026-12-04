@@ -440,11 +440,12 @@ const indent = (lines: string[], prefix: string, rest: string) =>
 
 /**
  * Backslash-escapes a marker at the start of a paragraph's line that Markdown would read as a
- * heading, a list item, a thematic break or a setext underline (`#`, `-`, `+`, `=`, `1.`, `1)`),
- * so a paragraph renders as the paragraph it is. `*` and `>` are escaped everywhere already.
+ * heading, a list item, a thematic break, a setext underline or a code fence (`#`, `-`, `+`,
+ * `=`, `~~~`, `1.`, `1)`), so a paragraph renders as the paragraph it is. `*`, `>` and the
+ * backtick are escaped everywhere already.
  */
 const escapeLineStart = (line: string) =>
-  line.replace(/^( {0,3})([#\-+=])/, '$1\\$2').replace(/^( {0,3}\d{1,9})([.)])/, '$1\\$2')
+  line.replace(/^( {0,3})([#\-+=~])/, '$1\\$2').replace(/^( {0,3}\d{1,9})([.)])/, '$1\\$2')
 
 function markdownBlock(block: RichTextBlock<CommentInline>): string[] {
   switch (block.type) {

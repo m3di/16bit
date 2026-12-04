@@ -81,6 +81,12 @@ export type WebhookStatus = z.infer<typeof webhookStatusSchema>
  * A webhook's URL: absolute `https`, no user name or password, no fragment, at most 2,048
  * characters. That its host resolves only to public addresses is the API's check, at create
  * and again before every request (422 `invalid_webhook_url`; D109).
+ *
+ * Parsing gives the URL normalised (WHATWG `href`): scheme and host lowercased, the default
+ * port dropped, an empty path made `/`. The API stores that, so `HTTPS://Example.com` is
+ * stored as `https://example.com/` and meets the table's case-sensitive `^https://` check
+ * instead of failing it with a 500. The 2,048 characters are checked again after
+ * normalising, since percent-encoding can lengthen it.
  */
 export const webhookUrlSchema = z
   .url({ protocol: /^https$/ })
@@ -95,6 +101,8 @@ export const webhookUrlSchema = z
     },
     { message: 'A webhook URL has no user name, password or fragment' },
   )
+  .transform((url) => new URL(url).href)
+  .pipe(z.string().max(WEBHOOK_URL_MAX_LENGTH))
 
 /** Distinct event kinds, at least one. */
 const eventsSchema = z

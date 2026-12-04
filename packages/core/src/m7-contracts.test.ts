@@ -67,6 +67,21 @@ describe('webhook URLs (D109)', () => {
     expect(ok(webhookUrlSchema, `https://example.com/${'a'.repeat(2048)}`)).toBe(false)
     expect(ok(webhookUrlSchema, '/hook')).toBe(false)
   })
+
+  it('gives the URL normalised, so the table never sees an upper-case scheme', () => {
+    expect(webhookUrlSchema.parse('HTTPS://Example.COM/Hook?x=1')).toBe(
+      'https://example.com/Hook?x=1',
+    )
+    expect(webhookUrlSchema.parse('https://example.com:443')).toBe('https://example.com/')
+    expect(
+      createWebhookSchema.parse({ url: 'HTTPS://example.com/hook', events: ['item.created'] }).url,
+    ).toBe('https://example.com/hook')
+    expect(patchWebhookSchema.parse({ version: 1, url: 'Https://example.com/hook' }).url).toBe(
+      'https://example.com/hook',
+    )
+    // Checked again once normalised: percent-encoding can push it past 2,048 characters.
+    expect(ok(webhookUrlSchema, `https://example.com/${'é'.repeat(1000)}`)).toBe(false)
+  })
 })
 
 describe('webhook writes (D109)', () => {
@@ -261,6 +276,10 @@ describe('the M6 core-docs batch', () => {
     expect(md('+ not a list')).toBe('\\+ not a list')
     expect(md('---')).toBe('\\---')
     expect(md('===')).toBe('\\===')
+    // A tilde fence would open a code block and swallow the rest of the comment.
+    expect(md('~~~')).toBe('\\~~~')
+    expect(md('~~~js\nconst x = 1')).toBe('\\~~~js  \nconst x = 1')
+    expect(md('a ~~~ b')).toBe('a ~~~ b')
     expect(md('2026. A year')).toBe('2026\\. A year')
     expect(md('1) first')).toBe('1\\) first')
     // After a hard break, the next line is checked too.
