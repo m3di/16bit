@@ -158,8 +158,12 @@ async function startGateway(api: TrustedApi, web: URL, login: string) {
     upstream.on('error', () => res.destroy())
     req.pipe(upstream)
   })
+  // Upgraded sockets are no longer the server's connections, so close() would wait for them.
+  const upgraded = new Set<net.Socket>()
   // Only the feed is forwarded; the dev server's own socket falls back to its direct address.
   server.on('upgrade', (req: http.IncomingMessage, socket: net.Socket, head: Buffer) => {
+    upgraded.add(socket)
+    socket.on('close', () => upgraded.delete(socket))
     if (!toApi(req.url)) {
       socket.destroy()
       return
@@ -179,7 +183,9 @@ async function startGateway(api: TrustedApi, web: URL, login: string) {
       },
     )
     up.on('error', () => socket.destroy())
+    up.on('close', () => socket.destroy())
     socket.on('error', () => up.destroy())
+    socket.on('close', () => up.destroy())
   })
   await new Promise<void>((resolve) => server.listen(0, '127.0.0.1', resolve))
   const { port } = server.address() as net.AddressInfo
@@ -187,6 +193,7 @@ async function startGateway(api: TrustedApi, web: URL, login: string) {
     url: `http://127.0.0.1:${String(port)}`,
     close: () =>
       new Promise<void>((resolve) => {
+        for (const socket of upgraded) socket.destroy()
         server.closeAllConnections()
         server.close(() => {
           resolve()
@@ -352,11 +359,15 @@ it('an invite bound to one login is not another’s, and a login that has an acc
   expectAnswer(ok, 201)
   const { principalId } = acceptedInviteSchema.parse(JSON.parse(ok.body))
   try {
-    // The invite is used now.
-    expectAnswer(await accept(login, person), 404)
+    // The login has an account now: the password-less form says so, and {} finds the invite
+    // used.
+    const again = await accept(login, person)
+    expectAnswer(again, 409)
+    expect(JSON.parse(again.body)).toMatchObject({ error: 'login_taken' })
+    expectAnswer(await accept(login, {}), 404)
     // A second invite for the same login can't make a second account for it.
-    const again = await owner.post('/invites', { workspaceRole: 'member', externalLogin: login })
-    const second = createdInviteSchema.parse(await again.json())
+    const reinvite = await owner.post('/invites', { workspaceRole: 'member', externalLogin: login })
+    const second = createdInviteSchema.parse(await reinvite.json())
     const taken = await send(trustedApi, {
       method: 'POST',
       path: `/v1/auth/invites/${second.token}`,

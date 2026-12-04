@@ -218,18 +218,23 @@ test('get_changes, neighbours and read_view read the agent’s own hub only, in 
         201,
       ),
     )
-    await expectCall(a, 'claim_item', claim(hub, own.id))
+    // get_changes: this hub only, oldest first; its own mutation ID comes back to it.
+    const before = changesPageSchema.parse(
+      await expectCall(a, 'get_changes', { after: start.seq - 1, limit: 1000 }),
+    )
+    expect(before.changes.at(-1)).toMatchObject({ itemId: own.id, clientMutationId: mutation })
 
-    // get_changes: this hub only, oldest first, one entry per item; its own mutation ID back.
+    // Each item is collapsed to its latest change: after the claim, the claim's, which was
+    // sent without a mutation ID.
+    await expectCall(a, 'claim_item', claim(hub, own.id))
     const changes = changesPageSchema.parse(
       await expectCall(a, 'get_changes', { after: start.seq - 1, limit: 1000 }),
     )
     expect(changes.changes.every((ch) => ch.hubId === hub.id)).toBe(true)
     expect(changes.changes.map((ch) => ch.itemId)).toEqual([start.id, c.id, b.id, own.id])
-    expect(changes.changes.at(-1)).toMatchObject({
-      clientMutationId: mutation,
-      item: { version: 2, values: { [attr.by]: [key.key.id] } },
-    })
+    const latest = changes.changes.at(-1)
+    expect(latest).toMatchObject({ item: { version: 2, values: { [attr.by]: [key.key.id] } } })
+    expect(latest?.clientMutationId).toBeUndefined()
     expect(changes.more).toBe(false)
     // Paged one at a time, from the answer's seq.
     const one = changesPageSchema.parse(

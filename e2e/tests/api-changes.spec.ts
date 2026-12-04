@@ -55,7 +55,7 @@ test('changes collapse to each item as it is now, with its cause; the mutation I
   })
   const gone = await createItem(owner, { folderId: hub.id, values: { [attr.title]: 'gone' } })
   await expectStatus(await owner.delete(`/items/${gone.id}?version=1`), 204)
-  await createItem(owner, { folderId: other.id, values: { [attr.title]: 'elsewhere' } })
+  await createItem(owner, { folderId: other.id, values: { [other.attr.title]: 'elsewhere' } })
 
   // The owner reads every hub; this test looks at its own two.
   const mine = (await allChanges(owner, after)).filter(
