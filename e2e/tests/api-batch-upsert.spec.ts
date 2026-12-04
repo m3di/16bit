@@ -255,6 +255,8 @@ test('two writers upsert one new key at once: one creates, the other patches the
   const agent = await agentKey({ hubId: hub.id, hubRole: 'editor' })
   const path = byKey(hub.id, `race-${crypto.randomUUID().slice(0, 8)}`)
 
+  // Sent together, but nothing forces them to overlap on the server: if they run one after the
+  // other the outcome is the same. This checks the contract's outcome, not that the race path ran.
   const [a, b] = await Promise.all([
     owner.put(path, { folderId: hub.id, values: { [attr.title]: 'from the owner' } }),
     agent.client.put(path, { folderId: hub.id, values: { [attr.notes]: 'from the agent' } }),

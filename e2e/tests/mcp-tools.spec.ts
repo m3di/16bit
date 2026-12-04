@@ -135,6 +135,8 @@ test('create_item, upsert_item and batch_write write as the agent, retry safely,
       ],
     })
     expect(bad.isError).toBe(true)
+    // Refused by the contract, so no route ran and there is no status.
+    expect(bad.status).toBeUndefined()
     const titles = await owner.post('/query', {
       from: hub.id,
       where: { attribute: attr.stage, op: 'is_empty' },
@@ -246,7 +248,8 @@ test('get_changes, neighbours and read_view read the agent’s own hub only, in 
     expect(next.changes[0]?.itemId).toBe(c.id)
     expect((await call(a, 'get_changes', { after: -1 })).isError).toBe(true)
 
-    // neighbours: own -> start, and b -> c at depth 2 only through... nothing: b is apart.
+    // neighbours: b's graph, even at depth 2, is b and c only; start's one incoming
+    // neighbour is the agent's own item.
     const graph = neighboursSchema.parse(
       await expectCall(a, 'neighbours', { itemId: b.id, depth: 2, direction: 'both' }),
     )

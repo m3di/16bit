@@ -134,7 +134,7 @@ test('attribute usage counts items per option, zero included, for hub admins onl
   const { attributes } = hubDescriptionSchema.parse(await described.json())
   expect(stage.version).toBe(attributes.find((a) => a.id === attr.stage)?.version)
 
-  // A second writer moves an item; the next read counts it where it is now.
+  // An item is moved to another option; the next read counts it where it is now.
   await patchItem(owner, one, { values: { [attr.stage]: 'todo', [attr.tags]: null } })
   expect(counts(await usage(owner, attr.stage))).toEqual(['todo:1', 'doing:1', 'done:1'])
   expect(counts(await usage(owner, attr.tags))).toEqual(['red:0', 'green:1', 'blue:0'])

@@ -239,10 +239,12 @@ const it = test.extend<object, { trustedApi: TrustedApi }>({
   ],
 })
 
-it.skip(
-  !process.env['DATABASE_URL'],
-  'The gateway API needs DATABASE_URL, as the API the suite starts does.',
-)
+// The gateway API needs DATABASE_URL, as the API the suite starts does. Locally, without it,
+// these tests are skipped; in CI a missing one fails them, so D72's coverage can't vanish quietly.
+if (process.env['CI'] && !process.env['DATABASE_URL']) {
+  throw new Error('trusted-header.spec.ts: DATABASE_URL must be set in CI for the gateway API.')
+}
+it.skip(!process.env['DATABASE_URL'], 'The gateway API needs DATABASE_URL.')
 
 it('a gateway login joins by a bound invite, signs in only from the gateway, and never on /mcp', async ({
   as,
@@ -367,6 +369,7 @@ it('an invite bound to one login is not another’s, and a login that has an acc
     expectAnswer(await accept(login, {}), 404)
     // A second invite for the same login can't make a second account for it.
     const reinvite = await owner.post('/invites', { workspaceRole: 'member', externalLogin: login })
+    await expectStatus(reinvite, 201)
     const second = createdInviteSchema.parse(await reinvite.json())
     const taken = await send(trustedApi, {
       method: 'POST',
