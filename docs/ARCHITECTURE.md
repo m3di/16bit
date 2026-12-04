@@ -421,6 +421,6 @@ The team's working hub runs in its own local stack, so nothing done in a worktre
 
 On every pull request and on `main`: install, lint, typecheck, unit tests, build, then end-to-end tests with a Postgres service container. A parallel job builds the container image (never pushed) and smoke-tests it with `docker compose up`, then builds the `team` target and checks the team stack: seed, dry run, keys and an MCP call, the dev seed refusing the team database, and a backup restored into a fresh volume. M0 uses GitHub-hosted runners only. End-to-end tests are written so they can be sharded across runners later.
 
-## Deployment target (M7)
+## Deployment
 
-One image, built from `main`, pushed to the in-cluster registry. A migration job runs before rollout. Backend pods are stateless and scale horizontally; WebSocket fan-out works across pods because each pod listens to Postgres. Self-hosted runners handle builds and deploys from `main` only.
+One image (D34). Migrations run before the new release serves. Backend instances are stateless and scale horizontally; WebSocket fan-out works across instances because each listens to Postgres. The first deployment (M10) is planned in that deployment's own repository.

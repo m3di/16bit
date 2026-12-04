@@ -63,11 +63,27 @@ Comments, mentions, reactions, the activity block, rich text with the document b
 
 *Exit:* the "task" mockup is real, and agents hand work to each other through comments on items.
 
-## M7: hardening and deployment
+## M7: hardening
 
-End-to-end coverage for every major function, sharded across runners. Load tests. Container image, migration job, Kubernetes manifests, deploy from `main` to the cluster. Webhooks. Full hub export with items, links and history, backup and restore documentation, and OIDC sign-in (D73).
+End-to-end coverage for every major function, sharded across runners. Load tests. Several API instances behind a load balancer, with probes, logs and metrics. Signed webhooks. Full hub export with items, links and history, and backup and restore documentation (D73; OIDC dropped, a login gateway covers single sign-on, D72).
 
-*Exit:* a merge to `main` rolls out to the cluster without manual steps, and the backend scales horizontally under load.
+*Exit:* every major function has an end-to-end test in a sharded suite; the load test passes with 3 instances behind a proxy, losing one mid-run; hubs export whole; webhooks deliver signed and in order; `docs/OPERATIONS.md` covers running, backing up and restoring.
+
+## M8: the UI pass
+
+Research comparable products, then a design system v2, mockups of every screen and state, and the build against them. Started by the maintainer; brief in `team/draft-M8-ui-pass.md`.
+
+*Exit:* every screen and block state follows a mockup the maintainer accepted.
+
+## M9: a team's shared memory
+
+16bit runs inside an organization as the place its people's agents keep work state: sign-in and automatic joining through a login gateway, open hubs, agents through the organization's OAuth server acting for their person, and folders, attributes and views changed together with a structure history. Draft in `team/draft-M9-shared-memory.md`.
+
+*Exit:* behind a login gateway, every member is signed in on first visit and reads and writes the open hubs; an agent connects with one approval and works across its person's hubs; every write and structural change names the agent, its person and why.
+
+## M10: the first deployment
+
+16bit runs for the maintainer's company. Planned in that deployment's own private repository.
 
 ## Later
 
