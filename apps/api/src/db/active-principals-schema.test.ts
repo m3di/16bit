@@ -84,11 +84,17 @@ describe('0021_active_principals up, down and up again', () => {
       expect((await migrator.migrateTo('0020_comments')).error).toBeUndefined()
       await FIXTURES.execute(owner)
       expect(await exists()).toBe(0)
-      expect(await migrateToLatest(owner)).toEqual(['0021_active_principals'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0021_active_principals',
+        '0022_rate_limits_webhooks',
+      ])
       expect(await exists()).toBe(1)
       expect((await migrator.migrateTo('0020_comments')).error).toBeUndefined()
       expect(await exists()).toBe(0)
-      expect(await migrateToLatest(owner)).toEqual(['0021_active_principals'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0021_active_principals',
+        '0022_rate_limits_webhooks',
+      ])
     } finally {
       await owner.destroy()
       await test.drop()

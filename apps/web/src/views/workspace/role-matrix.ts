@@ -401,6 +401,16 @@ const HUB_ROWS: RowSpec[] = [
     label: 'List the agent keys of this hub',
     probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'key.list', onHub(c)) }],
   },
+  {
+    key: 'webhook.manage',
+    label: 'Manage this hub’s webhooks and read their delivery log',
+    probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'webhook.manage', onHub(c)) }],
+  },
+  {
+    key: 'hub.export',
+    label: 'Export the whole hub (items, links, history and comments)',
+    probes: [{ limit: '', decide: (ask, c) => ask(c.actor, 'hub.export', onHub(c)) }],
+  },
 ]
 
 /** Allowed only when both are: one case made of two questions. */

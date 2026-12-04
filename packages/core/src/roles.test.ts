@@ -288,6 +288,13 @@ describe('hub actions (ROLES.md "Hub actions")', () => {
       (g) => check(actor, 'key.list', { hubGrant: g }),
       [Y, F, F, F],
     ],
+    // D109, D110: the M7 rows.
+    [
+      "manage the hub's webhooks and read their delivery log",
+      (g) => check(actor, 'webhook.manage', { hubGrant: g }),
+      [Y, F, F, F],
+    ],
+    ['export the whole hub', (g) => check(actor, 'hub.export', { hubGrant: g }), [Y, F, F, F]],
     [
       'revoke agent keys for this hub',
       (g) => check(actor, 'key.revoke', { hubGrant: g }),
@@ -313,6 +320,8 @@ describe('hub actions (ROLES.md "Hub actions")', () => {
         F,
       )
       expect(check(a, 'hub.manageSchema', { hubGrant: 'hub_admin' })).toBe(F)
+      expect(check(a, 'webhook.manage', { hubGrant: 'hub_admin' })).toBe(F)
+      expect(check(a, 'hub.export', { hubGrant: 'hub_admin' })).toBe(F)
       expect(
         check(a, 'grant.set', { hubGrant: 'hub_admin', target: other('member'), role: 'viewer' }),
       ).toBe(F)
@@ -339,6 +348,8 @@ describe('hidden resources are not found, not forbidden (D27, D45)', () => {
     'comment.delete',
     'hub.manageSchema',
     'relation.target',
+    'webhook.manage',
+    'hub.export',
   ] as const
   const everyone = [
     user('owner'),
@@ -637,6 +648,8 @@ describe('agent keys (ROLES.md "Agent keys", D28, D47)', () => {
       [F, F, F],
     ],
     ['list grants', (g) => check(agent, 'grant.list', { hubGrant: g }), [F, F, F]],
+    ['manage webhooks', (g) => check(agent, 'webhook.manage', { hubGrant: g }), [F, F, F]],
+    ['export the hub', (g) => check(agent, 'hub.export', { hubGrant: g }), [F, F, F]],
   ]
   for (const [name, run, expected] of rows) {
     it(`an agent may ${name}`, () => {
@@ -647,6 +660,8 @@ describe('agent keys (ROLES.md "Agent keys", D28, D47)', () => {
   it('an agent holding a stray hub admin grant still cannot manage the hub', () => {
     expect(check(agent, 'item.write', { hubGrant: 'hub_admin' })).toBe(Y)
     expect(check(agent, 'hub.manageSchema', { hubGrant: 'hub_admin' })).toBe(F)
+    expect(check(agent, 'webhook.manage', { hubGrant: 'hub_admin' })).toBe(F)
+    expect(check(agent, 'hub.export', { hubGrant: 'hub_admin' })).toBe(F)
     // Agents are never hub admins (D28), so they never moderate comments (D94).
     expect(
       check(agent, 'comment.delete', { hubGrant: 'hub_admin', authorId: 'someone-else' }),
