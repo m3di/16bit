@@ -4,7 +4,7 @@ import { createDb } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
-import { logLevelFromEnv, type LogLevel } from './observability.ts'
+import { logLevelFromEnv, shutdownDrainMsFromEnv, type LogLevel } from './observability.ts'
 import { trustedHeaderFromEnv, type TrustedHeaderOptions } from './auth/trusted-header.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
@@ -51,8 +51,11 @@ try {
 }
 // One JSON line per request on stdout (M7-03), at LOG_LEVEL (default info).
 let logLevel: LogLevel
+// After SIGTERM, how long readiness fails while requests are still served (M7-03).
+let drainMs: number
 try {
   logLevel = logLevelFromEnv(process.env)
+  drainMs = shutdownDrainMsFromEnv(process.env)
 } catch (error) {
   console.error(`api: ${(error as Error).message}`)
   process.exit(1)
@@ -73,6 +76,13 @@ const app = buildApp({
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   console.log(`api received ${signal}, closing`)
   try {
+    // Readiness fails at once; a load balancer stops sending new requests within its probe
+    // interval, while the ones it still sends are served. Then the listener closes as before.
+    app.startDraining()
+    if (drainMs > 0) {
+      console.log(`api draining for ${String(drainMs)} ms`)
+      await new Promise((resolve) => setTimeout(resolve, drainMs))
+    }
     await app.close()
     await db.destroy()
     process.exit(0)

@@ -13,6 +13,7 @@ import {
   logLevelFromEnv,
   registerObservability,
   serializeError,
+  shutdownDrainMsFromEnv,
 } from './observability.ts'
 
 // Probes, request logs and metrics (M7-03) against a real Postgres: one workspace with an owner,
@@ -134,6 +135,39 @@ describe('probes', () => {
       for (const s of sockets) s.destroy()
       await hung.destroy().catch(() => undefined)
       await new Promise((resolve) => silent.close(resolve))
+    }
+  })
+
+  it('fails only readiness while draining, and keeps serving the rest', async () => {
+    const drainingApp = buildApp({ db: appDb })
+    try {
+      drainingApp.startDraining()
+      for (const url of ['/health/ready', '/health']) {
+        const res = await drainingApp.inject({ method: 'GET', url })
+        expect(res.statusCode, url).toBe(503)
+        expect(res.json()).toEqual({ status: 'draining' })
+      }
+      expect((await drainingApp.inject({ method: 'GET', url: '/health/live' })).statusCode).toBe(
+        200,
+      )
+      const hub = await drainingApp.inject({
+        method: 'GET',
+        url: `/v1/workspaces/${WS}/hubs/h1`,
+        headers: { cookie },
+      })
+      expect(hub.statusCode).toBe(200)
+    } finally {
+      await drainingApp.close()
+    }
+  })
+
+  it('reads SHUTDOWN_DRAIN_MS and refuses a bad one', () => {
+    expect(shutdownDrainMsFromEnv({})).toBe(0)
+    expect(shutdownDrainMsFromEnv({ SHUTDOWN_DRAIN_MS: ' 5000 ' })).toBe(5000)
+    for (const bad of ['-1', '1.5', '5s', '120001']) {
+      expect(() => shutdownDrainMsFromEnv({ SHUTDOWN_DRAIN_MS: bad }), bad).toThrow(
+        /SHUTDOWN_DRAIN_MS/,
+      )
     }
   })
 

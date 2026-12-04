@@ -10,9 +10,12 @@ import { METRICS_CONTENT_TYPE, Registry, type Counter, type Histogram } from './
 //
 // - `GET /health/live`: the process answers. Touches no database, so a slow or lost Postgres
 //   never gets an instance restarted.
-// - `GET /health/ready`: Postgres answers `SELECT 1` within `PROBE_TIMEOUT_MS`. `GET /health`
-//   is the same probe, kept for existing checks. Once `app.close()` starts (SIGTERM), Fastify
-//   answers every request with 503 (`return503OnClosing`), the probes included.
+// - `GET /health/ready`: Postgres answers `SELECT 1` within `PROBE_TIMEOUT_MS`, and the
+//   instance is not draining. `GET /health` is the same probe, kept for existing checks.
+//   On SIGTERM, server.ts calls `app.startDraining()`: ready answers 503 at once while every
+//   other route keeps serving for `SHUTDOWN_DRAIN_MS`, so a load balancer stops sending new
+//   requests before the listener closes. Once `app.close()` starts, Fastify answers every
+//   request with 503 (`return503OnClosing`).
 // - One JSON line per request through Fastify's logger (pino): method, route pattern, status,
 //   duration and the caller's principal ID. Never the URL, bodies, headers, cookies, keys or
 //   emails: the URL can hold an invite token or a search, so only the route pattern is logged.
@@ -33,6 +36,10 @@ export const LOG_LEVELS = ['fatal', 'error', 'warn', 'info', 'debug', 'trace', '
 export type LogLevel = (typeof LOG_LEVELS)[number]
 
 declare module 'fastify' {
+  interface FastifyInstance {
+    /** Fails readiness from now on; everything else keeps serving (SIGTERM, before `close`). */
+    startDraining(): void
+  }
   interface FastifyRequest {
     /** Set by routes outside `/v1` that authenticate on their own (`/mcp`), for the log line. */
     logPrincipalId: string | null
@@ -149,6 +156,25 @@ export function loggerOptions(
   }
 }
 
+/** Longest `SHUTDOWN_DRAIN_MS` accepted: past it, an orchestrator has long since killed us. */
+export const MAX_SHUTDOWN_DRAIN_MS = 120_000
+
+/**
+ * `SHUTDOWN_DRAIN_MS`: how long, after SIGTERM, the server keeps serving with readiness failed
+ * before it stops listening. Default 0. Throws unless a whole number up to 120000.
+ */
+export function shutdownDrainMsFromEnv(env: NodeJS.ProcessEnv): number {
+  const raw = env['SHUTDOWN_DRAIN_MS']?.trim()
+  if (raw === undefined || raw === '') return 0
+  const ms = /^\d+$/.test(raw) ? Number(raw) : NaN
+  if (!Number.isSafeInteger(ms) || ms > MAX_SHUTDOWN_DRAIN_MS) {
+    throw new Error(
+      `SHUTDOWN_DRAIN_MS must be a whole number of milliseconds from 0 to ${String(MAX_SHUTDOWN_DRAIN_MS)}, not "${raw}"`,
+    )
+  }
+  return ms
+}
+
 /** `LOG_LEVEL`, default `info`. Throws on a level pino doesn't know. */
 export function logLevelFromEnv(env: NodeJS.ProcessEnv): LogLevel {
   const raw = env['LOG_LEVEL']?.trim().toLowerCase()
@@ -204,6 +230,10 @@ export interface ObservabilityOptions {
 export function registerObservability(app: FastifyInstance, options: ObservabilityOptions): void {
   const { db, metrics } = options
   const probeTimeoutMs = options.probeTimeoutMs ?? PROBE_TIMEOUT_MS
+  let draining = false
+  app.decorate('startDraining', () => {
+    draining = true
+  })
   app.decorateRequest('logPrincipalId', null)
   app.addHook('onResponse', (request, reply, done) => {
     logRequest(request, reply, metrics)
@@ -229,6 +259,7 @@ export function registerObservability(app: FastifyInstance, options: Observabili
     return answered
   }
   const ready = async (_request: FastifyRequest, reply: FastifyReply) => {
+    if (draining) return reply.status(503).send({ status: 'draining' })
     if (await databaseAnswers()) return { status: 'ok' }
     return reply.status(503).send({ status: 'unavailable' })
   }
