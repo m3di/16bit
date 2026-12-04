@@ -73,11 +73,11 @@ Each has a recommendation.
 
 ### Gate batch (maintainer review)
 
-**M9-01 Contracts, migration 0022, ROLES and decisions** (backend, needs-human). Q1 to Q6 in one PR, reviewed, then your yes.
+**M9-01 Contracts, the next migration, ROLES and decisions** (backend, needs-human). Q1 to Q6 in one PR, reviewed, then your yes.
 
 ### Backend
 
-- **M9-02 Operations** (Q7). It can start before M9-01.
+- **M9-02 Operations** (Q7): only what M7 didn't already deliver (M7 brings probes, logs, metrics and `DATABASE_POOL_MAX`). It can start before M9-01.
 - **M9-03 Gateway auto-join, identity and open hubs** (Q1 to Q3). Depends on M9-01.
 - **M9-04 External OAuth on `/mcp`** and delegated principals (Q4), tested against a small fake authorization server in CI. Depends on M9-01.
 - **M9-05 Structure rights and history** (Q5). Depends on M9-01.

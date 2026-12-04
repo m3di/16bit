@@ -1,6 +1,6 @@
 # Sprint 8 backlog: hardening
 
-The initial plan for M7. Once the maintainer has answered the questions, each entry becomes a task in the Build hub (`create_item` in `build-tasks`, D90). The M7 issues already in the hub (#214, #215, #338) are reused, not duplicated. From then on the Build hub is the source of truth, and this file is not edited.
+The initial plan for M7. Once the maintainer has answered the questions, each entry becomes a task in the Build hub (`create_item` in `build-tasks`, D90). The M7 tasks already in the hub (BLD-10, BLD-11, BLD-25; their GitHub issues #214, #215 and #338 were closed when they moved into the hub) are reused, not duplicated. From then on the Build hub is the source of truth, and this file is not edited.
 
 **Direction (maintainer, 2026-12-05):** finish 16bit's development before any deployment. The milestones are:
 - **M7:** hardening, this plan.
@@ -100,7 +100,7 @@ Each has a recommendation.
 
 **Q8. E2E sharding.** Three shards in a matrix, with a merged HTML report, and the `budgets` project in its own job. New specs cover every gap above, plus webhooks (with a receiver inside the test) and export. **Recommendation:** yes.
 
-**Q9. OIDC is dropped.** #216 (BLD-12), #337 (BLD-24) and #339 (BLD-26) are closed as not planned, and D73 is amended. A gateway (D72) covers single sign-on. **Recommendation:** yes, as you decided.
+**Q9. OIDC is dropped.** The hub tasks BLD-12 (#216), BLD-24 (#337) and BLD-26 (#339) are marked done as not planned, with a cause, and D73 is amended in this PR. A gateway (D72) covers single sign-on. **Recommendation:** yes, as you decided.
 
 **Q10. Held items.** The core-docs batch rides in M7-01 if you say yes to it. BLD-60 joins wave 1. BLD-14 stays unscheduled.
 

@@ -67,7 +67,7 @@ Comments, mentions, reactions, the activity block, rich text with the document b
 
 End-to-end coverage for every major function, sharded across runners. Load tests. Several API instances behind a load balancer, with probes, logs and metrics. Signed webhooks. Full hub export with items, links and history, and backup and restore documentation (D73; OIDC dropped, a login gateway covers single sign-on, D72).
 
-*Exit:* every major function has an end-to-end test in a sharded suite; the load test passes with 3 instances behind a proxy, losing one mid-run; hubs export whole; webhooks deliver signed and in order.
+*Exit:* every major function has an end-to-end test in a sharded suite; the load test passes with 3 instances behind a proxy, losing one mid-run; hubs export whole; webhooks deliver signed and in order; `docs/OPERATIONS.md` covers running, backing up and restoring.
 
 ## M8: the UI pass
 
