@@ -1,7 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import config, { builtServer, E2E_SIGN_IN_LIMIT_PER_IP, runsOnBuilt } from './playwright.config.ts'
 
 describe('playwright config', () => {
+  // The tests that read the config under other env vars import it afresh.
+  afterEach(() => {
+    vi.unstubAllEnvs()
+    vi.resetModules()
+  })
+
   it('runs specs from tests/ in parallel so they can be sharded', () => {
     expect(config.testDir).toBe('./tests')
     expect(config.fullyParallel).toBe(true)
@@ -19,6 +25,28 @@ describe('playwright config', () => {
     expect(match.test('large-folder-budgets.spec.ts')).toBe(true)
     expect(ignore.test('large-folder-budgets.spec.ts')).toBe(true)
     expect(ignore.test('large-folder.spec.ts')).toBe(false)
+  })
+
+  it('lets CI run the built-app specs on a runner of their own (M7-07)', async () => {
+    vi.stubEnv('E2E_BUILT_ALONE', '1')
+    vi.resetModules()
+    const alone = (await import('./playwright.config.ts')).default
+    const budgets = (alone.projects ?? []).find((p) => p.name === 'budgets')
+    const production = (alone.projects ?? []).find((p) => p.name === 'production')
+    // Still after the production specs and one at a time, but without pulling in `chromium`,
+    // which the shards run.
+    expect(budgets).toMatchObject({ dependencies: ['production'], workers: 1 })
+    expect(production?.dependencies).toEqual(['setup'])
+  })
+
+  it('writes a blob in CI for the merged report, and only a list locally (M7-07)', async () => {
+    vi.stubEnv('CI', '1')
+    vi.resetModules()
+    const inCi = (await import('./playwright.config.ts')).default
+    expect(inCi.reporter).toEqual([['list'], ['blob']])
+    vi.stubEnv('CI', '')
+    vi.resetModules()
+    expect((await import('./playwright.config.ts')).default.reporter).toBe('list')
   })
 
   it('runs the production specs on the production build, and not on the dev server', () => {

@@ -419,7 +419,14 @@ The team's working hub runs in its own local stack, so nothing done in a worktre
 
 ## CI
 
-On every pull request and on `main`: install, lint, typecheck, unit tests, build, then end-to-end tests with a Postgres service container. A parallel job builds the container image (never pushed) and smoke-tests it with `docker compose up`, then builds the `team` target and checks the team stack: seed, dry run, keys and an MCP call, the dev seed refusing the team database, and a backup restored into a fresh volume. M0 uses GitHub-hosted runners only. End-to-end tests are written so they can be sharded across runners later.
+On every pull request and on `main`: install, lint, typecheck, unit tests, build, then end-to-end tests with a Postgres service container. A parallel job builds the container image (never pushed) and smoke-tests it with `docker compose up`, then builds the `team` target and checks the team stack: seed, dry run, keys and an MCP call, the dev seed refusing the team database, and a backup restored into a fresh volume. M0 uses GitHub-hosted runners only.
+
+End-to-end tests run on four runners at once (M7-07), each with its own Postgres, migrated and seeded:
+- **End-to-end shard 1/3 to 3/3:** the `chromium` project against the dev server, split with `--shard`. Every shard runs `setup` first and seeds `seed:large`, since the split decides which shard gets the large-folder specs. The matrix doesn't fail fast, so one run lists every failing spec.
+- **End-to-end on the production build:** one build of the web app, the `production` specs, then the `budgets` one at a time with nothing else on the runner. `E2E_BUILT_ALONE=1` makes `budgets` wait only for `production` there; without it, as in a local full run, they still wait for `chromium` too.
+- **End-to-end**, the required check: it merges the four blob reports into one HTML report (the `playwright-report` artifact, with the traces of failed tests) and passes only if all four jobs passed. Its name is the old job's, so branch protection is unchanged.
+
+Specs are shard-safe: each creates its own items and assumes nothing about which specs ran before it or next to it.
 
 ## Deployment
 
