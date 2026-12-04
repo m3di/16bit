@@ -31,7 +31,7 @@ export class Unresolved extends Error {
   }
 }
 
-/** Zone names both Postgres (`pg_timezone_names`) and Intl know, read once per process. */
+/** Zone names Postgres (`pg_timezone_names`) and Intl both know and read alike, once per process. */
 let zones: Promise<ReadonlySet<string>> | null = null
 
 /** True if Intl can format in `tz`: the digest and the web app format dates with it. */
@@ -44,16 +44,73 @@ function intlKnows(tz: string): boolean {
   }
 }
 
+/** Intl's offset from UTC in `tz` at `at`, in seconds. `tz` must be one `intlKnows`. */
+function intlOffset(tz: string, at: Date): number {
+  const parts = new Intl.DateTimeFormat('en-US', {
+    timeZone: tz,
+    year: 'numeric',
+    month: 'numeric',
+    day: 'numeric',
+    hour: 'numeric',
+    minute: 'numeric',
+    second: 'numeric',
+    hourCycle: 'h23',
+  }).formatToParts(at)
+  const part = (type: string) => Number(parts.find((p) => p.type === type)?.value)
+  const local = Date.UTC(
+    part('year'),
+    part('month') - 1,
+    part('day'),
+    part('hour'),
+    part('minute'),
+    part('second'),
+  )
+  return (local - at.getTime()) / 1000
+}
+
+/**
+ * The zone names to accept: in `pg_timezone_names`, known to Intl, and read alike by both.
+ * Postgres reads a name that is also an abbreviation (`pg_timezone_abbrevs`) in `AT TIME ZONE` as
+ * the abbreviation's fixed offset, so `CET`, `EET`, `MET` and `WET` lose their summer time there
+ * while Intl keeps it (BLD-60). Such a name is kept only if its offsets in mid-January and
+ * mid-July of this year match Intl's: `EST`, `GMT` and `UTC` are fixed on both sides.
+ */
+async function loadZones(trx: Trx): Promise<ReadonlySet<string>> {
+  const year = new Date().getUTCFullYear()
+  const jan = new Date(Date.UTC(year, 0, 15, 12))
+  const jul = new Date(Date.UTC(year, 6, 15, 12))
+  const offset = (at: Date) =>
+    sql<number>`EXTRACT(EPOCH FROM (${at.toISOString()}::timestamptz AT TIME ZONE n.name)
+      - (${at.toISOString()}::timestamptz AT TIME ZONE 'UTC'))::int`
+  const { rows } = await sql<{ name: string; jan: number | null; jul: number | null }>`
+    SELECT n.name,
+           CASE WHEN a.abbrev IS NOT NULL THEN ${offset(jan)} END AS jan,
+           CASE WHEN a.abbrev IS NOT NULL THEN ${offset(jul)} END AS jul
+      FROM pg_timezone_names n
+      LEFT JOIN (SELECT DISTINCT lower(abbrev) AS abbrev FROM pg_timezone_abbrevs) a
+        ON a.abbrev = lower(n.name)
+  `.execute(trx)
+  return new Set(
+    rows
+      .filter(
+        (r) =>
+          intlKnows(r.name) &&
+          (r.jan === null ||
+            (r.jan === intlOffset(r.name, jan) && r.jul === intlOffset(r.name, jul))),
+      )
+      .map((r) => r.name),
+  )
+}
+
 /**
  * 422 `invalid_time_zone` unless `tz` is a name in `pg_timezone_names` (D81) that Intl can also
- * format: Postgres alone knows `posixrules` and `Factory`, and a zone the two sides read
- * differently would group a row under one day and list it under another. The list is read once
- * per process: it changes only with the server's time zone data.
+ * format and that both read alike: Postgres alone knows `posixrules` and `Factory`, and reads
+ * `CET` as a fixed offset where Intl applies summer time. A zone the two sides read differently
+ * would group a row under one day (`/aggregate`) and list it under another (the digest). The
+ * list is read once per process: it changes only with the server's time zone data.
  */
 export async function checkTimeZone(trx: Trx, tz: string): Promise<void> {
-  zones ??= sql<{ name: string }>`SELECT name FROM pg_timezone_names`
-    .execute(trx)
-    .then(({ rows }) => new Set(rows.map((r) => r.name).filter(intlKnows)))
+  zones ??= loadZones(trx)
   let known: ReadonlySet<string>
   try {
     known = await zones
