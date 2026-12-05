@@ -216,9 +216,11 @@ jobs:
           umask 077
           printf 'TEAM_POSTGRES_PASSWORD=%s\nTEAM_API_PASSWORD=%s\n' \
             "$(openssl rand -hex 24)" "$(openssl rand -hex 24)" > .env.team
-          # As `team:up` leaves it, with this PR's compose file in place of origin/main's.
-          mkdir -p backups/issues .worktrees/team-build
-          cp compose.team.yaml .worktrees/team-build/
+          # As `team:up` leaves it: a clean detached worktree at origin/main, here this PR's
+          # commit standing in for origin/main (a local ref in this throwaway clone only).
+          git update-ref refs/remotes/origin/main HEAD
+          git worktree add --quiet --detach .worktrees/team-build HEAD
+          mkdir -p backups/issues
           cp scripts/fixtures/team-issues.json backups/issues/issues.json
           team="docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team"
           sql() { $team exec -T db psql -U sixteenbit -d sixteenbit_team -tAc "$1"; }
@@ -252,6 +254,12 @@ jobs:
           # The dev seed refuses the team database and writes nothing.
           if $team run --rm -T migrate node src/seed.ts --force; then echo 'dev seed ran'; exit 1; fi
           test "$(sql 'select string_agg(id, $$,$$) from workspace')" = team
+
+          # A modified build worktree is refused before anything runs (#345).
+          echo '# local edit' >> .worktrees/team-build/compose.team.yaml
+          if node scripts/team.ts backup; then echo 'modified worktree accepted'; exit 1; fi
+          test -z "$(ls backups/team-*.dump 2>/dev/null)"
+          git -C .worktrees/team-build checkout -- compose.team.yaml
 
           node scripts/team.ts backup
           dump=$(ls backups/team-*.dump)
