@@ -3,13 +3,13 @@
 // The load, on the 2,000-task hub of `pnpm seed:large --project`, with the people and agents
 // prepare.ts made:
 // - 15 agents, each with its own editor key, in a cycle every AGENT_CYCLE_MS: create an item
-//   (in a folder of its own, so the backlog stays at 2,000 tasks) no one writes again (a one-shot change) and send the create again with the same
-//   clientMutationId, as a client whose answer was lost would; read one of its items and patch
-//   it over HTTP, patch its other item with the `patch_item` MCP tool, then
-//   `claim_item` an item of a shared pool and `release_claim` it when the claim was won. A
-//   contended claim (412) is an answer, not an error. A write that got no answer (the instance
-//   died, the proxy said 502) is sent again with the same clientMutationId (D59), so it lands
-//   once whichever instance takes it.
+//   no one writes again (a one-shot change; in a folder of its own, so the backlog stays at
+//   2,000 tasks) and send the create again with the same clientMutationId, as a client whose
+//   answer was lost would; read one of its items and patch it over HTTP, patch its other item
+//   with the `patch_item` MCP tool, then `claim_item` an item of a shared pool and
+//   `release_claim` it when the claim was won. A contended claim (412) is an answer, not an
+//   error. A write that got no answer (the instance died, the proxy said 502) is sent again
+//   with the same clientMutationId (D59), so it lands once whichever instance takes it.
 // - 50 people, each signed in with a session of their own, holding a feed socket on the hub
 //   and reading the Home and My work views (view data) every READ_EVERY_MS, one read at a time.
 //
@@ -154,7 +154,9 @@ const thresholds = {
   feed_errors: ['count==0'],
   people_checked: [`count==${String(PEOPLE)}`],
   one_shot_created: ['count>0'],
-  // Every person checked every one-shot item of the run.
+  // At least one checked here; that every person checked every item created (and so that
+  // GET /changes dropped none) is run.sh's check on the results, since a threshold reads one
+  // metric only.
   one_shot_checked: ['count>0'],
   replays_matched: ['count>0'],
   replay_mismatches: ['count==0'],
@@ -311,8 +313,9 @@ export function agent(data) {
   while (Date.now() < end) {
     const started = Date.now()
 
-    // 0. Create an item, in a folder of its own, that nothing writes again: a one-shot change. A socket that
-    // misses it can't be covered by a later write to the same item, so it shows at the end.
+    // 0. Create an item, in a folder of its own, that nothing writes again: a one-shot change.
+    // A socket that misses it can't be covered by a later write to the same item, so it shows
+    // at the end.
     // Then send the same create again, as a client whose answer was lost would (D59): it must
     // answer the same item, whichever instance takes it.
     {

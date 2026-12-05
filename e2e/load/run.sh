@@ -129,6 +129,17 @@ if [ -n "$killed_at" ]; then
 fi
 echo '::endgroup::'
 
+# Every person checked every one-shot item the agents were answered for: if GET /changes had
+# dropped one, the people's comparison would miss it on both sides. A k6 threshold reads one
+# metric only, so this one is checked here.
+for f in results/one-instance.json results/three-instances.json results/three-instances-kill.json; do
+  [ -f "$f" ] || continue
+  if ! jq -e '.oneShotCreated > 0 and .oneShotCheckedPerPerson >= .oneShotCreated' "$f" >/dev/null; then
+    jq -r '"\(.label): \(.oneShotCreated) one-shot items created, but \(.oneShotCheckedPerPerson) checked per person"' "$f" >&2
+    status=1
+  fi
+done
+
 # The job summary: one row per run.
 if [ -n "${GITHUB_STEP_SUMMARY:-}" ]; then
   {
