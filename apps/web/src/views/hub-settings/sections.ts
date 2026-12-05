@@ -3,7 +3,7 @@
 
 /** The sections of hub settings, in nav order. */
 export type HubSettingsSection =
-  'general' | 'access' | 'folders' | 'attributes' | 'views' | 'keys' | 'danger'
+  'general' | 'access' | 'folders' | 'attributes' | 'views' | 'keys' | 'webhooks' | 'danger'
 
 export const SECTION_ROUTES: Record<HubSettingsSection, string> = {
   general: 'hub-settings-general',
@@ -12,6 +12,7 @@ export const SECTION_ROUTES: Record<HubSettingsSection, string> = {
   attributes: 'hub-settings-attributes',
   views: 'hub-settings-views',
   keys: 'hub-settings-keys',
+  webhooks: 'hub-settings-webhooks',
   danger: 'hub-settings-danger',
 }
 
@@ -22,6 +23,7 @@ export const SECTION_LABELS: Record<HubSettingsSection, string> = {
   attributes: 'Attributes',
   views: 'Root views',
   keys: 'Agent keys',
+  webhooks: 'Webhooks',
   danger: 'Danger zone',
 }
 
@@ -33,5 +35,6 @@ export const SECTION_PATHS: Record<HubSettingsSection, string> = {
   attributes: 'attributes',
   views: 'views',
   keys: 'agent-keys',
+  webhooks: 'webhooks',
   danger: 'danger',
 }
