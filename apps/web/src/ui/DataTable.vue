@@ -3,7 +3,9 @@ import { defaultRangeExtractor, useVirtualizer, type Range } from '@tanstack/vue
 import {
   computed,
   nextTick,
+  onBeforeUnmount,
   onBeforeUpdate,
+  onMounted,
   onUpdated,
   ref,
   shallowRef,
@@ -16,6 +18,7 @@ import {
   VIRTUAL_HEADER_HEIGHT,
   VIRTUAL_OVERSCAN,
   VIRTUAL_ROW_HEIGHT,
+  needsScrollStop,
   rowKeyIndex,
   sameWindows,
   windowOffsets,
@@ -307,12 +310,16 @@ const rowEls = {
 // A row moved to may not be rendered or loaded yet: focus it once it renders, and select it
 // once it loads.
 const focusPending = ref(-1)
+/** A selector for the control inside the pending row that takes focus, instead of the row. */
+let focusWithin = ''
 const selectPending = ref(-1)
 function focusIfRendered() {
   const el = rowEls.get(focusPending.value)
   if (focusPending.value < 0 || !el) return
   focusPending.value = -1
-  el.focus({ preventScroll: true })
+  const target = (focusWithin && el.querySelector<HTMLElement>(focusWithin)) || el
+  focusWithin = ''
+  target.focus({ preventScroll: true })
 }
 // A focused placeholder is replaced by a new element when its row arrives: focus goes to the
 // row that took its place, so a keyboard move to a row not loaded yet keeps focus.
@@ -348,6 +355,7 @@ const pageRows = () => {
 function moveTo(index: number) {
   setActive(index)
   virtualizer.value.scrollToIndex(index, { align: 'auto' })
+  focusWithin = ''
   focusPending.value = index
   void nextTick(focusIfRendered)
   const row = rowOf(index)
@@ -385,10 +393,66 @@ function onVirtualRowClick(event: MouseEvent, index: number, row: Row | undefine
   if (row) emit('select', row, 'pointer')
 }
 
+// A box that overflows with nothing focusable inside (read-only rows at phone width) is a tab
+// stop of its own, a region named by the caption, so the arrow keys scroll it in Safari too
+// (issue 188). Virtual rows always hold the tab stop, so a virtual box never needs it. Checked
+// again when the box or the table changes size, and when content inside it changes.
+const scrollStop = ref(false)
+let resizeObserver: ResizeObserver | undefined
+let mutationObserver: MutationObserver | undefined
+function checkScrollStop() {
+  const el = box.value
+  scrollStop.value = !virtual.value && !!el && needsScrollStop(el)
+}
+function observeScrollBox() {
+  resizeObserver?.disconnect()
+  mutationObserver?.disconnect()
+  resizeObserver = mutationObserver = undefined
+  scrollStop.value = false
+  const el = box.value
+  if (virtual.value || !el) return
+  if (typeof ResizeObserver !== 'undefined') {
+    resizeObserver = new ResizeObserver(checkScrollStop)
+    resizeObserver.observe(el)
+    const table = el.querySelector('table')
+    if (table) resizeObserver.observe(table)
+  }
+  if (typeof MutationObserver !== 'undefined') {
+    mutationObserver = new MutationObserver(checkScrollStop)
+    mutationObserver.observe(el, {
+      childList: true,
+      subtree: true,
+      attributes: true,
+      attributeFilter: ['href', 'disabled', 'tabindex', 'contenteditable', 'type'],
+    })
+  }
+  checkScrollStop()
+}
+onMounted(observeScrollBox)
+watch(virtual, observeScrollBox, { flush: 'post' })
+onBeforeUnmount(() => {
+  resizeObserver?.disconnect()
+  mutationObserver?.disconnect()
+})
+
 defineExpose({
   /** Scrolls a row into view, as when the selected row moves after a change (D61). */
   scrollToIndex: (index: number) => {
     virtualizer.value.scrollToIndex(index, { align: 'auto' })
+  },
+  /**
+   * Scrolls a row into view and focuses it, or the control in it `within` names (such as its
+   * link), once it renders. The row becomes the active row, so it is rendered even before the
+   * scroll brings it into view. For focus that must go back to a row scrolled out of the table,
+   * as when a sheet over it closes (issue 314).
+   */
+  focusRow: (index: number, within = '') => {
+    if (index < 0 || index >= rowCount) return
+    setActive(index)
+    virtualizer.value.scrollToIndex(index, { align: 'auto' })
+    focusWithin = within
+    focusPending.value = index
+    void nextTick(focusIfRendered)
   },
   /** Whether a row is in the visible part of the box, not counting rows rendered around it. */
   isInView: (index: number) => {
@@ -401,13 +465,23 @@ defineExpose({
 <template>
   <!-- Wide tables scroll inside their own box. `relative` keeps absolutely placed screen-reader
        text in cells (links' "opens in a new tab") inside the box, not widening the page. A
-       virtual table also scrolls down inside it, under a sticky header. -->
+       virtual table also scrolls down inside it, under a sticky header. A box that overflows
+       with nothing focusable inside is itself a tab stop, named by the caption (issue 188);
+       its focus ring sits inside it, where the box cannot clip it. -->
   <div
     ref="box"
     class="relative min-w-0"
-    :class="virtual ? 'overflow-auto overscroll-y-contain' : 'overflow-x-auto'"
+    :class="
+      virtual
+        ? 'overflow-auto overscroll-y-contain'
+        : 'overflow-x-auto focus-visible:-outline-offset-2'
+    "
     :style="virtual ? { height: boxHeight } : undefined"
     :data-virtual="virtual ? '' : undefined"
+    :tabindex="scrollStop ? 0 : undefined"
+    :role="scrollStop ? 'region' : undefined"
+    :aria-label="scrollStop ? caption : undefined"
+    :data-scroll-stop="scrollStop ? '' : undefined"
   >
     <!-- Virtual rows have a fixed height, so borders sit on the cells (separate borders) where
          they count inside the 38px, and the layout is fixed so columns do not jump. -->

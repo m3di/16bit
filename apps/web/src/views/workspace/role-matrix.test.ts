@@ -1,6 +1,7 @@
 import { ACTIONS, can, type Action } from '@16bit/core'
 import { describe, expect, it } from 'vitest'
 import {
+  FALLBACK_LIMIT,
   hubRoleCapText,
   roleMatrices,
   type Ask,
@@ -54,6 +55,35 @@ describe('roleMatrices', () => {
     }
   })
 
+  it('words every limit: the fallback never shows', () => {
+    const { workspace, hub } = roleMatrices()
+    const fallbacks = [workspace, hub].flatMap((m) =>
+      m.rows.flatMap((row) =>
+        m.columns
+          .filter((c) => {
+            const v = row.cells[c.key]
+            return (
+              v?.kind === 'limited' && (v.limits.length === 0 || v.limits.includes(FALLBACK_LIMIT))
+            )
+          })
+          .map((c) => `${m.key} ${row.key} / ${c.key}`),
+      ),
+    )
+    expect(fallbacks, 'cells needing a worded limit').toEqual([])
+  })
+
+  it('leaves out a narrower limit when the broader case is refused, keeping the broader one', () => {
+    // Owners may not remove owners at all here, so "Not the last owner" narrows a refusal.
+    const ask = ((actor, action, ...args) => {
+      const target = (args[0] as { target?: { workspaceRole: string } } | undefined)?.target
+      if (action === 'member.remove' && target?.workspaceRole === 'owner') return 'forbidden'
+      return can(actor, action, ...args)
+    }) as Ask
+    expect(cell(roleMatrices(ask).workspace, 'member.remove', 'owner')).toEqual(
+      limited('Not owners'),
+    )
+  })
+
   describe('workspace table (docs/ROLES.md, workspace actions)', () => {
     const { workspace: w } = roleMatrices()
 
@@ -77,11 +107,11 @@ describe('roleMatrices', () => {
       expect(cell(w, 'invite', 'owner')).toEqual(yes)
       expect(cell(w, 'invite', 'admin')).toEqual(limited('Not owner invites'))
       expect(cell(w, 'invite', 'member')).toEqual(no)
-      expect(cell(w, 'member.changeRole', 'admin')).toEqual(
-        limited('Not to or from owner', 'Not the last owner'),
-      )
+      // An admin cannot act on an owner at all, so "Not the last owner" would say nothing new.
+      expect(cell(w, 'member.changeRole', 'admin')).toEqual(limited('Not to or from owner'))
       expect(cell(w, 'member.changeRole', 'owner')).toEqual(limited('Not the last owner'))
-      expect(cell(w, 'member.remove', 'admin')).toEqual(limited('Not owners', 'Not the last owner'))
+      expect(cell(w, 'member.remove', 'admin')).toEqual(limited('Not owners'))
+      expect(cell(w, 'member.remove', 'owner')).toEqual(limited('Not the last owner'))
       expect(cell(w, 'grant.any', 'admin')).toEqual(limited('Not an owner’s grant'))
       expect(cell(w, 'grant.any', 'owner')).toEqual(yes)
       expect(cell(w, 'hub.delete', 'admin')).toEqual(limited('Not one an owner holds a grant on'))

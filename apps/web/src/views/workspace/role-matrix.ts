@@ -34,6 +34,12 @@ export interface MatrixColumn {
 interface Probe {
   limit: string
   decide: (ask: Ask, column: MatrixColumn) => Decision
+  /**
+   * The broader case this one narrows. When `can()` refuses it, this limit says nothing new
+   * (an admin who cannot change an owner's role at all is not also told "Not the last owner"),
+   * so it is left out. The broader case is a probe of the same row, so its limit shows instead.
+   */
+  within?: (ask: Ask, column: MatrixColumn) => Decision
 }
 
 interface RowSpec {
@@ -165,6 +171,12 @@ const WORKSPACE_ROWS: RowSpec[] = [
             role: 'admin',
             ownerCount: 1,
           }),
+        within: (ask, c) =>
+          ask(c.actor, 'member.changeRole', {
+            target: other('owner'),
+            role: 'admin',
+            ownerCount: MANY_OWNERS,
+          }),
       },
     ],
   },
@@ -186,6 +198,8 @@ const WORKSPACE_ROWS: RowSpec[] = [
         limit: 'Not the last owner',
         decide: (ask, c) =>
           ask(c.actor, 'member.remove', { target: other('owner'), ownerCount: 1 }),
+        within: (ask, c) =>
+          ask(c.actor, 'member.remove', { target: other('owner'), ownerCount: MANY_OWNERS }),
       },
     ],
   },
@@ -418,12 +432,20 @@ function worst(a: Decision, b: Decision): Decision {
   return a === 'allow' ? b : a
 }
 
+/**
+ * The limit shown for a refused case that has no wording of its own. It should never show:
+ * a test fails when it does, so a change to `can()` that refuses a main case forces real words.
+ */
+export const FALLBACK_LIMIT = 'Only in part'
+
 function cellOf(spec: RowSpec, column: MatrixColumn, ask: Ask): MatrixCell {
   const refused = spec.probes.filter((p) => p.decide(ask, column) !== 'allow')
   if (refused.length === 0) return { kind: 'yes' }
   if (refused.length === spec.probes.length) return { kind: 'no' }
-  // A refused main case (no limit of its own) still counts as a limit worth saying.
-  return { kind: 'limited', limits: refused.map((p) => p.limit || 'Only in part') }
+  const limits = refused
+    .filter((p) => !p.within || p.within(ask, column) === 'allow')
+    .map((p) => p.limit || FALLBACK_LIMIT)
+  return { kind: 'limited', limits }
 }
 
 function build(
@@ -480,8 +502,8 @@ export function hubRoleCapText(): string {
   return `A hub grant is capped by the workspace role: ${parts.join('; ')}.`
 }
 
-export const CELL_TEXT: Record<MatrixCell['kind'], string> = {
+/** A limited cell reads "Yes" and then its limits as a list. */
+export const CELL_TEXT: Record<'yes' | 'no', string> = {
   yes: 'Yes',
   no: 'No',
-  limited: 'Yes, with limits',
 }
