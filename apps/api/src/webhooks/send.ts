@@ -98,8 +98,15 @@ export class WebhookAddressError extends Error {
   }
 }
 
-/** The host's addresses within `timeoutMs` (empty: no such name); rejects on a timeout. */
-export type Resolver = (host: string, timeoutMs: number) => Promise<ResolvedAddress[]>
+/**
+ * The host's addresses within `timeoutMs` (empty: no such name); rejects on a timeout. `signal`
+ * aborts when the deadline wins the race, so the lookup can stop there.
+ */
+export type Resolver = (
+  host: string,
+  timeoutMs: number,
+  signal: AbortSignal,
+) => Promise<ResolvedAddress[]>
 
 class DnsTimeout extends Error {}
 
@@ -108,9 +115,17 @@ class DnsTimeout extends Error {}
  * replaces the system's nameservers (tests).
  */
 export function caresResolver(servers?: string[]): Resolver {
-  return async (host, timeoutMs) => {
+  return async (host, timeoutMs, signal) => {
     const resolver = new DnsResolver({ timeout: Math.max(1, Math.ceil(timeoutMs)), tries: 1 })
     if (servers) resolver.setServers(servers)
+    // When the deadline wins the race, stop the queries instead of leaving them to time out.
+    signal.addEventListener(
+      'abort',
+      () => {
+        resolver.cancel()
+      },
+      { once: true },
+    )
     const answers = await Promise.allSettled([resolver.resolve4(host), resolver.resolve6(host)])
     const addresses: ResolvedAddress[] = []
     let timedOut = false
@@ -129,14 +144,20 @@ export function caresResolver(servers?: string[]): Resolver {
 
 const systemResolver = caresResolver()
 
-/** `promise`, or a `DnsTimeout` once `ms` have passed, whichever comes first. */
-function withDeadline<T>(promise: Promise<T>, ms: number): Promise<T> {
+/**
+ * `start(signal)`, or a `DnsTimeout` once `ms` have passed, whichever comes first. When the
+ * deadline wins, `signal` aborts, so the work can be cancelled.
+ */
+function withDeadline<T>(start: (signal: AbortSignal) => Promise<T>, ms: number): Promise<T> {
+  const controller = new AbortController()
   let timer: NodeJS.Timeout | undefined
   const deadline = new Promise<never>((_, reject) => {
     timer = setTimeout(() => {
+      controller.abort()
       reject(new DnsTimeout())
     }, ms)
   })
+  const promise = start(controller.signal)
   return Promise.race([promise, deadline]).finally(() => {
     clearTimeout(timer)
   })
@@ -170,7 +191,8 @@ export async function resolveWebhookAddress(
   } else {
     const ms = options.timeoutMs ?? WEBHOOK_TIMEOUT_MS
     try {
-      addresses = await withDeadline((options.resolve ?? systemResolver)(host, ms), ms)
+      const resolve = options.resolve ?? systemResolver
+      addresses = await withDeadline((signal) => resolve(host, ms, signal), ms)
     } catch (error) {
       throw new WebhookAddressError(host, error instanceof DnsTimeout)
     }

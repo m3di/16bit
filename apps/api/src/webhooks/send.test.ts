@@ -94,15 +94,22 @@ describe('refused addresses', () => {
 describe('a DNS lookup that never answers', () => {
   it('is cut off at the deadline, by the race and by c-ares on a silent nameserver', async () => {
     const never: Resolver = () => new Promise(() => {})
+    let cancelled = false
+    const watched: Resolver = (_host, _ms, signal) =>
+      new Promise(() => {
+        signal.addEventListener('abort', () => (cancelled = true))
+      })
     let started = Date.now()
     const error = await resolveWebhookAddress(new URL('https://slow.test/'), {
       allowPrivate: false,
-      resolve: never,
+      resolve: watched,
       timeoutMs: 200,
     }).catch((e: unknown) => e)
     expect(error).toBeInstanceOf(WebhookAddressError)
     expect((error as WebhookAddressError).timedOut).toBe(true)
     expect(Date.now() - started).toBeLessThan(1000)
+    // The lookup is told to stop when the deadline wins.
+    expect(cancelled).toBe(true)
 
     started = Date.now()
     expect(

@@ -131,6 +131,14 @@ export async function query(
   return ((await res.json()) as { items: Item[] }).items
 }
 
+// D83 counts a person's `/aggregate`, view-data and digest requests together: at most 4 in
+// flight per API process, and the next is 429. A page shows one view and reads its data one
+// request at a time (useRootView), so a spec holds at most two as one person when its expected
+// side asks one aggregate at a time per client. Asking every block's at once, next to the page's
+// own refetch after a write, went over the 4 (BLD-74). The queue is keyed by the client object:
+// keep each person's client in one const and pass that, or two copies queue apart.
+const aggregateTurn = new WeakMap<Api, Promise<unknown>>()
+
 export async function aggregate(
   client: Api,
   body: {
@@ -141,9 +149,17 @@ export async function aggregate(
     tz?: string
   },
 ): Promise<AggregateGroup[]> {
-  const res = await client.post('/aggregate', body)
-  await expectStatus(res, 200)
-  return aggregateResultSchema.parse(await res.json()).groups
+  const ask = async () => {
+    const res = await client.post('/aggregate', body)
+    await expectStatus(res, 200)
+    return aggregateResultSchema.parse(await res.json()).groups
+  }
+  const answer = (aggregateTurn.get(client) ?? Promise.resolve()).then(ask)
+  aggregateTurn.set(
+    client,
+    answer.catch(() => undefined),
+  )
+  return answer
 }
 
 /** The current sprint as `$now` finds it in `tz`: the seeded Home's "sprint" rule. */
