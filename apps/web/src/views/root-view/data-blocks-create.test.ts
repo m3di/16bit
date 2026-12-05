@@ -1,8 +1,9 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import { parseViewTree, type Block, type BlockInput } from '@16bit/core'
 import { nextTick, type Component } from 'vue'
+import type { VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
-import { findAll, fire, mount, type FakeNode } from '../../test/fake-dom.ts'
+import { mountIn, squeeze } from '../../test/mount.ts'
 import BoardBlock from './blocks/BoardBlock.vue'
 import ListBlock from './blocks/ListBlock.vue'
 import { task, testHost, testRouter, withHost } from './data-fixtures.test-utils.ts'
@@ -21,14 +22,9 @@ function parsed(input: BlockInput): Block {
   return block
 }
 
-const textOf = (n: FakeNode): string => n.text + n.children.map(textOf).join('')
-
 /** The "New item" button named "New item in <label>". */
-function newItemIn(root: FakeNode, label: string): FakeNode {
-  const button = findAll(
-    root,
-    (n) => n.tag === 'button' && textOf(n).replace(/\s+/g, ' ').trim() === `New item in ${label}`,
-  )[0]
+function newItemIn(view: VueWrapper, label: string) {
+  const button = view.findAll('button').find((n) => squeeze(n.text()) === `New item in ${label}`)
   if (!button) throw new Error(`no "New item in ${label}"`)
   return button
 }
@@ -42,9 +38,9 @@ async function mounted(component: Component, block: Block, load: BlockLoad) {
   const host = testHost()
   const router = testRouter()
   await router.push('/w/w/hubs/bld/home')
-  const { root } = mount(withHost(component, { block, load, level: 3 }, host), {}, [router])
+  const view = mountIn(withHost(component, { block, load, level: 3 }, host), {}, [router])
   await nextTick()
-  return { root, host }
+  return { view, host }
 }
 
 // Owner is me: a preset. "Has an epic" is not an equality, so it presets nothing.
@@ -62,7 +58,7 @@ describe('"New item" in a composed view', () => {
       type: 'list',
       config: { binding: { folderId: 'b', where }, groupBy: { attribute: 'stage' }, create: true },
     })
-    const { root, host } = await mounted(ListBlock, block, {
+    const { view, host } = await mounted(ListBlock, block, {
       state: 'ready',
       status: {
         status: 'ok',
@@ -77,7 +73,7 @@ describe('"New item" in a composed view', () => {
         },
       },
     })
-    fire(newItemIn(root, 'Done'), 'click')
+    await newItemIn(view, 'Done').trigger('click')
     expect(host.created).toEqual([{ folderId: 'b', values: { owner: ['p-sara'], stage: 'done' } }])
   })
 
@@ -91,7 +87,7 @@ describe('"New item" in a composed view', () => {
         create: true,
       },
     })
-    const { root, host } = await mounted(BoardBlock, block, {
+    const { view, host } = await mounted(BoardBlock, block, {
       state: 'ready',
       status: {
         status: 'ok',
@@ -104,7 +100,7 @@ describe('"New item" in a composed view', () => {
         },
       },
     })
-    fire(newItemIn(root, 'To do'), 'click')
+    await newItemIn(view, 'To do').trigger('click')
     expect(host.created).toEqual([{ folderId: 'b', values: { owner: ['p-sara'], stage: 'todo' } }])
   })
 })

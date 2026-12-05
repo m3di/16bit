@@ -1,8 +1,8 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import { M6_BLOCK_TYPE_NAMES, type BlockStatus } from '@16bit/core'
 import { nextTick } from 'vue'
 import { describe, expect, it } from 'vitest'
-import { findAll, mount } from '../../test/fake-dom.ts'
+import { mountIn } from '../../test/mount.ts'
 import { addableTypes, childTypes } from '../composer/tree.ts'
 import { task } from './data-fixtures.test-utils.ts'
 import { page } from './fixtures.test-utils.ts'
@@ -43,18 +43,18 @@ describe('a stored view with the three blocks', () => {
       talk: commentsData(),
       log: { state: 'loading' },
     }
-    const { root } = mount(ViewRenderer, {
+    const view = mountIn(ViewRenderer, {
       page: readTree(tree).page,
       folderName: 'Task',
       blocks,
       nameOf: () => 'Block',
     })
     await nextTick()
-    expect(findAll(root, (n) => n.props['data-block-broken'] !== undefined)).toEqual([])
+    expect(view.findAll('[data-block-broken]')).toEqual([])
     const kinds: Record<string, string> = {}
-    for (const n of findAll(root, (x) => x.props['data-block-state'] !== undefined)) {
-      kinds[String(n.props['data-view-block'])] =
-        `${String(n.props['data-block'])}:${String(n.props['data-block-state'])}`
+    for (const n of view.findAll('[data-block-state]')) {
+      kinds[String(n.attributes('data-view-block'))] =
+        `${String(n.attributes('data-block'))}:${String(n.attributes('data-block-state'))}`
     }
     expect(kinds).toEqual({
       doc: 'document:not-found',
