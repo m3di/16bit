@@ -12,12 +12,10 @@ import type { WorkspaceStore } from '../../sync/store.ts'
 import type { Load } from '../home/useDashboard.ts'
 import { viewRequests, type RequestQueue } from './queue.ts'
 import {
-  browserTimeZone,
   dataBlocks,
   dayIn,
   msUntilMidnight,
   readsComments,
-  readInZone,
   readsToday,
   shownItemIds,
   staleBlocks,
@@ -25,6 +23,7 @@ import {
 } from './refresh.ts'
 import { readableBlocks, readTree } from './render-tree.ts'
 import type { RawView, ViewSource } from './source.ts'
+import { browserTimeZone, readInZone } from './zone.ts'
 
 // A folder's root view on the hub page (D76, D83): the view, then every data block's data in one
 // request with the tree's `version` and the reader's `tz`; the hub followed from that `seq`;
@@ -88,6 +87,8 @@ export function useRootView(options: RootViewOptions) {
   let pendingSince: number | null = null
   let refreshTimer: ReturnType<typeof setTimeout> | null = null
   let midnightTimer: ReturnType<typeof setTimeout> | null = null
+  // The zone `midnightTimer` found midnight in.
+  let midnightZone: string | undefined
   let hubTimer: ReturnType<typeof setTimeout> | null = null
   // The version a data error (409, 403, 404) made us read the view again at. Answered the same,
   // or failing the same way again, the page stops and says so instead of looping.
@@ -237,13 +238,8 @@ export function useRootView(options: RootViewOptions) {
         ),
       )
       answer = read.answer
-      if (read.tz !== timeZone) {
-        timeZone = read.tz
-        // Midnight is the zone's: find it again in UTC.
-        if (midnightTimer !== null) clearTimeout(midnightTimer)
-        midnightTimer = null
-        scheduleMidnight(gen)
-      }
+      // The zone is the session's, so an answer for an older view still moves it to UTC.
+      timeZone = read.tz
     } catch (thrown) {
       if (gen !== generation) return
       fetching = false
@@ -265,6 +261,12 @@ export function useRootView(options: RootViewOptions) {
     if (gen !== generation) return
     fetching = false
     recovering = null
+    // The zone fell back to UTC since the midnight timer was set: find midnight again in UTC.
+    if (midnightTimer !== null && midnightZone !== timeZone) {
+      clearTimeout(midnightTimer)
+      midnightTimer = null
+      scheduleMidnight(gen)
+    }
     readOn = dayIn(new Date(now()), timeZone)
     const next = { ...blocks.value }
     for (const id of asked) {
@@ -340,6 +342,7 @@ export function useRootView(options: RootViewOptions) {
   function scheduleMidnight(gen: number) {
     const today = data.value.filter(readsToday).map((b) => b.id)
     if (today.length === 0) return
+    midnightZone = timeZone
     // A second past midnight, so the server's "today" has surely turned too.
     midnightTimer = setTimeout(
       () => {

@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { asRequestError, type ApiRequestError } from '../../api/client.ts'
 import type { Load } from '../home/useDashboard.ts'
 import { viewRequests, type RequestQueue } from '../root-view/queue.ts'
-import { browserTimeZone, readInZone } from '../root-view/refresh.ts'
+import { browserTimeZone, readInZone } from '../root-view/zone.ts'
 import { readableBlocks, readTree } from '../root-view/render-tree.ts'
 import {
   parseRawView,
