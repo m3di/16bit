@@ -296,7 +296,8 @@ describe('POST /aggregate', () => {
     expect(keys(await due('month', 'UTC'))).toEqual(['2026-11-01', 'empty'])
 
     // In July (BLD-60): 22:30 UTC on the 15th is 00:30 on the 16th in Paris (+02:00), the day
-    // Intl, and so the digest, puts it on.
+    // Intl, and so the digest, puts it on. A regression guard: it passed before BLD-60 too; the
+    // CET 422s below are what prove the fix.
     await create({ title: 'summer', at: '2026-07-15T22:30:00Z' }, 'summer')
     const july = '2026-07-15T22:30:00Z'
     const day = (tz: string) =>
@@ -647,14 +648,14 @@ describe('$me and $now in reads (D79, D81)', () => {
       expect(a.statusCode, tz).toBe(422)
       expect(a.json()).toEqual({
         error: 'invalid_time_zone',
-        message: `Unknown time zone "${tz}"`,
+        message: `Time zone "${tz}" is ambiguous; use a region name such as "Europe/Paris"`,
       })
       expect((await call('ed', 'POST', '/query', { from: 'f1', limit: 1, tz })).statusCode).toBe(
         422,
       )
     }
     // Abbreviations both sides read as the same fixed offset stay accepted.
-    for (const tz of ['EST', 'MST', 'HST', 'GMT', 'UTC', 'UCT', 'Europe/Paris']) {
+    for (const tz of ['EST', 'MST', 'HST', 'GMT', 'UTC', 'UCT', 'Zulu', 'Europe/Paris']) {
       await agg('ed', { measures: [{ fn: 'count' }], tz })
     }
     for (const where of [

@@ -31,8 +31,15 @@ export class Unresolved extends Error {
   }
 }
 
-/** Zone names Postgres (`pg_timezone_names`) and Intl both know and read alike, once per process. */
-let zones: Promise<ReadonlySet<string>> | null = null
+/**
+ * Zone names Postgres (`pg_timezone_names`) and Intl both know, read once per process: those the
+ * two read alike, and those they read differently (`CET`).
+ */
+interface Zones {
+  accepted: ReadonlySet<string>
+  ambiguous: ReadonlySet<string>
+}
+let zones: Promise<Zones> | null = null
 
 /** True if Intl can format in `tz`: the digest and the web app format dates with it. */
 function intlKnows(tz: string): boolean {
@@ -69,13 +76,14 @@ function intlOffset(tz: string, at: Date): number {
 }
 
 /**
- * The zone names to accept: in `pg_timezone_names`, known to Intl, and read alike by both.
+ * The zone names to accept: in `pg_timezone_names`, known to Intl, and read alike by both; the
+ * rest of those known to both are `ambiguous`.
  * Postgres reads a name that is also an abbreviation (`pg_timezone_abbrevs`) in `AT TIME ZONE` as
  * the abbreviation's fixed offset, so `CET`, `EET`, `MET` and `WET` lose their summer time there
  * while Intl keeps it (BLD-60). Such a name is kept only if its offsets in mid-January and
  * mid-July of this year match Intl's: `EST`, `GMT` and `UTC` are fixed on both sides.
  */
-async function loadZones(trx: Trx): Promise<ReadonlySet<string>> {
+async function loadZones(trx: Trx): Promise<Zones> {
   const year = new Date().getUTCFullYear()
   const jan = new Date(Date.UTC(year, 0, 15, 12))
   const jul = new Date(Date.UTC(year, 6, 15, 12))
@@ -90,16 +98,15 @@ async function loadZones(trx: Trx): Promise<ReadonlySet<string>> {
       LEFT JOIN (SELECT DISTINCT lower(abbrev) AS abbrev FROM pg_timezone_abbrevs) a
         ON a.abbrev = lower(n.name)
   `.execute(trx)
-  return new Set(
-    rows
-      .filter(
-        (r) =>
-          intlKnows(r.name) &&
-          (r.jan === null ||
-            (r.jan === intlOffset(r.name, jan) && r.jul === intlOffset(r.name, jul))),
-      )
-      .map((r) => r.name),
-  )
+  const accepted = new Set<string>()
+  const ambiguous = new Set<string>()
+  for (const r of rows) {
+    if (!intlKnows(r.name)) continue
+    const alike =
+      r.jan === null || (r.jan === intlOffset(r.name, jan) && r.jul === intlOffset(r.name, jul))
+    ;(alike ? accepted : ambiguous).add(r.name)
+  }
+  return { accepted, ambiguous }
 }
 
 /**
@@ -107,18 +114,25 @@ async function loadZones(trx: Trx): Promise<ReadonlySet<string>> {
  * format and that both read alike: Postgres alone knows `posixrules` and `Factory`, and reads
  * `CET` as a fixed offset where Intl applies summer time. A zone the two sides read differently
  * would group a row under one day (`/aggregate`) and list it under another (the digest). The
- * list is read once per process: it changes only with the server's time zone data.
+ * list is read once per process: it changes only with the server's time zone data. The message
+ * says which: unknown, or ambiguous (known to both, read differently).
  */
 export async function checkTimeZone(trx: Trx, tz: string): Promise<void> {
   zones ??= loadZones(trx)
-  let known: ReadonlySet<string>
+  let known: Zones
   try {
     known = await zones
   } catch (error) {
     zones = null
     throw error
   }
-  if (!known.has(tz)) {
+  if (known.ambiguous.has(tz)) {
+    throw new HttpError(
+      'invalid_time_zone',
+      `Time zone ${JSON.stringify(tz)} is ambiguous; use a region name such as "Europe/Paris"`,
+    )
+  }
+  if (!known.accepted.has(tz)) {
     throw new HttpError('invalid_time_zone', `Unknown time zone ${JSON.stringify(tz)}`)
   }
 }
