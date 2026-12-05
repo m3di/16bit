@@ -15,7 +15,7 @@ import {
   type Me,
   type Page,
 } from '@16bit/core'
-import type { FastifyInstance, FastifyReply } from 'fastify'
+import type { FastifyInstance, FastifyReply, FastifyRequest } from 'fastify'
 import { sql, type Kysely } from 'kysely'
 import { z } from 'zod'
 import { appendAccessLog } from '../access-log.ts'
@@ -43,6 +43,8 @@ export interface AuthRouteOptions extends AuthOptions {
   emailLimiter: RateLimiter
   /** Sign-in and invite acceptance attempts per client IP. */
   ipLimiter: RateLimiter
+  /** The same attempts per login, in place of the IP's, when the login gateway signs them in. */
+  loginLimiter: RateLimiter
   /** Refuses the seeds' published password (production without ALLOW_DEV_PASSWORD=1). */
   refuseDevPassword: boolean
 }
@@ -112,6 +114,18 @@ function tooMany(reply: FastifyReply, seconds: number) {
     .send({ error: 'rate_limited', message: 'Too many attempts. Try again later.' })
 }
 
+/**
+ * Counts one sign-in or invite acceptance against the client's budget (D107, #338). Behind the
+ * login gateway every person can share the gateway's address, so a request the gateway signs is
+ * counted by its login instead. Otherwise by `request.ip`: the client's, read from
+ * `X-Forwarded-For` when the peer is in `TRUSTED_PROXIES`, else the socket's.
+ */
+function clientHit(request: FastifyRequest, options: AuthRouteOptions): Promise<number> {
+  return request.gateway
+    ? options.loginLimiter.hit(request.gateway.login)
+    : options.ipLimiter.hit(request.ip)
+}
+
 async function me(db: Kysely<Database>, accountId: string): Promise<Me> {
   const account = await db
     .selectFrom('account')
@@ -149,7 +163,9 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
   v1.post('/auth/login', optional, async (request, reply) => {
     const { email, password } = parse(loginRequestSchema, request.body)
     // Counted before the password check, for unknown emails too, so the limit tells nothing.
-    const wait = Math.max(options.ipLimiter.hit(request.ip), options.emailLimiter.hit(email))
+    const wait = Math.max(
+      ...(await Promise.all([clientHit(request, options), options.emailLimiter.hit(email)])),
+    )
     if (wait) return tooMany(reply, wait)
     // Before any lookup, so the answer is the same for every email.
     if (options.refuseDevPassword && password === DEV_PASSWORD) {
@@ -197,7 +213,7 @@ export function registerAuthRoutes(v1: FastifyInstance, options: AuthRouteOption
   })
 
   v1.post('/auth/invites/:token', optional, async (request, reply) => {
-    const wait = options.ipLimiter.hit(request.ip)
+    const wait = await clientHit(request, options)
     if (wait) return tooMany(reply, wait)
     const { token } = parse(tokenParams, request.params)
     const body = parse(acceptInviteSchema, request.body)

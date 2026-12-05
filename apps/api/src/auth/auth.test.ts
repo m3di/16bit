@@ -5,6 +5,7 @@ import {
   workspacePageSchema,
 } from '@16bit/core'
 import { spawn } from 'node:child_process'
+import { createHash } from 'node:crypto'
 import { fileURLToPath } from 'node:url'
 import type { FastifyInstance } from 'fastify'
 import { sql, type Kysely } from 'kysely'
@@ -12,6 +13,7 @@ import { afterEach, beforeAll, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp, type AppOptions } from '../app.ts'
 import { createDb, migrateToLatest, type Database } from '../db/database.ts'
 import { createTestDatabase } from '../db/test-database.ts'
+import { parseProxies } from './trusted-header.ts'
 import { resetPassword } from '../reset-password.ts'
 import { hashPassword, verifyPassword } from './password.ts'
 import { hashAgentSecret, newAgentSecret } from './agent-key.ts'
@@ -349,6 +351,101 @@ describe('POST /v1/auth/login', () => {
     app = build({ loginPerIp: { max: 3, windowSeconds: 60 } })
     for (const who of ['a', 'b', 'c']) await login(`${who}@example.com`, 'x')
     expect((await login('alice@example.com')).statusCode).toBe(429)
+  })
+
+  describe('as several instances (D107)', () => {
+    let other: FastifyInstance | undefined
+    afterEach(async () => {
+      await other?.close()
+      other = undefined
+    })
+
+    it('shares the per-email and per-IP budgets through Postgres', async () => {
+      app = build({ loginPerEmail: { max: 2, windowSeconds: 60 } })
+      other = build({ loginPerEmail: { max: 2, windowSeconds: 60 } })
+      expect((await login('alice@example.com', 'wrong')).statusCode).toBe(401)
+      const second = await other.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        payload: { email: 'alice@example.com', password: 'wrong' },
+      })
+      expect(second.statusCode).toBe(401)
+      expect((await login('alice@example.com')).statusCode).toBe(429)
+
+      app = build({ loginPerIp: { max: 4, windowSeconds: 60 } })
+      other = build({ loginPerIp: { max: 4, windowSeconds: 60 } })
+      // Three of the four went in above, all from 127.0.0.1.
+      expect((await login('bob@example.com')).statusCode).toBe(200)
+      const fifth = await other.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        payload: { email: 'carol@example.com', password: PASSWORD },
+      })
+      expect(fifth.statusCode).toBe(429)
+    })
+
+    it('keeps no email or address: only their SHA-256', async () => {
+      await login('alice@example.com', 'wrong')
+      const rows = await sql<{ scope: string; key_hash: string; hits: number }>`
+        SELECT scope, key_hash, hits FROM rate_limit_bucket ORDER BY scope`.execute(db)
+      const sha = (text: string) => createHash('sha256').update(text).digest('hex')
+      expect(rows.rows).toEqual([
+        { scope: 'sign_in_email', key_hash: sha('alice@example.com'), hits: 1 },
+        { scope: 'sign_in_ip', key_hash: sha('127.0.0.1'), hits: 1 },
+      ])
+    })
+  })
+
+  describe('behind a load balancer (D107)', () => {
+    const from = (client: string, remoteAddress = '127.0.0.1') =>
+      app.inject({
+        method: 'POST',
+        url: '/v1/auth/login',
+        payload: { email: `${client}@example.com`, password: 'x' },
+        headers: { 'x-forwarded-for': `203.0.113.${client}` },
+        remoteAddress,
+      })
+
+    it('counts each client by X-Forwarded-For from a peer in TRUSTED_PROXIES', async () => {
+      app = build({
+        loginPerIp: { max: 1, windowSeconds: 60 },
+        trustedProxies: parseProxies('127.0.0.1'),
+      })
+      expect((await from('1')).statusCode).toBe(401)
+      expect((await from('1')).statusCode).toBe(429)
+      expect((await from('2')).statusCode).toBe(401)
+    })
+
+    it('ignores X-Forwarded-For without TRUSTED_PROXIES, or from a peer outside it', async () => {
+      app = build({ loginPerIp: { max: 1, windowSeconds: 60 } })
+      expect((await from('3')).statusCode).toBe(401)
+      expect((await from('4')).statusCode).toBe(429)
+
+      app = build({
+        loginPerIp: { max: 1, windowSeconds: 60 },
+        trustedProxies: parseProxies('10.0.0.1'),
+      })
+      expect((await from('5', '198.51.100.7')).statusCode).toBe(401)
+      expect((await from('6', '198.51.100.7')).statusCode).toBe(429)
+    })
+
+    it('keeps the same-origin check on Host: X-Forwarded-Host is never believed', async () => {
+      const invite = (remoteAddress: string) =>
+        app.inject({
+          method: 'POST',
+          url: '/v1/auth/invites/' + 'z'.repeat(43),
+          payload: { email: 'new@example.com', password: PASSWORD, name: 'New' },
+          headers: {
+            host: 'api.internal:3000',
+            'x-forwarded-host': 'app.example.com',
+            origin: 'https://app.example.com',
+          },
+          remoteAddress,
+        })
+      app = build({ trustedProxies: parseProxies('10.0.0.1') })
+      expect((await invite('10.0.0.1')).statusCode).toBe(403)
+      expect((await invite('198.51.100.7')).statusCode).toBe(403)
+    })
   })
 
   it('rotates the session: signing in again ends the one the request came with', async () => {

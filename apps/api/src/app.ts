@@ -57,6 +57,7 @@ import {
   type Page,
   type Workspace,
 } from '@16bit/core'
+import type { BlockList } from 'node:net'
 import websocket from '@fastify/websocket'
 import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify'
 import { sql, type Kysely, type Transaction } from 'kysely'
@@ -94,12 +95,13 @@ import {
   DEFAULT_SIGN_IN_LIMIT_PER_EMAIL,
   DEFAULT_SIGN_IN_LIMIT_PER_IP,
   RateLimiter,
+  SIGN_IN_SCOPES,
   SIGN_IN_WINDOW_SECONDS,
   type RateLimitPolicy,
 } from './auth/rate-limit.ts'
 import { registerAuthRoutes, registerInviteRoutes } from './auth/routes.ts'
 import { DEFAULT_SESSION_POLICY, type SessionPolicy } from './auth/session.ts'
-import type { TrustedHeaderOptions } from './auth/trusted-header.ts'
+import { isTrustedPeer, type TrustedHeaderOptions } from './auth/trusted-header.ts'
 import type { Database } from './db/database.ts'
 import { withScope, workspaceSeq } from './db/scope.ts'
 import { decodeCursor, encodeCursor, HttpError, notFound, nulRefusal, parse } from './http.ts'
@@ -176,8 +178,18 @@ export interface AppOptions {
   refuseDevPassword?: boolean
   /** Sign-in attempts per email. Defaults to 10 per 15 minutes. */
   loginPerEmail?: RateLimitPolicy
-  /** Sign-in and invite acceptance attempts per client IP. Defaults to 100 per 15 minutes. */
+  /**
+   * Sign-in and invite acceptance attempts per client IP, or per login when the login gateway
+   * signs the request (#338). Defaults to 100 per 15 minutes.
+   */
   loginPerIp?: RateLimitPolicy
+  /**
+   * The load balancers and gateways in front of the API (`TRUSTED_PROXIES`, D72, D107): from
+   * these peers `X-Forwarded-For` is believed, so `request.ip` is the client's (Fastify also
+   * believes `X-Forwarded-Host` and `-Proto` in `request.host` and `request.protocol`, which the
+   * API doesn't read: the Origin checks use the `Host` header). Absent: none are.
+   */
+  trustedProxies?: BlockList
   /**
    * The change feed (D57, D58): `GET /feed` and its `LISTEN` connection. Without it the route
    * answers 404, and the app opens no connection outside the pool.
@@ -240,11 +252,17 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const faCap = maxHubEntries * 10
   const { maxLinkedItems, maxHiddenBacklinks, aggregateTimeoutMs, searchTimeoutMs } = options
   const inFlight = new InFlightLimit(options.viewRequestsInFlight)
+  const trustedProxies = options.trustedProxies
   const app = Fastify({
     logger: options.log ? loggerOptions(options.log.level, options.log.stream) : false,
     // Fastify's own request lines carry the URL; observability.ts writes one line per request,
     // with the route pattern instead.
     logController: new LogController({ disableRequestLogging: true }),
+    // Fastify asks about each hop of `X-Forwarded-For`, the socket's peer first, and stops at
+    // the first untrusted one: that one is `request.ip`.
+    ...(trustedProxies && {
+      trustProxy: (address: string) => isTrustedPeer(address, trustedProxies),
+    }),
     // A path parameter's longest decoded form, in UTF-16 code units. A valid external key
     // (D64) is up to 400 of them (200 code points); find-my-way's default, 100, would refuse it
     // before the route. Some room past that, so a key a little too long is a 400 from
@@ -257,18 +275,21 @@ export function buildApp(options: AppOptions): FastifyInstance {
     secureCookies: options.secureCookies ?? true,
     trustedHeader: options.trustedHeader,
   }
+  // In Postgres, shared by every instance (D107).
   const emailLimiter = new RateLimiter(
+    db,
+    SIGN_IN_SCOPES.email,
     options.loginPerEmail ?? {
       max: DEFAULT_SIGN_IN_LIMIT_PER_EMAIL,
       windowSeconds: SIGN_IN_WINDOW_SECONDS,
     },
   )
-  const ipLimiter = new RateLimiter(
-    options.loginPerIp ?? {
-      max: DEFAULT_SIGN_IN_LIMIT_PER_IP,
-      windowSeconds: SIGN_IN_WINDOW_SECONDS,
-    },
-  )
+  const clientPolicy = options.loginPerIp ?? {
+    max: DEFAULT_SIGN_IN_LIMIT_PER_IP,
+    windowSeconds: SIGN_IN_WINDOW_SECONDS,
+  }
+  const ipLimiter = new RateLimiter(db, SIGN_IN_SCOPES.ip, clientPolicy)
+  const loginLimiter = new RateLimiter(db, SIGN_IN_SCOPES.login, clientPolicy)
 
   const feed = options.feed ? new Feed(db, auth.session, options.feed) : null
   const metrics = createAppMetrics(db, feed)
@@ -320,6 +341,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
         ...auth,
         emailLimiter,
         ipLimiter,
+        loginLimiter,
         refuseDevPassword: options.refuseDevPassword ?? false,
       })
 

@@ -1,5 +1,11 @@
-// A fixed-window attempt counter held in memory. Enough for one API process; when the API
-// runs as several pods (M7) this moves to Postgres or the limit becomes per pod.
+import { createHash } from 'node:crypto'
+import { sql, type Kysely } from 'kysely'
+import type { Database } from '../db/database.ts'
+
+// Fixed-window attempt counters in Postgres (D107, migration 0022), so every API instance
+// shares one budget: N instances don't multiply it by N. `rate_limit_hit()` counts the hit,
+// answers the seconds to wait, and sweeps expired buckets as it goes. Keys are stored as
+// their hex SHA-256, never as emails, addresses or logins.
 
 export interface RateLimitPolicy {
   /** Attempts allowed per key in one window. */
@@ -7,33 +13,57 @@ export interface RateLimitPolicy {
   windowSeconds: number
 }
 
+/** Limit names: the bucket table's `scope` check. */
+const SCOPE = /^[a-z][a-z_]{0,31}$/
+
+/** Postgres's deadlock SQLSTATE: the victim's transaction is rolled back, so nothing counted. */
+const DEADLOCK = '40P01'
+
 export class RateLimiter {
-  private readonly hits = new Map<string, { count: number; resetAt: number }>()
-  private readonly policy: RateLimitPolicy
-  private readonly now: () => number
+  private readonly db: Kysely<Database>
+  readonly scope: string
+  readonly policy: RateLimitPolicy
 
-  constructor(policy: RateLimitPolicy, now: () => number = Date.now) {
+  /** `scope` names the limit, for example `sign_in_ip`; buckets of two scopes never meet. */
+  constructor(db: Kysely<Database>, scope: string, policy: RateLimitPolicy) {
+    if (!SCOPE.test(scope)) throw new Error(`not a rate-limit scope: ${scope}`)
+    this.db = db
+    this.scope = scope
     this.policy = policy
-    this.now = now
   }
 
-  /** Counts one attempt. Returns seconds to wait if the key is over its limit, else 0. */
-  hit(key: string): number {
-    const now = this.now()
-    let entry = this.hits.get(key)
-    if (!entry || entry.resetAt <= now) {
-      if (this.hits.size > 100_000) this.sweep(now)
-      entry = { count: 0, resetAt: now + this.policy.windowSeconds * 1000 }
-      this.hits.set(key, entry)
+  /** Counts one attempt. Resolves to the seconds to wait if the key is over its limit, else 0. */
+  async hit(key: string): Promise<number> {
+    const keyHash = rateLimitKeyHash(key)
+    const run = async () => {
+      const { rows } = await sql<{ wait: number }>`
+        SELECT rate_limit_hit(${this.scope}, ${keyHash}, ${this.policy.max},
+                              ${this.policy.windowSeconds}) AS wait`.execute(this.db)
+      return rows[0]?.wait ?? 0
     }
-    entry.count += 1
-    return entry.count > this.policy.max ? Math.ceil((entry.resetAt - now) / 1000) : 0
-  }
-
-  private sweep(now: number): void {
-    for (const [key, entry] of this.hits) if (entry.resetAt <= now) this.hits.delete(key)
+    try {
+      return await run()
+    } catch (error) {
+      // Two calls can deadlock when each one's sweep deletes the other's expired bucket before
+      // its own upsert reaches it. Postgres aborts one, which counted nothing: count it again.
+      if ((error as { code?: unknown }).code !== DEADLOCK) throw error
+      return run()
+    }
   }
 }
+
+/** The bucket key as stored: the hex SHA-256 of the key's UTF-8. */
+export const rateLimitKeyHash = (key: string) => createHash('sha256').update(key).digest('hex')
+
+/** The sign-in limits' scopes. */
+export const SIGN_IN_SCOPES = {
+  /** Sign-in and invite acceptance per client IP. */
+  ip: 'sign_in_ip',
+  /** The same, per login, when the login gateway signs the request (#338). */
+  login: 'sign_in_login',
+  /** Sign-in per email address. */
+  email: 'sign_in_email',
+} as const
 
 /** The sign-in window: attempts are counted per 15 minutes. */
 export const SIGN_IN_WINDOW_SECONDS = 900

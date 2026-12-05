@@ -45,7 +45,9 @@ function checkOrigin(request: FastifyRequest): void {
   } catch {
     host = null
   }
-  if (host === null || host !== request.host) {
+  // The `Host` header, not `request.host`, which would believe a trusted proxy's
+  // `X-Forwarded-Host` (D107): the Origin rule stays what D72 documents.
+  if (host === null || host !== request.headers.host) {
     throw new HttpError('forbidden', 'Cross-origin feed connection refused')
   }
 }

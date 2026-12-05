@@ -37,7 +37,11 @@ import { Listener } from './listener.ts'
 // Every read runs under the socket's own principal (row-level security, as for a GET), in one
 // REPEATABLE READ READ ONLY transaction, through the same reader as `GET /changes`.
 
-/** Most sockets one session (or agent key) holds open at once. */
+/**
+ * Most sockets one session (or agent key) holds open at once, on one API instance: with several
+ * instances a session may hold this many on each (D107). A guard against a runaway client, not
+ * a quota.
+ */
 export const MAX_SOCKETS_PER_SESSION = 10
 /**
  * Most bytes waiting to go out to one socket. A client that stops reading is closed (1011,
