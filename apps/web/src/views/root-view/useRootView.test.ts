@@ -16,6 +16,7 @@ import {
   type FakeSource,
 } from './fixtures.test-utils.ts'
 import { createRequestQueue } from './queue.ts'
+import { browserTimeZone, forgetRefusedZone } from './zone.ts'
 import { defaultViewSource, type ViewSource } from './source.ts'
 import { REFRESH_DEBOUNCE, REFRESH_INTERVAL, useRootView } from './useRootView.ts'
 
@@ -68,7 +69,8 @@ const START = Date.UTC(2026, 10, 23, 12, 0, 0)
 function setup(
   folderId: string | null | (() => string | null),
   source: ViewSource,
-  timeZone = 'Europe/Berlin',
+  /** `null` for a runtime that names no zone; `'browser'` leaves it to `browserTimeZone()`. */
+  timeZone: string | null = 'Europe/Berlin',
   hub: HubDescription = description,
 ) {
   const t = testStore()
@@ -81,7 +83,7 @@ function setup(
       folderId: typeof folderId === 'function' ? folderId : () => folderId,
       description: () => hub,
       queue: createRequestQueue(),
-      timeZone,
+      ...(timeZone === 'browser' ? {} : { timeZone: timeZone ?? undefined }),
     }),
   )
   if (!view) throw new Error('no scope')
@@ -663,6 +665,129 @@ describe('useRootView: comments and activity blocks (D101)', () => {
     expect(source.requests).toHaveLength(2)
     // The activity of changes only has nothing new to show.
     expect(source.requests[1]?.request.blocks).toEqual(['talk', 'log'])
+    stop()
+  })
+})
+
+describe('useRootView: a zone the API refuses (422 invalid_time_zone, BLD-60)', () => {
+  const refused = () => new ApiRequestError('invalid_time_zone', 'Unknown time zone "CET"', 422)
+  let source: FakeSource
+  beforeEach(() => {
+    forgetRefusedZone()
+    source = fakeSource([rawView('home', homeTree)])
+    source.answer((_f, request) => {
+      if (request.tz === 'CET') throw refused()
+      return homeData(request.blocks)
+    })
+  })
+  afterEach(() => {
+    forgetRefusedZone()
+  })
+
+  it('reads again once without a zone and shows the data in UTC', async () => {
+    const { view, stop } = setup('home', source, 'CET')
+    await settle()
+    expect(source.requests.map((r) => r.request.tz)).toEqual(['CET', undefined])
+    expect(view.problem.value).toBeNull()
+    expect(view.blocks.value['backlog']?.state).toBe('ready')
+    expect(view.timeZone).toBeUndefined()
+    stop()
+  })
+
+  it('keeps UTC for the session: later reads and a view opened after send no zone', async () => {
+    const first = setup('home', source, 'CET')
+    await settle()
+    vi.advanceTimersByTime(REFRESH_INTERVAL)
+    first.emit.resync('bld')
+    await vi.advanceTimersByTimeAsync(REFRESH_DEBOUNCE)
+    expect(source.requests.map((r) => r.request.tz)).toEqual(['CET', undefined, undefined])
+    expect(browserTimeZone()).toBeUndefined()
+    first.stop()
+    // A view opened later in the session asks the browser's zone, which is now UTC.
+    const second = setup('home', source, 'browser')
+    await settle()
+    expect(source.requests).toHaveLength(4)
+    expect(source.requests[3]?.request.tz).toBeUndefined()
+    expect(second.view.timeZone).toBeUndefined()
+    second.stop()
+  })
+
+  it('keeps the new folder’s midnight when an older folder’s read falls back late', async () => {
+    // 22:30 UTC: midnight is 23:00 UTC in CET, 00:00 in UTC.
+    vi.setSystemTime(Date.UTC(2026, 10, 23, 22, 30, 0))
+    source.views = [rawView('home', homeTree), rawView('sp', homeTree)]
+    // Each folder's first read, in CET, is refused when the test says.
+    const refuse = new Map<string, () => void>()
+    source.answer((folderId, request) => {
+      if (request.tz !== 'CET') return homeData(request.blocks)
+      return new Promise((_resolve, reject) => {
+        refuse.set(folderId, () => {
+          reject(refused())
+        })
+      })
+    })
+    const open = shallowRef<string | null>('home')
+    const { view, stop } = setup(() => open.value, source, 'CET')
+    await settle()
+    // The reader moves on while the first read is still out.
+    open.value = 'sp'
+    await settle()
+    // The old folder's refusal comes first; the open one's after.
+    refuse.get('home')?.()
+    await settle()
+    refuse.get('sp')?.()
+    await settle()
+    expect(view.timeZone).toBeUndefined()
+    expect(view.blocks.value['day']?.state).toBe('ready')
+    const before = source.requests.length
+    // Nothing at midnight in CET…
+    await vi.advanceTimersByTimeAsync(31 * 60_000 + REFRESH_DEBOUNCE)
+    expect(source.requests).toHaveLength(before)
+    // …and the open folder's today blocks are read again at midnight in UTC.
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    const last = source.requests.at(-1)
+    expect(source.requests.length).toBe(before + 1)
+    expect(last?.folderId).toBe('sp')
+    expect(last?.request).toMatchObject({ blocks: ['day'] })
+    expect(last?.request.tz).toBeUndefined()
+    stop()
+  })
+
+  it('finds midnight in UTC after the fallback', async () => {
+    // 22:30 UTC: midnight is 23:00 UTC in CET, 00:00 in UTC.
+    vi.setSystemTime(Date.UTC(2026, 10, 23, 22, 30, 0))
+    const { stop } = setup('home', source, 'CET')
+    await settle()
+    expect(source.requests).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(31 * 60_000 + REFRESH_DEBOUNCE)
+    expect(source.requests).toHaveLength(2)
+    await vi.advanceTimersByTimeAsync(60 * 60_000)
+    expect(source.requests).toHaveLength(3)
+    expect(source.requests[2]?.request).toMatchObject({ blocks: ['day'] })
+    expect(source.requests[2]?.request.tz).toBeUndefined()
+    stop()
+  })
+
+  it('does not retry when no zone was sent, and says the data failed', async () => {
+    source.answer(() => {
+      throw refused()
+    })
+    const { view, stop } = setup('home', source, null)
+    await settle()
+    expect(source.requests).toHaveLength(1)
+    expect(view.problem.value).toBe('request')
+    stop()
+  })
+
+  it('says the data failed when the read without a zone fails too', async () => {
+    source.answer((_f, request) => {
+      if (request.tz === 'CET') throw refused()
+      throw new ApiRequestError('internal', 'Something went wrong.', 500)
+    })
+    const { view, stop } = setup('home', source, 'CET')
+    await settle()
+    expect(source.requests.map((r) => r.request.tz)).toEqual(['CET', undefined])
+    expect(view.problem.value).toBe('request')
     stop()
   })
 })

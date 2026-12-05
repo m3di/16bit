@@ -1,7 +1,7 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { defineComponent, h, shallowRef, type Ref } from 'vue'
-import { mount } from '../../test/fake-dom.ts'
+import { mountIn } from '../../test/mount.ts'
 import { useFillHeight } from './fill-height.ts'
 
 // useFillHeight with the browser stubbed: a ResizeObserver that records what it watches,
@@ -100,7 +100,6 @@ beforeEach(() => {
   })
   vi.stubGlobal('cancelAnimationFrame', (id: number) => frames.delete(id))
   vi.stubGlobal('window', win)
-  vi.stubGlobal('document', { documentElement: current.html })
   vi.stubGlobal('getComputedStyle', (e: El) => ({
     paddingBottom: `${String(e.paddingBottom)}px`,
     borderBottomWidth: '0px',
@@ -118,10 +117,16 @@ function use(target: El, options: { unless?: string } = {}) {
       return () => h('div')
     },
   })
-  const app = mount(Probe, {})
+  const app = mountIn(Probe)
   const observer = observers[0]
   if (!height || !observer) throw new Error('not mounted')
-  return { height, observer, unmount: app.unmount }
+  return {
+    height,
+    observer,
+    unmount: () => {
+      app.unmount()
+    },
+  }
 }
 
 describe('useFillHeight', () => {

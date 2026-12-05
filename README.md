@@ -86,7 +86,7 @@ pnpm team:seed               # open GitHub issues into the Build hub (needs gh)
 pnpm build-hub:keys          # one agent key per role into .env.build-hub
 ```
 
-Run them from the main checkout: they refuse a worktree, and the compose file they use is the one in `.worktrees/team-build` (at `origin/main`, like the image), not your checkout's. Every team command runs its database work inside the team stack's own `migrate` container (`docker compose -p 16bit-team run --rm migrate ...`), which refuses to run unless `current_database()` is `sixteenbit_team`. None of them reads `.env`. The dev seeds refuse `sixteenbit_team` in turn.
+Run them from the main checkout: they refuse a worktree, and the compose file they use is the one in `.worktrees/team-build` (at `origin/main`, like the image), not your checkout's. Every command but `team:up` refuses that worktree when `git status --porcelain` there is not empty, or when its HEAD is a commit `origin/main` (as last fetched) does not have; `pnpm team:up` resets it. Every team command runs its database work inside the team stack's own `migrate` container (`docker compose -p 16bit-team run --rm migrate ...`), which refuses to run unless `current_database()` is `sixteenbit_team`. None of them reads `.env`. The dev seeds refuse `sixteenbit_team` in turn.
 
 | Command | What it does |
 |---|---|

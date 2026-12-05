@@ -294,6 +294,18 @@ describe('POST /aggregate', () => {
       'empty',
     ])
     expect(keys(await due('month', 'UTC'))).toEqual(['2026-11-01', 'empty'])
+
+    // In July (BLD-60): 22:30 UTC on the 15th is 00:30 on the 16th in Paris (+02:00), the day
+    // Intl, and so the digest, puts it on. A regression guard: it passed before BLD-60 too; the
+    // CET 422s below are what prove the fix.
+    await create({ title: 'summer', at: '2026-07-15T22:30:00Z' }, 'summer')
+    const july = '2026-07-15T22:30:00Z'
+    const day = (tz: string) =>
+      new Intl.DateTimeFormat('en-CA', { timeZone: tz, dateStyle: 'short' }).format(new Date(july))
+    expect(day('Europe/Paris')).toBe('2026-07-16')
+    expect(keys(await at('day', 'Europe/Paris'))).toContain('2026-07-16')
+    expect(keys(await at('day', 'Europe/Paris'))).not.toContain('2026-07-15')
+    expect(keys(await at('day', 'UTC'))).toContain('2026-07-15')
   })
 
   it('returns actor groups as principal IDs only, for an agent too', async () => {
@@ -625,6 +637,27 @@ describe('$me and $now in reads (D79, D81)', () => {
       error: 'invalid_time_zone',
       message: 'Unknown time zone "posixrules"',
     })
+    // Postgres reads these in `AT TIME ZONE` as fixed-offset abbreviations, Intl as zones with
+    // summer time (BLD-60): refused, so /aggregate and the digest can't put a row on two days.
+    for (const tz of ['CET', 'EET', 'MET', 'WET']) {
+      const a = await call('ed', 'POST', '/aggregate', {
+        from: 'f1',
+        measures: [{ fn: 'count' }],
+        tz,
+      })
+      expect(a.statusCode, tz).toBe(422)
+      expect(a.json()).toEqual({
+        error: 'invalid_time_zone',
+        message: `Time zone "${tz}" is ambiguous; use a region name such as "Europe/Paris"`,
+      })
+      expect((await call('ed', 'POST', '/query', { from: 'f1', limit: 1, tz })).statusCode).toBe(
+        422,
+      )
+    }
+    // Abbreviations both sides read as the same fixed offset stay accepted.
+    for (const tz of ['EST', 'MST', 'HST', 'GMT', 'UTC', 'UCT', 'Zulu', 'Europe/Paris']) {
+      await agg('ed', { measures: [{ fn: 'count' }], tz })
+    }
     for (const where of [
       { attribute: 'rel', op: 'in', value: [{ $block: 'b' }] },
       { attribute: 'stage', op: 'in', value: [{ $me: true }] },

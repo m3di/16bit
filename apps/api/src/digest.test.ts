@@ -1027,10 +1027,7 @@ Table "broken": needs fixing (Folder "nope" is not a folder of this hub).
     // Pago Pago (-11:00); 10:00 UTC is Sunday in Tehran and Saturday in Pago Pago.
     const late = '2026-01-04T21:00:00.000Z'
     const early = '2026-01-04T10:00:00.000Z'
-    for (const [title, at] of [
-      ['Sprint 24', late],
-      ['Sprint 25', early],
-    ] as const) {
+    const setDoneAt = async (title: string, at: string) => {
       const id = await itemId(title)
       const { version } = await db
         .selectFrom('item')
@@ -1041,6 +1038,8 @@ Table "broken": needs fixing (Folder "nope" is not a folder of this hub).
       const res = await call(DEV, `/items/${id}`, 'PATCH', { version, values: { [doneAt.id]: at } })
       expect(res.statusCode, res.body).toBe(200)
     }
+    await setDoneAt('Sprint 24', late)
+    await setDoneAt('Sprint 25', early)
     const list = (bucket?: 'day' | 'week') => ({
       id: 'by-done',
       type: 'list',
@@ -1075,6 +1074,21 @@ Table "broken": needs fixing (Folder "nope" is not a folder of this hub).
     expect(await grouped('?tz=Asia/Tehran')).toBe(
       '# Sprints\n\n## 2025-12-29 · 1 item\n- Sprint 25\n\n## 2026-01-05 · 1 item\n- Sprint 24\n',
     )
+
+    // Summer time (BLD-60): 22:30 UTC on July 15 is 00:30 on the 16th in Paris (+02:00), for
+    // /aggregate's groups and the rows Intl places alike. `CET` is refused: Postgres reads it as
+    // the fixed +01:00 abbreviation (the 15th), Intl with summer time (the 16th).
+    await setDoneAt('Sprint 24', '2026-07-15T22:30:00.000Z')
+    await putView(F.sprints, [list('day')])
+    expect(await grouped('?tz=Europe/Paris')).toBe(
+      '# Sprints\n\n## 2026-01-04 · 1 item\n- Sprint 25\n\n## 2026-07-16 · 1 item\n- Sprint 24\n',
+    )
+    expect(await grouped()).toBe(
+      '# Sprints\n\n## 2026-01-04 · 1 item\n- Sprint 25\n\n## 2026-07-15 · 1 item\n- Sprint 24\n',
+    )
+    const cet = await call('sara', `/folders/${F.sprints}/view/digest?tz=CET`)
+    expect(cet.statusCode).toBe(422)
+    expect(cet.json()).toMatchObject({ error: 'invalid_time_zone' })
 
     // A date group with no bucket is refused when the view is saved, so no digest holds one.
     const refused = await call(DEV, `/folders/${F.sprints}/view`, 'PUT', {

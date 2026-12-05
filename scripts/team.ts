@@ -158,13 +158,69 @@ export function ensureEnvTeam(root: string): boolean {
   return true
 }
 
-/** `.env.team` and the build worktree's compose file, which `team:up` makes. */
-function requireEnvTeam(root: string): void {
-  if (!existsSync(join(root, ENV_FILE))) {
+/**
+ * `.env.team` and the build worktree as `team:up` leaves it: every command but `team:up` runs
+ * compose with that worktree's compose file, so it must still be what origin/main had (#345).
+ */
+async function requireTeamUp(io: Io): Promise<void> {
+  if (!existsSync(join(io.root, ENV_FILE))) {
     throw new TeamError(`no ${ENV_FILE}; start the team stack with pnpm team:up first`)
   }
-  if (!existsSync(join(root, BUILD_DIR, COMPOSE_FILE))) {
+  if (!existsSync(join(io.root, BUILD_DIR, COMPOSE_FILE))) {
     throw new TeamError(`no ${join(BUILD_DIR, COMPOSE_FILE)}; run pnpm team:up first`)
+  }
+  await assertBuildTree(io)
+}
+
+/** Refuses when `dir` is not the top of a git worktree, so git there can't reach another tree. */
+async function assertOwnWorktree(io: Io, dir: string): Promise<void> {
+  const top = (
+    await must(
+      `git in ${BUILD_DIR}`,
+      io.run('git', ['-C', dir, 'rev-parse', '--show-toplevel'], { capture: true }),
+    )
+  ).trim()
+  if (realpathSync(top) !== realpathSync(dir)) {
+    throw new TeamError(`${BUILD_DIR} is not a worktree of its own; move it away and run again`)
+  }
+}
+
+/**
+ * The build worktree is unchanged (`git status --porcelain` empty) and at a commit of
+ * origin/main as last fetched; nothing is fetched here. HEAD may be behind origin/main: it is
+ * then the commit `team:up` built the running image from, so its compose file matches that
+ * image, and a `git fetch` alone does not stop `team:backup`. A commit origin/main never had,
+ * or no origin/main at all, is refused.
+ */
+export async function assertBuildTree(io: Io): Promise<void> {
+  const tree = join(io.root, BUILD_DIR)
+  await assertOwnWorktree(io, tree)
+  const changes = await must(
+    `git status in ${BUILD_DIR}`,
+    io.run('git', ['-C', tree, 'status', '--porcelain'], { capture: true }),
+  )
+  if (changes.trim() !== '') {
+    const shown = changes.trimEnd().split('\n').slice(0, 5).join('; ')
+    throw new TeamError(
+      `${BUILD_DIR} has changes origin/main does not (${shown}); nothing was run. ` +
+        'pnpm team:up resets it to origin/main, discarding them',
+    )
+  }
+  const { code } = await io.run('git', [
+    '-C',
+    tree,
+    'merge-base',
+    '--is-ancestor',
+    'HEAD',
+    'refs/remotes/origin/main',
+  ])
+  // 1 is "not an ancestor"; any other failure (no origin/main, a broken HEAD) is refused too.
+  if (code !== 0) {
+    throw new TeamError(
+      `${BUILD_DIR} is at a commit origin/main does not have` +
+        (code === 1 ? '' : ` (git merge-base exit ${String(code)})`) +
+        '; nothing was run. pnpm team:up resets it to origin/main',
+    )
   }
 }
 
@@ -223,7 +279,7 @@ export const backupName = (at: Date): string =>
 
 /** `pnpm team:backup`. Returns the file. Throws, leaving no file behind, unless it is a dump. */
 export async function backup(io: Io): Promise<string> {
-  requireEnvTeam(io.root)
+  await requireTeamUp(io)
   await requireVolume(io)
   mkdirSync(join(io.root, BACKUP_DIR), { recursive: true })
   const file = join(io.root, BACKUP_DIR, backupName(io.now()))
@@ -263,15 +319,7 @@ export async function up(io: Io): Promise<void> {
   ).trim()
   const tree = join(io.root, BUILD_DIR)
   if (existsSync(tree)) {
-    const top = (
-      await must(
-        `git in ${BUILD_DIR}`,
-        git(['-C', tree, 'rev-parse', '--show-toplevel'], { capture: true }),
-      )
-    ).trim()
-    if (realpathSync(top) !== realpathSync(tree)) {
-      throw new TeamError(`${BUILD_DIR} is not a worktree of its own; move it away and run again`)
-    }
+    await assertOwnWorktree(io, tree)
     await must(
       'git checkout',
       git(['-C', tree, 'checkout', '--quiet', '--detach', '--force', commit]),
@@ -316,10 +364,10 @@ export function shellQuote(text: string): string {
  * first; without one, nothing is changed.
  */
 export async function restore(io: Io, file: string | undefined): Promise<void> {
-  requireEnvTeam(io.root)
   if (!file) throw new TeamError('usage: pnpm team:restore <backup file>')
   const dump = resolve(file)
   if (!isDump(dump)) throw new TeamError(`${file} is not a pg_dump custom-format backup`)
+  await requireTeamUp(io)
   const hadData = await teamVolumeExists(io)
   if (!hadData) {
     await must('starting the team database', compose(io, ['up', '--detach', '--wait', 'db']))
@@ -382,7 +430,7 @@ export async function owner(io: Io, args: string[]): Promise<void> {
     const shown = args.length > 0 ? args.join(' ') : '<email>'
     throw new TeamError(`run this in a terminal: node scripts/team.ts owner ${shown}`)
   }
-  requireEnvTeam(io.root)
+  await requireTeamUp(io)
   const nameAt = args.indexOf('--name')
   const name = nameAt >= 0 ? args[nameAt + 1] : undefined
   const email = args.find((a, i) => !a.startsWith('--') && (nameAt < 0 || i !== nameAt + 1))
@@ -401,7 +449,7 @@ export async function owner(io: Io, args: string[]): Promise<void> {
 
 /** `pnpm team:seed [--dry-run] [--no-fetch]`. Issues are fetched here, on the host, with gh. */
 export async function seed(io: Io, args: string[]): Promise<void> {
-  requireEnvTeam(io.root)
+  await requireTeamUp(io)
   await requireVolume(io)
   const dir = join(io.root, ISSUES_DIR)
   const file = join(dir, ISSUES_FILE)
@@ -445,7 +493,7 @@ export async function seed(io: Io, args: string[]): Promise<void> {
 
 /** `pnpm build-hub:keys [role ...]`: new keys go into `.env.build-hub` (0600), never to the screen. */
 export async function keys(io: Io, roles: string[]): Promise<void> {
-  requireEnvTeam(io.root)
+  await requireTeamUp(io)
   const unknown = roles.filter((r) => !(BUILD_HUB_ROLES as readonly string[]).includes(r))
   if (unknown.length > 0) {
     throw new TeamError(
