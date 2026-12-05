@@ -267,7 +267,7 @@ async function runRoute(
 }
 
 /** Counts one tool call by the HTTP status of its route, or `error` when it threw. */
-async function counted(
+export async function countToolCall(
   toolCalls: Counter | undefined,
   tool: string,
   call: () => Promise<CallToolResult>,
@@ -301,7 +301,7 @@ function buildServer(
       },
       (args: Args, ctx: ServerContext) => {
         const signal = ctx.mcpReq.signal
-        return counted(toolCalls, name, () => {
+        return countToolCall(toolCalls, name, () => {
           if (isClaimTool(name)) {
             const run = (inner: InnerRequest) => runRoute(app, caller, inner, signal)
             return runClaim(run, name, args, caller.agent.principalId, caller.agent.hubId)

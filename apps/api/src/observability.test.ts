@@ -7,6 +7,7 @@ import { buildApp } from './app.ts'
 import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { sessionCookie } from './db/test-session.ts'
+import { countToolCall } from './mcp.ts'
 import { Registry } from './metrics.ts'
 import {
   createAppMetrics,
@@ -312,6 +313,50 @@ describe('request log', () => {
     expect(JSON.stringify(lines.slice(from))).not.toContain(agentKey)
   })
 
+  it('logs an unhandled 500 through the error serialiser, without a Postgres detail', async () => {
+    const own: Record<string, unknown>[] = []
+    const failing = buildApp({
+      db: appDb,
+      log: {
+        level: 'info',
+        stream: {
+          write: (line: string) => {
+            own.push(JSON.parse(line) as Record<string, unknown>)
+          },
+        },
+      },
+    })
+    failing.get('/test-only/boom', () => {
+      throw Object.assign(new Error('duplicate key value violates unique constraint'), {
+        code: '23505',
+        detail: 'Key (email)=(leak@example.com) already exists.',
+        table: 'account',
+      })
+    })
+    try {
+      const res = await failing.inject({ method: 'GET', url: '/test-only/boom' })
+      expect(res.statusCode).toBe(500)
+      expect(res.json()).toEqual({ error: 'internal', message: 'Internal error' })
+      const logged = own.find((l) => l['msg'] === 'unhandled error')
+      expect(logged).toMatchObject({
+        level: 50,
+        err: {
+          type: 'Error',
+          message: 'duplicate key value violates unique constraint',
+          code: '23505',
+        },
+      })
+      const err = logged?.['err'] as Record<string, unknown>
+      expect(Object.keys(err).sort()).toEqual(['code', 'message', 'stack', 'type'])
+      expect(own.filter((l) => l['msg'] === 'request')).toMatchObject([
+        { route: '/test-only/boom', status: 500 },
+      ])
+      expect(JSON.stringify(own)).not.toContain('leak@example.com')
+    } finally {
+      await failing.close()
+    }
+  })
+
   it('serialises errors without extra properties such as a Postgres detail', () => {
     const error = Object.assign(new Error('duplicate key value'), {
       code: '23505',
@@ -384,6 +429,21 @@ describe('metrics', () => {
     const body = (await app.inject({ method: 'GET', url: '/metrics' })).body
     expect(body).toMatch(/^sixteenbit_mcp_tool_calls_total\{tool="describe_hub",status="200"\} 1$/m)
     expect(body).toMatch(/^sixteenbit_mcp_tool_calls_total\{tool="get_item",status="404"\} 1$/m)
+  })
+
+  it('counts a tool call that throws as status "error", and rethrows', async () => {
+    const registry = new Registry()
+    const toolCalls = registry.counter('calls_total', 'Tool calls.', ['tool', 'status'])
+    const failure = new Error('inner request aborted')
+    await expect(countToolCall(toolCalls, 'get_item', () => Promise.reject(failure))).rejects.toBe(
+      failure,
+    )
+    await countToolCall(toolCalls, 'get_item', () =>
+      Promise.resolve({ content: [], _meta: { httpStatus: 200 } }),
+    )
+    const text = registry.render()
+    expect(text).toContain('calls_total{tool="get_item",status="error"} 1')
+    expect(text).toContain('calls_total{tool="get_item",status="200"} 1')
   })
 
   it('escapes label values and renders histogram buckets cumulatively', () => {
