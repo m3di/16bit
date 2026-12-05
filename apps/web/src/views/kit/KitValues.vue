@@ -161,6 +161,13 @@ const summary = ref<unknown>(null)
     <dl class="m-0 grid grid-cols-[110px_1fr] items-center gap-x-3 gap-y-2.5">
       <dt class="text-ink3">Web</dt>
       <dd class="m-0 min-w-0"><UrlLink value="https://www.github.com/m3di/16bit/pull/478/" /></dd>
+      <dt class="text-ink3">Long</dt>
+      <!-- A positioned scroll box: it scrolls sideways if the link lets its sr-only note out. -->
+      <dd class="relative -m-1 min-w-0 overflow-x-auto p-1" data-kit="url-long">
+        <UrlLink
+          value="https://www.example.com/reports/2026/q4/engineering/parcel-tracker/burndown-by-sprint-and-owner-with-carry-over-and-scope-changes?sprint=24&owner=sara&include=done"
+        />
+      </dd>
       <dt class="text-ink3">Mail</dt>
       <dd class="m-0 min-w-0"><UrlLink value="mailto:sara@example.com" /></dd>
       <dt class="text-ink3">Not a link</dt>

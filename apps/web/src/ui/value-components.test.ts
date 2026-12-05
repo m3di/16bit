@@ -153,6 +153,13 @@ describe('UrlLink', () => {
     expect(html).toContain('opens in a new tab')
   })
 
+  it('contains its screen-reader note, so a long address cannot widen the page', async () => {
+    const html = await render(UrlLink, { value: `https://example.com/${'a'.repeat(300)}` })
+    const link = (/<a [^>]*class="([^"]*)"/.exec(html)?.[1] ?? '').split(' ')
+    expect(link).toEqual(expect.arrayContaining(['relative', 'truncate', 'max-w-full']))
+    expect(html).toContain('<span class="sr-only"> (opens in a new tab)</span></a>')
+  })
+
   it('never links unsafe schemes', async () => {
     const html = await render(UrlLink, { value: 'javascript:alert(1)' })
     expect(html).not.toContain('<a')
