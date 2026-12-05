@@ -19,10 +19,11 @@ const {
    */
   keepFocus?: boolean
   /**
-   * A selector for where focus goes when the sheet closes and what opened it is gone or was
-   * inside the panel, such as the selected row's link.
+   * Where focus goes when the sheet closes and what opened it is gone or was inside the panel:
+   * a selector, such as the selected row's link, or a function that moves focus itself, as when
+   * the row must first be scrolled back into a virtual table (issue 314).
    */
-  returnFocusTo?: string
+  returnFocusTo?: string | (() => void)
 }>()
 
 defineSlots<{
@@ -94,12 +95,9 @@ onBeforeUnmount(() => {
   const wasSheet = restoreInert !== null
   setModal(false)
   if (!wasSheet) return
-  const target = returnTo?.isConnected
-    ? returnTo
-    : returnFocusTo
-      ? document.querySelector<HTMLElement>(returnFocusTo)
-      : null
-  target?.focus()
+  if (returnTo?.isConnected) returnTo.focus()
+  else if (typeof returnFocusTo === 'function') returnFocusTo()
+  else if (returnFocusTo) document.querySelector<HTMLElement>(returnFocusTo)?.focus()
 })
 
 // From `lg` up the panel is a pane beside the content (D85): as tall as the content pane, adding

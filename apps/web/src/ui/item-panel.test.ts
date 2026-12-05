@@ -101,6 +101,23 @@ describe('ItemPanel as a sheet', () => {
     expect(link.focus).toHaveBeenCalledOnce()
   })
 
+  it('calls a returnFocusTo function instead, as for a row scrolled out of a virtual table', async () => {
+    const querySelector = vi.fn()
+    vi.stubGlobal('document', {
+      body: null,
+      activeElement: null,
+      documentElement: { style: { overflow: '' } },
+      querySelector,
+    })
+    const returnFocus = vi.fn()
+    const { unmount } = mount(ItemPanel, { title: 'BLD-4', returnFocusTo: returnFocus })
+    await nextTick()
+    expect(returnFocus).not.toHaveBeenCalled()
+    unmount()
+    expect(returnFocus).toHaveBeenCalledOnce()
+    expect(querySelector).not.toHaveBeenCalled()
+  })
+
   it('leaves the notice to the page once it is a pane again', async () => {
     const { root } = mount(WithNotice, {})
     await nextTick()
