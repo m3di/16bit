@@ -64,10 +64,15 @@ function setModal(on: boolean) {
   }
 }
 
-/** The focused element, when it is outside the panel: where focus goes back to. */
+/**
+ * The focused element, when it is outside the panel: where focus goes back to. The body is no
+ * opener: it has focus when nothing does, as after a page load on a deep link, and focus sent
+ * back to it is lost (issue 314).
+ */
 function opener(): HTMLElement | null {
   const active = document.activeElement
   if (typeof HTMLElement === 'undefined' || !(active instanceof HTMLElement)) return null
+  if (active === document.body) return null
   return panel.value?.contains(active) ? null : active
 }
 
