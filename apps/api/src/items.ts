@@ -222,13 +222,10 @@ const INSERT_CHUNK = 1000
 /**
  * Appends one revision per entry, for writes that change many items at once (#112). It runs
  * last, after every item row is written, and holds the workspace row for a few statements only:
- * the sequence numbers, one INSERT per 1,000 revisions, and one NOTIFY statement.
- *
- * workspace_guard (migration 0008) lets the API role move `next_revision_seq` one step per
- * UPDATE, so in a request the N steps run server-side in one DO statement, on the workspace the
- * request is scoped to (`app.workspace_id`). A DO block takes no parameters, so the count goes in
- * as a transaction-local setting. Outside a request (the owner, which the guard skips) it is one
- * UPDATE.
+ * one UPDATE taking all N sequence numbers, one INSERT per 1,000 revisions, and one NOTIFY
+ * statement. In a request, workspace_guard (migration 0023) lets only a hub admin take more than
+ * one number at once, and at most 10,000 (`MAX_REMOVAL_ITEMS`), which is all that calls this
+ * (#134).
  */
 export async function appendRevisions(
   trx: Trx,
@@ -238,36 +235,14 @@ export async function appendRevisions(
 ): Promise<void> {
   const n = revisions.length
   if (n === 0) return
-  if (isScoped(trx)) {
-    await sql`SELECT set_config('app.revision_steps', ${String(n)}, true)`.execute(trx)
-    await sql`
-      DO $$
-      BEGIN
-        FOR i IN 1 .. current_setting('app.revision_steps')::int LOOP
-          UPDATE workspace SET next_revision_seq = next_revision_seq + 1
-          WHERE id = current_setting('app.workspace_id');
-          IF NOT FOUND THEN
-            RAISE EXCEPTION 'no workspace row to take revision numbers from';
-          END IF;
-        END LOOP;
-      END
-      $$
-    `.execute(trx)
-  } else {
-    const moved = await trx
-      .updateTable('workspace')
-      .set({ next_revision_seq: sql`next_revision_seq + ${n}` })
-      .where('id', '=', workspaceId)
-      .executeTakeFirst()
-    if (moved.numUpdatedRows === 0n) {
-      throw new Error(`no workspace row ${workspaceId} to take revision numbers from`)
-    }
-  }
-  const { next } = await trx
-    .selectFrom('workspace')
-    .select('next_revision_seq as next')
+  const taken = await trx
+    .updateTable('workspace')
+    .set({ next_revision_seq: sql`next_revision_seq + ${n}` })
     .where('id', '=', workspaceId)
-    .executeTakeFirstOrThrow()
+    .returning('next_revision_seq as next')
+    .executeTakeFirst()
+  if (!taken) throw new Error(`no workspace row ${workspaceId} to take revision numbers from`)
+  const { next } = taken
   const first = next - n
   const rows = revisions.map((r, i) => ({
     workspace_id: workspaceId,
