@@ -132,15 +132,6 @@ export function readsToday(block: Block): boolean {
   return blockFilters(block).some((f) => usesNow(f.where))
 }
 
-/** The reader's time zone (D81), or `undefined` where the runtime does not say. */
-export function browserTimeZone(): string | undefined {
-  try {
-    return Intl.DateTimeFormat().resolvedOptions().timeZone || undefined
-  } catch {
-    return undefined
-  }
-}
-
 const DAY = 86_400_000
 
 /** The calendar day of `now` in `timeZone`, `YYYY-MM-DD`. */
