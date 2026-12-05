@@ -413,3 +413,60 @@ test('everyone in the workspace sees what each role can do, and the API agrees',
     403,
   )
 })
+
+// Issue 189: a limited cell is "Yes" and then a list of its limits, so screen readers hear the
+// limits apart; an admin is not told "Not the last owner" where it cannot touch an owner at all;
+// the "Only in part" fallback never shows.
+test('a limited cell lists its limits, each one worded', async ({ pageAs }) => {
+  const page = await pageAs('leo')
+  await page.goto(membersPath)
+  const changeRoleAdmin = roleCell(page, 'workspace', 'member.changeRole', 'admin')
+  await expect(changeRoleAdmin.getByRole('list')).toBeVisible()
+  await expect(changeRoleAdmin.getByRole('listitem')).toHaveText(['Not to or from owner'])
+  await expect(changeRoleAdmin).not.toContainText('Not the last owner')
+  await expect(
+    roleCell(page, 'workspace', 'member.remove', 'admin').getByRole('listitem'),
+  ).toHaveText(['Not owners'])
+  // Owners can act on owners, so the last-owner limit still applies to them.
+  await expect(
+    roleCell(page, 'workspace', 'member.changeRole', 'owner').getByRole('listitem'),
+  ).toHaveText(['Not the last owner'])
+  await expect(
+    roleCell(page, 'workspace', 'member.remove', 'owner').getByRole('listitem'),
+  ).toHaveText(['Not the last owner'])
+
+  // Two limits are two list items, read after "Yes, with limits:".
+  const grantChange = roleCell(page, 'hub', 'grant.change', 'hub_admin')
+  await expect(grantChange).toContainText('Yes, with limits:')
+  await expect(grantChange.getByRole('listitem')).toHaveText([
+    'Not their own grant',
+    'Not a workspace owner’s or admin’s grant',
+  ])
+
+  // A plain Yes or No has no list.
+  await expect(roleCell(page, 'workspace', 'invite', 'owner').getByRole('list')).toHaveCount(0)
+  await expect(roleCell(page, 'workspace', 'invite', 'member').getByRole('list')).toHaveCount(0)
+
+  const sections = page.locator('[data-role-matrix]')
+  await expect(sections).toHaveCount(2)
+  await expect(sections.getByText('Only in part')).toHaveCount(0)
+})
+
+test('on a phone the role tables keep their limits and the page never scrolls sideways', async ({
+  pageAs,
+}) => {
+  const page = await pageAs('leo')
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(membersPath)
+  const grantChange = roleCell(page, 'hub', 'grant.change', 'hub_admin')
+  await grantChange.scrollIntoViewIfNeeded()
+  await expect(grantChange.getByRole('listitem')).toHaveText([
+    'Not their own grant',
+    'Not a workspace owner’s or admin’s grant',
+  ])
+  await expect(grantChange.getByRole('listitem').first()).toBeInViewport()
+  // The sr-only text stays inside its cell; the tables scroll inside themselves.
+  await expect
+    .poll(() => page.evaluate(() => document.documentElement.scrollWidth - window.innerWidth))
+    .toBeLessThanOrEqual(0)
+})
