@@ -13,7 +13,7 @@ import {
   type WebhookEvent,
 } from '@16bit/core'
 import type { Page } from '@playwright/test'
-import { createItem, gapHub, patchItem, show } from './support/gap-hub.ts'
+import { createItem, gapHub, patchItem } from './support/gap-hub.ts'
 import { WS, type Client } from './support/roles.ts'
 import {
   expect,
@@ -90,7 +90,14 @@ it('deliveries are signed, in seq order, one per change, and filtered by kind an
   })
   await expectStatus(subRes, 201)
   const sub = folderSchema.parse(await subRes.json())
-  await show(owner, sub.id, hub.id, [hub.attr.title])
+  // A subfolder's attributes go at its own version, not the hub's.
+  await expectStatus(
+    await owner.put(`/folders/${sub.id}/attributes`, {
+      version: sub.version,
+      attributes: [{ attributeId: hub.attr.title }],
+    }),
+    200,
+  )
   const everything = await hooks.receiver()
   const filtered = await hooks.receiver()
   const hookOwner = hooks.as('owner')
