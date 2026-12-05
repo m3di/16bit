@@ -29,7 +29,7 @@ import {
   type ViewTree,
 } from '@16bit/core'
 import type { FastifyInstance, FastifyRequest } from 'fastify'
-import type { Kysely, Transaction } from 'kysely'
+import { sql, type Kysely, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { checkHub } from './access.ts'
 import type { Database } from './db/database.ts'
@@ -84,7 +84,7 @@ export async function exportHubTemplate(
   if (!hub) throw notFound('Hub')
 
   // One extra row each, which only says the hub is over the cap.
-  const [folders, attributes, views] = await Promise.all([
+  const [folders, attributes] = await Promise.all([
     db
       .selectFrom('folder')
       .selectAll()
@@ -104,13 +104,6 @@ export async function exportHubTemplate(
       .orderBy('id')
       .limit(MAX_TEMPLATE_ATTRIBUTES + 1)
       .execute(),
-    db
-      .selectFrom('view')
-      .select(['folder_id', 'tree'])
-      .where('workspace_id', '=', workspaceId)
-      .where('hub_id', '=', hubId)
-      .limit(MAX_TEMPLATE_FOLDERS + 1)
-      .execute(),
   ])
   const over: QueryError[] = []
   if (folders.length > MAX_TEMPLATE_FOLDERS) {
@@ -126,6 +119,21 @@ export async function exportHubTemplate(
     })
   }
   if (over.length > 0) throw invalidTemplate(over)
+
+  // The views are most of a template, up to 128 KiB each (#333): refuse a hub whose views alone
+  // are over the cap before reading them, so a viewer can't make the API load ~25 MiB of trees
+  // only to refuse them. `viewBytesAtLeast` counts no more than export would send (numbers
+  // aside, see there), so this refuses nothing the check below accepts, with that check's answer.
+  if ((await viewBytesAtLeast(db, workspaceId, hubId)) > MAX_HUB_TEMPLATE_BYTES) {
+    throw invalidTemplate([{ path: '', message: TEMPLATE_TOO_BIG }])
+  }
+  const views = await db
+    .selectFrom('view')
+    .select(['folder_id', 'tree'])
+    .where('workspace_id', '=', workspaceId)
+    .where('hub_id', '=', hubId)
+    .limit(MAX_TEMPLATE_FOLDERS + 1)
+    .execute()
 
   const shown = await db
     .selectFrom('folder_attribute')
@@ -195,6 +203,36 @@ export async function exportHubTemplate(
   const checked = checkHubTemplate(template)
   if (!checked.ok) throw invalidTemplate(checked.errors)
   return JSON.stringify(template)
+}
+
+/** `checkHubTemplate`'s message for a template over `MAX_HUB_TEMPLATE_BYTES`. */
+const TEMPLATE_TOO_BIG = `A template is at most ${String(MAX_HUB_TEMPLATE_BYTES / 1024 / 1024)} MiB`
+
+/**
+ * A lower bound on the UTF-8 bytes the hub's view trees take in the template, computed in
+ * Postgres so no tree is read into the API. Postgres prints `jsonb` with a space after every
+ * `:` and `,` separator; dropping each `": ` to `":` and `, ` to `,` (inside strings too, which
+ * only lowers the count) leaves at most the compact JSON export sends, and every tree appears
+ * whole in the template. One exception: Postgres writes out in full a number JavaScript writes
+ * with an exponent (`1e21`, `1e-7`), a few bytes more for each such filter value. Bounded:
+ * called once the hub is within `MAX_TEMPLATE_FOLDERS`, and a folder has at most one view.
+ */
+export async function viewBytesAtLeast(
+  db: Trx | Db,
+  workspaceId: string,
+  hubId: string,
+): Promise<number> {
+  const row = await db
+    .selectFrom('view')
+    .select(
+      sql<string>`coalesce(sum(octet_length(replace(replace(tree::text, '": ', '":'), ', ', ','))), 0)`.as(
+        'bytes',
+      ),
+    )
+    .where('workspace_id', '=', workspaceId)
+    .where('hub_id', '=', hubId)
+    .executeTakeFirstOrThrow()
+  return Number(row.bytes)
 }
 
 /** An attribute as a template holds it: as `POST /hubs/:hubId/attributes` takes it. */
