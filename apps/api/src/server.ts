@@ -6,6 +6,12 @@ import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
 import {
+  logLevelFromEnv,
+  metricsTokenFromEnv,
+  shutdownDrainMsFromEnv,
+  type LogLevel,
+} from './observability.ts'
+import {
   trustedHeaderFromEnv,
   trustedProxiesFromEnv,
   type TrustedHeaderOptions,
@@ -65,6 +71,17 @@ try {
   console.error(`api: ${(error as Error).message}`)
   process.exit(1)
 }
+// One JSON line per request on stdout (M7-03), at LOG_LEVEL (default info).
+let logLevel: LogLevel
+// After SIGTERM, how long readiness fails while requests are still served (M7-03).
+let drainMs: number
+try {
+  logLevel = logLevelFromEnv(process.env)
+  drainMs = shutdownDrainMsFromEnv(process.env)
+} catch (error) {
+  console.error(`api: ${(error as Error).message}`)
+  process.exit(1)
+}
 const app = buildApp({
   db,
   ...signInLimits,
@@ -76,11 +93,21 @@ const app = buildApp({
   mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
   ...(trustedHeader && { trustedHeader }),
   ...(trustedProxies && { trustedProxies }),
+  log: { level: logLevel },
+  // Unset: /metrics is open, and the operator keeps it off the public proxy.
+  metricsToken: metricsTokenFromEnv(process.env),
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
   console.log(`api received ${signal}, closing`)
   try {
+    // Readiness fails at once; a load balancer stops sending new requests within its probe
+    // interval, while the ones it still sends are served. Then the listener closes as before.
+    app.startDraining()
+    if (drainMs > 0) {
+      console.log(`api draining for ${String(drainMs)} ms`)
+      await new Promise((resolve) => setTimeout(resolve, drainMs))
+    }
     await app.close()
     await db.destroy()
     process.exit(0)

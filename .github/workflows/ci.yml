@@ -66,11 +66,20 @@ jobs:
         run: pnpm test:budgets
       - run: pnpm build
 
-  e2e:
-    name: End-to-end
+  # The Playwright suite (M7-07): the `chromium` specs in three shards, the production-build specs
+  # (`production`, then the timing budgets) on a runner of their own, and `End-to-end`, the
+  # required check, which merges their reports into one and passes only if all of them passed.
+  e2e-shard:
+    name: End-to-end shard ${{ matrix.shard }}/3
     # GitHub-hosted only, for the same reason as the job above.
     runs-on: ubuntu-24.04
     timeout-minutes: 15
+    strategy:
+      # Every shard runs to the end, so one run's merged report lists every failing spec. The
+      # required check fails if any shard does.
+      fail-fast: false
+      matrix:
+        shard: [1, 2, 3]
     services:
       db:
         image: postgres:18.7-alpine3.24
@@ -111,34 +120,152 @@ jobs:
       - run: pnpm seed > /dev/null
         env:
           MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
-      # The 50,000-item folder for e2e/tests/large-folder.spec.ts (D61).
+      # The 50,000-item folder for large-folder.spec.ts and hub-layout.spec.ts (D61). Every shard
+      # seeds it, since which shard gets those specs depends on the split.
       - run: pnpm seed:large
         env:
           MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
-      # The 2,000-task project hub for e2e/tests/project-home-budgets.spec.ts (M4-12).
-      - run: pnpm seed:large --project
-        env:
-          MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
-      # Playwright starts the API and the web app itself (webServer in e2e/playwright.config.ts).
-      - run: pnpm e2e
+      # Playwright starts the API and the web dev server itself (webServer in
+      # e2e/playwright.config.ts). `setup` runs in every shard, since `chromium` depends on it.
+      - run: pnpm e2e --project chromium --shard ${{ matrix.shard }}/3
 
-      - if: ${{ failure() }}
-        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
-        with:
-          name: playwright-report
-          path: |
-            e2e/playwright-report
-            e2e/test-results
-          retention-days: 7
-
-      # The M4 exit's screenshots of the project views in both themes (root-views.spec.ts).
+      # Traces of failed tests are in the blob, and so in the merged report.
       - if: ${{ !cancelled() }}
         uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
-          name: m4-screenshots
+          name: blob-report-${{ matrix.shard }}
+          path: e2e/blob-report
+          if-no-files-found: ignore
+          retention-days: 3
+
+      # The M4 exit's screenshots of the project views in both themes (root-views.spec.ts), from
+      # whichever shard ran it. They are attached in the merged report too.
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: m4-screenshots-${{ matrix.shard }}
           path: e2e/test-results/*/m4-*.png
           if-no-files-found: ignore
           retention-days: 14
+
+  e2e-built:
+    name: End-to-end on the production build
+    # GitHub-hosted only, for the same reason as the job above.
+    runs-on: ubuntu-24.04
+    timeout-minutes: 15
+    services:
+      db:
+        image: postgres:18.7-alpine3.24
+        env:
+          POSTGRES_USER: sixteenbit
+          POSTGRES_PASSWORD: sixteenbit
+          POSTGRES_DB: sixteenbit
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd "pg_isready -U sixteenbit -d sixteenbit"
+          --health-interval 2s
+          --health-timeout 3s
+          --health-retries 15
+    env:
+      # As in the shards: the owner's URL only on the migrate and seed steps.
+      DATABASE_URL: postgres://sixteenbit_api:sixteenbit_api@127.0.0.1:5432/sixteenbit
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      - run: pnpm install --frozen-lockfile
+      - run: pnpm --filter @16bit/e2e exec playwright install --with-deps chromium
+      - run: pnpm db:migrate
+        env:
+          MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
+      # The output holds the seeded agent key's secret; keep it out of the public log.
+      - run: pnpm seed > /dev/null
+        env:
+          MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
+      # The 50,000-item folder for large-folder-budgets.spec.ts (D61).
+      - run: pnpm seed:large
+        env:
+          MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
+      # The 2,000-task project hub for project-home-budgets.spec.ts (M4-12).
+      - run: pnpm seed:large --project
+        env:
+          MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@127.0.0.1:5432/sixteenbit
+      # One build of the web app for both projects. The budgets run after the production specs,
+      # one at a time, with nothing else on this runner; the shards run `chromium`.
+      - run: pnpm e2e --project production budgets
+        env:
+          E2E_BUILT_ALONE: '1'
+
+      - if: ${{ !cancelled() }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: blob-report-built
+          path: e2e/blob-report
+          if-no-files-found: ignore
+          retention-days: 3
+
+  e2e:
+    # The required check's name from before the split, so branch protection needs no change.
+    name: End-to-end
+    needs: [e2e-shard, e2e-built]
+    # Also when a job above failed, so its report is merged, and when the run is cancelled: a
+    # skipped required check counts as passed, so this one must run and fail instead.
+    if: ${{ always() }}
+    runs-on: ubuntu-24.04
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          persist-credentials: false
+
+      - uses: pnpm/action-setup@73e46992e05b19abd31f2f3c20e0e7370d762115 # v6.1.1
+
+      - uses: actions/setup-node@949feb2413d6458794dcd2491c4babbbce0c15c1 # v7.1.0
+        with:
+          node-version-file: .nvmrc
+          cache: pnpm
+
+      # For the pinned Playwright's merge-reports; no browser needed.
+      - run: pnpm install --frozen-lockfile
+
+      - uses: actions/download-artifact@9000827ccba6bdab643e8b6fd33ac0654aef8333 # v8.0.2
+        with:
+          pattern: blob-report-*
+          path: e2e/all-blob-reports
+          merge-multiple: true
+
+      - name: Merge the reports
+        if: ${{ hashFiles('e2e/all-blob-reports/*.zip') != '' }}
+        working-directory: e2e
+        run: pnpm exec playwright merge-reports --reporter html ./all-blob-reports
+
+      - if: ${{ hashFiles('e2e/playwright-report/index.html') != '' }}
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: playwright-report
+          path: e2e/playwright-report
+          retention-days: 7
+
+      # Last, and even when the merge failed or the run was cancelled: the check passes only if
+      # every job above passed.
+      - name: Every end-to-end job passed
+        if: ${{ always() }}
+        env:
+          SHARDS: ${{ needs.e2e-shard.result }}
+          BUILT: ${{ needs.e2e-built.result }}
+        run: |
+          echo "shards: $SHARDS, production build: $BUILT"
+          test "$SHARDS" = success
+          test "$BUILT" = success
 
   image:
     name: Container image

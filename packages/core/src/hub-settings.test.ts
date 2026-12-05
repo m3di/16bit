@@ -18,6 +18,8 @@ import {
   hubConflictErrorSchema,
   hubDescriptionSchema,
   hubGrantEntrySchema,
+  MAX_REMOVAL_ITEMS,
+  removalTooLargeErrorSchema,
   hubGrantPageSchema,
   hubSchema,
   invitePageSchema,
@@ -448,6 +450,19 @@ describe('errors', () => {
     expect(
       confirmRequiredErrorSchema.safeParse({ error: 'confirm_required', message: 'm' }).success,
     ).toBe(false)
+  })
+
+  it('refuses a removal over the cap with the count and the cap (#134)', () => {
+    expect(API_ERROR_CODES).toContain('removal_too_large')
+    const body = {
+      error: 'removal_too_large',
+      message: 'm',
+      affected: MAX_REMOVAL_ITEMS + 1,
+      max: MAX_REMOVAL_ITEMS,
+    }
+    expect(removalTooLargeErrorSchema.parse(body).max).toBe(10_000)
+    expect(apiErrorSchema.safeParse(body).success).toBe(true)
+    expect(removalTooLargeErrorSchema.safeParse({ ...body, max: undefined }).success).toBe(false)
   })
 
   it('answers a stale version with the current hub, folder, folder attributes or attribute', () => {

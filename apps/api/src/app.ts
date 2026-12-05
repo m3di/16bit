@@ -59,7 +59,7 @@ import {
 } from '@16bit/core'
 import type { BlockList } from 'node:net'
 import websocket from '@fastify/websocket'
-import Fastify, { type FastifyInstance, type FastifyRequest } from 'fastify'
+import Fastify, { LogController, type FastifyInstance, type FastifyRequest } from 'fastify'
 import { sql, type Kysely, type Transaction } from 'kysely'
 import { z } from 'zod'
 import { createAgentKey, listAgentKeys, revokeAgentKey } from './agent-keys.ts'
@@ -146,6 +146,12 @@ import {
   updateHub,
 } from './schema-writes.ts'
 import { registerMcp, type McpOptions } from './mcp.ts'
+import {
+  createAppMetrics,
+  loggerOptions,
+  registerObservability,
+  type LogLevel,
+} from './observability.ts'
 import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
@@ -209,6 +215,13 @@ export interface AppOptions {
    * `/mcp` never reads it. Off when absent.
    */
   trustedHeader?: TrustedHeaderOptions
+  /**
+   * The request log (M7-03, observability.ts): one JSON line per request at `level`, to
+   * `stream` (stdout by default). Off when absent, as in most tests.
+   */
+  log?: { level: LogLevel; stream?: { write(line: string): void } }
+  /** When set, `GET /metrics` requires `Authorization: Bearer <metricsToken>` (M7-03). */
+  metricsToken?: string | undefined
 }
 
 /** Default cap on folders and attributes returned by a hub description. */
@@ -238,7 +251,10 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const inFlight = new InFlightLimit(options.viewRequestsInFlight)
   const trustedProxies = options.trustedProxies
   const app = Fastify({
-    logger: false,
+    logger: options.log ? loggerOptions(options.log.level, options.log.stream) : false,
+    // Fastify's own request lines carry the URL; observability.ts writes one line per request,
+    // with the route pattern instead.
+    logController: new LogController({ disableRequestLogging: true }),
     // Fastify asks about each hop of `X-Forwarded-For`, the socket's peer first, and stops at
     // the first untrusted one: that one is `request.ip`.
     ...(trustedProxies && {
@@ -272,11 +288,15 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const ipLimiter = new RateLimiter(db, SIGN_IN_SCOPES.ip, clientPolicy)
   const loginLimiter = new RateLimiter(db, SIGN_IN_SCOPES.login, clientPolicy)
 
+  const feed = options.feed ? new Feed(db, auth.session, options.feed) : null
+  const metrics = createAppMetrics(db, feed)
+  // First, so its request hook sees every route.
+  registerObservability(app, { db, metrics, metricsToken: options.metricsToken })
+
   // Before every route, so it can take over upgrades (its README). Frames past `maxPayload`
   // close the socket (1009); between `MAX_CLIENT_MESSAGE_BYTES` and it they answer
   // `message_too_large` (D57).
   void app.register(websocket, { options: { maxPayload: 64 * 1024 } })
-  const feed = options.feed ? new Feed(db, auth.session, options.feed) : null
   if (feed) {
     app.addHook('onReady', () => feed.start())
     // Before @fastify/websocket's own close, so sockets get a going-away code and reason.
@@ -295,7 +315,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
       const message = (error as Error).message
       return reply.status(status).send({ error: 'invalid_request', message })
     }
-    console.error(error)
+    // Without the request log (most tests), still on stderr.
+    if (options.log) request.log.error({ err: error }, 'unhandled error')
+    else console.error(error)
     return reply.status(500).send({ error: 'internal', message: 'Internal error' })
   })
   const webRoot = options.webRoot
@@ -306,17 +328,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
     return reply.status(404).send({ error: 'not_found', message: 'Route not found' })
   })
 
-  app.get('/health', async (_request, reply) => {
-    try {
-      await sql`SELECT 1`.execute(db)
-      return { status: 'ok' }
-    } catch {
-      return reply.status(503).send({ status: 'unavailable' })
-    }
-  })
-
   // Outside `/v1`: it signs in with agent keys only, never through the `/v1` auth hook.
-  if (options.mcp) registerMcp(app, db, options.mcp)
+  if (options.mcp) registerMcp(app, db, options.mcp, metrics.mcpToolCalls)
 
   void app.register(
     (v1, _opts, done) => {

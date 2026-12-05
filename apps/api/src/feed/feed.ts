@@ -219,6 +219,13 @@ export class Feed {
     await this.#listener.close()
   }
 
+  /** Sockets open now, across every workspace (`/metrics`). */
+  get socketTotal(): number {
+    let total = 0
+    for (const set of this.#byWorkspace.values()) total += set.size
+    return total
+  }
+
   /** Sockets this credential holds open now. */
   socketCount(credential: FeedCredential): number {
     return this.#byCredential.get(credentialKey(credential))?.size ?? 0
