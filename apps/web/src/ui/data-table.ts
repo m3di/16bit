@@ -73,3 +73,38 @@ export function rowKeyIndex(
       return null
   }
 }
+
+/**
+ * What can take keyboard focus inside a table's scroll box. A box holding none of these is not
+ * reachable by Tab in Safari, so it cannot be scrolled by keyboard there (issue 188).
+ */
+export const FOCUSABLE = [
+  'a[href]',
+  'area[href]',
+  'button:not([disabled])',
+  'input:not([disabled]):not([type="hidden"])',
+  'select:not([disabled])',
+  'textarea:not([disabled])',
+  'summary',
+  'iframe',
+  '[contenteditable]:not([contenteditable="false"])',
+  '[tabindex]:not([tabindex="-1"])',
+].join(', ')
+
+/** The parts of a scroll box `needsScrollStop` reads. */
+export interface ScrollBox {
+  scrollWidth: number
+  clientWidth: number
+  scrollHeight: number
+  clientHeight: number
+  querySelector: (selectors: string) => unknown
+}
+
+/**
+ * Whether a table's scroll box must be a tab stop itself: it overflows and nothing inside it can
+ * take focus, as a table of read-only rows at phone width. Chrome and Firefox make such a box
+ * focusable on their own; Safari does not (issue 188).
+ */
+export const needsScrollStop = (box: ScrollBox) =>
+  (box.scrollWidth > box.clientWidth || box.scrollHeight > box.clientHeight) &&
+  box.querySelector(FOCUSABLE) === null
