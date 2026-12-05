@@ -147,6 +147,8 @@ import { registerMcp, type McpOptions } from './mcp.ts'
 import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
+import { WebhookDelivery } from './webhooks/delivery.ts'
+import { registerWebhookRoutes, type WebhookOptions } from './webhooks/routes.ts'
 
 export interface AppOptions {
   /** Connects as the API's role, under row-level security (#44). */
@@ -197,6 +199,11 @@ export interface AppOptions {
    * `/mcp` never reads it. Off when absent.
    */
   trustedHeader?: TrustedHeaderOptions
+  /**
+   * Webhooks (D109, webhooks/). The routes are always served; without `secretKey`, create and
+   * rotate answer 500. With `deliver` and a key, this instance runs the delivery loop.
+   */
+  webhooks?: WebhookOptions
 }
 
 /** Default cap on folders and attributes returned by a hub description. */
@@ -260,6 +267,17 @@ export function buildApp(options: AppOptions): FastifyInstance {
     app.addHook('onReady', () => feed.start())
     // Before @fastify/websocket's own close, so sockets get a going-away code and reason.
     app.addHook('preClose', () => feed.close())
+  }
+  const webhooks = options.webhooks ?? { secretKey: null }
+  if (webhooks.deliver && webhooks.secretKey) {
+    const delivery = new WebhookDelivery(db, {
+      secretKey: webhooks.secretKey,
+      allowPrivate: webhooks.allowPrivate ?? false,
+    })
+    app.addHook('onReady', () => {
+      delivery.start()
+    })
+    app.addHook('preClose', () => delivery.close())
   }
 
   app.setErrorHandler((error, request, reply) => {
@@ -955,6 +973,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
           // Hub templates (D71, hub-templates.ts).
           registerHubTemplateRoutes(ws, db)
+
+          // Webhooks (D109, webhooks/routes.ts).
+          registerWebhookRoutes(ws, db, webhooks)
 
           wsDone()
         },

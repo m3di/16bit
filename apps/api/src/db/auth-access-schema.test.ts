@@ -72,6 +72,7 @@ describe('upgrading a database already migrated with 0001', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_webhook_rotate',
     ])
 
     const principals = await db
