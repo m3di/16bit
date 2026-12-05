@@ -71,7 +71,7 @@ describe('0018_external_login up and down', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
-      '0023_webhook_rotate',
+      '0024_webhook_rotate',
     ])
     const row = await db
       .selectFrom('account')
@@ -101,7 +101,7 @@ describe('0018_external_login up and down', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
-      '0023_webhook_rotate',
+      '0024_webhook_rotate',
     ])
   })
 

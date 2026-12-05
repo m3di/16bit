@@ -191,7 +191,7 @@ describe('0022_rate_limits_webhooks up, down and up again', () => {
       expect(await tables()).toEqual([])
       expect(await migrateToLatest(owner)).toEqual([
         '0022_rate_limits_webhooks',
-        '0023_webhook_rotate',
+        '0024_webhook_rotate',
       ])
       expect(await tables()).toEqual(['rate_limit_bucket', 'webhook', 'webhook_delivery'])
       expect(await functions()).toEqual([
@@ -209,7 +209,7 @@ describe('0022_rate_limits_webhooks up, down and up again', () => {
       expect(await functions()).toEqual([])
       expect(await migrateToLatest(owner)).toEqual([
         '0022_rate_limits_webhooks',
-        '0023_webhook_rotate',
+        '0024_webhook_rotate',
       ])
       expect(await tables()).toEqual(['rate_limit_bucket', 'webhook', 'webhook_delivery'])
     } finally {

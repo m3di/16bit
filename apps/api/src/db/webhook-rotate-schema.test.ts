@@ -5,7 +5,7 @@ import { createDb, migrateToLatest, type Database } from './database.ts'
 import { migrations } from './migrations/index.ts'
 import { createTestDatabase } from './test-database.ts'
 
-// Migration 0023 (M7-04, D109): the `webhook_rotate` trigger moves the replaced secret to
+// Migration 0024 (M7-04, D109): the `webhook_rotate` trigger moves the replaced secret to
 // `previous_secret`, so the API rotates without being able to read either column.
 
 const SECRET = Buffer.alloc(77, 1)
@@ -56,7 +56,7 @@ const secrets = async () =>
       SELECT secret, previous_secret, version FROM webhook WHERE id = 'wh'`.execute(db)
   ).rows[0]
 
-describe('0023_webhook_rotate', () => {
+describe('0024_webhook_rotate', () => {
   it('moves the replaced secret to previous_secret, whatever the statement set there', async () => {
     await asHubAdmin(sql`UPDATE webhook SET secret = ${NEW},
                            previous_secret_until = now() + interval '24 hours',
@@ -101,9 +101,12 @@ describe('0023_webhook_rotate', () => {
         await sql<{ name: string }>`SELECT tgname AS name FROM pg_trigger
                                     WHERE tgname = 'webhook_rotate'`.execute(db)
       ).rows.length
-    expect((await migrator.migrateTo('0022_rate_limits_webhooks')).error).toBeUndefined()
+    // The migration just before this one, whatever lands in between (#400 holds 0023).
+    const names = Object.keys(migrations).sort()
+    const before = names[names.indexOf('0024_webhook_rotate') - 1] ?? ''
+    expect((await migrator.migrateTo(before)).error).toBeUndefined()
     expect(await triggers()).toBe(0)
-    expect(await migrateToLatest(db)).toEqual(['0023_webhook_rotate'])
+    expect(await migrateToLatest(db)).toEqual(['0024_webhook_rotate'])
     expect(await triggers()).toBe(1)
   })
 })

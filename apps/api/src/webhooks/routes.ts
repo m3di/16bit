@@ -373,7 +373,7 @@ export async function patchWebhook(
 }
 
 /**
- * A new secret, shown once. The `webhook_rotate` trigger (0023) moves the replaced one to
+ * A new secret, shown once. The `webhook_rotate` trigger (0024) moves the replaced one to
  * `previous_secret`, which signs as a second `v1=` until `previousSecretUntil`.
  */
 export async function rotateWebhook(
