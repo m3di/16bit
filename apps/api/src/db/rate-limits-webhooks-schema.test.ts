@@ -189,7 +189,10 @@ describe('0022_rate_limits_webhooks up, down and up again', () => {
       expect((await migrator.migrateTo('0021_active_principals')).error).toBeUndefined()
       await FIXTURES.execute(owner)
       expect(await tables()).toEqual([])
-      expect(await migrateToLatest(owner)).toEqual(['0022_rate_limits_webhooks'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0022_rate_limits_webhooks',
+        '0023_revision_steps',
+      ])
       expect(await tables()).toEqual(['rate_limit_bucket', 'webhook', 'webhook_delivery'])
       expect(await functions()).toEqual([
         'rate_limit_hit',
@@ -204,7 +207,10 @@ describe('0022_rate_limits_webhooks up, down and up again', () => {
       expect((await migrator.migrateTo('0021_active_principals')).error).toBeUndefined()
       expect(await tables()).toEqual([])
       expect(await functions()).toEqual([])
-      expect(await migrateToLatest(owner)).toEqual(['0022_rate_limits_webhooks'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0022_rate_limits_webhooks',
+        '0023_revision_steps',
+      ])
       expect(await tables()).toEqual(['rate_limit_bucket', 'webhook', 'webhook_delivery'])
     } finally {
       await owner.destroy()

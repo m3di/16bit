@@ -87,6 +87,7 @@ describe('0021_active_principals up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
       ])
       expect(await exists()).toBe(1)
       expect((await migrator.migrateTo('0020_comments')).error).toBeUndefined()
@@ -94,6 +95,7 @@ describe('0021_active_principals up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
       ])
     } finally {
       await owner.destroy()
