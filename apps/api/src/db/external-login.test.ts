@@ -72,6 +72,7 @@ describe('0018_external_login up and down', () => {
       '0021_active_principals',
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
+      '0025_rate_limit_sweep_after',
     ])
     const row = await db
       .selectFrom('account')
@@ -102,6 +103,7 @@ describe('0018_external_login up and down', () => {
       '0021_active_principals',
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
+      '0025_rate_limit_sweep_after',
     ])
   })
 

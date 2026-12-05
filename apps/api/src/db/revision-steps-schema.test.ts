@@ -75,7 +75,10 @@ describe('0023_revision_steps up, down and up again', () => {
       const before = await guard()
       expect(await step(appDb, 'ha', 2)).toBe(DENIED)
 
-      expect(await migrateToLatest(owner)).toEqual(['0023_revision_steps'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0023_revision_steps',
+        '0025_rate_limit_sweep_after',
+      ])
       expect(await guard()).not.toEqual(before)
       expect(await step(appDb, 'ha', 2)).toBe('ok')
 
@@ -84,7 +87,10 @@ describe('0023_revision_steps up, down and up again', () => {
       expect(await step(appDb, 'ha', 2)).toBe(DENIED)
       expect(await step(appDb, 'ha', 1)).toBe('ok')
 
-      expect(await migrateToLatest(owner)).toEqual(['0023_revision_steps'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0023_revision_steps',
+        '0025_rate_limit_sweep_after',
+      ])
       expect(await step(appDb, 'ha', 2)).toBe('ok')
     } finally {
       await appDb.destroy()
