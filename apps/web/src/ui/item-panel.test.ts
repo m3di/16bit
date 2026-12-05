@@ -101,6 +101,44 @@ describe('ItemPanel as a sheet', () => {
     expect(link.focus).toHaveBeenCalledOnce()
   })
 
+  it('calls a returnFocusTo function instead, as for a row scrolled out of a virtual table', async () => {
+    const querySelector = vi.fn()
+    vi.stubGlobal('document', {
+      body: null,
+      activeElement: null,
+      documentElement: { style: { overflow: '' } },
+      querySelector,
+    })
+    const returnFocus = vi.fn()
+    const { unmount } = mount(ItemPanel, { title: 'BLD-4', returnFocusTo: returnFocus })
+    await nextTick()
+    expect(returnFocus).not.toHaveBeenCalled()
+    unmount()
+    expect(returnFocus).toHaveBeenCalledOnce()
+    expect(querySelector).not.toHaveBeenCalled()
+  })
+
+  // After a page load on a deep link nothing has focus, so the browser reports the body. Sent
+  // back there, focus is lost: the body is no opener, and returnFocusTo runs (issue 314).
+  it('does not take the body for the opener, as on a deep link', async () => {
+    class FakeElement {
+      focus = vi.fn()
+    }
+    const body = new FakeElement()
+    vi.stubGlobal('HTMLElement', FakeElement)
+    vi.stubGlobal('document', {
+      body,
+      activeElement: body,
+      documentElement: { style: { overflow: '' } },
+    })
+    const returnFocus = vi.fn()
+    const { unmount } = mount(ItemPanel, { title: 'BLD-4', returnFocusTo: returnFocus })
+    await nextTick()
+    unmount()
+    expect(body.focus).not.toHaveBeenCalled()
+    expect(returnFocus).toHaveBeenCalledOnce()
+  })
+
   it('leaves the notice to the page once it is a pane again', async () => {
     const { root } = mount(WithNotice, {})
     await nextTick()

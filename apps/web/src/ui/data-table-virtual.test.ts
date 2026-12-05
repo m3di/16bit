@@ -26,7 +26,10 @@ function setup(rowCount = 1000, loaded = 50) {
   const sorted: string[] = []
   /** How many cells the table has rendered, to tell whether a task ran its render. */
   const cells = { rendered: 0 }
-  const table = ref<{ isInView: (index: number) => boolean } | null>(null)
+  const table = ref<{
+    isInView: (index: number) => boolean
+    focusRow: (index: number, within?: string) => void
+  } | null>(null)
   const Host = defineComponent({
     render: () =>
       h(
@@ -56,7 +59,7 @@ function setup(rowCount = 1000, loaded = 50) {
         {
           cell: ({ row }: { row: Row }) => {
             cells.rendered++
-            return row.title
+            return h('a', { 'data-link': '' }, row.title)
           },
         },
       ),
@@ -395,6 +398,34 @@ describe('DataTable virtual mode, scrolling', () => {
     expect(t.text(t.row(2))).toContain('Row 1')
     expect(activeElement(t.root)).toBe(focused)
     expect(t.rows().map((r) => r.props['data-index'])).not.toContain(1)
+  })
+
+  // When a sheet over the table closes and its opener is gone, focus goes back to the selected
+  // row's link, even when the row was scrolled out and is not rendered (issue 314).
+  it('scrolls a row not rendered into view and focuses the control in it', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    expect(t.rows().map((r) => r.props['data-index'])).not.toContain(600)
+    t.table.value?.focusRow(600, '[data-link]')
+    await nextTick()
+    await nextTick()
+    const link = findAll(t.row(600), (n) => 'data-link' in n.props)[0]
+    expect(link?.tag).toBe('a')
+    expect(activeElement(t.root)).toBe(link)
+    // It is the active row, so the scroll that brings it into view keeps it rendered.
+    await yieldToMain()
+    await nextTick()
+    expect(findAll(t.row(600), (n) => 'data-link' in n.props)[0]).toBe(link)
+    expect(box(t.root).scrollTop).toBeGreaterThan(0)
+  })
+
+  it('focuses the row itself when the control is not in it', async () => {
+    const t = scrollable(1100)
+    await nextTick()
+    t.table.value?.focusRow(600, '[data-missing]')
+    await nextTick()
+    await nextTick()
+    expect(activeElement(t.root)).toBe(t.row(600))
   })
 
   it('keeps a row reached with Tab rendered too', async () => {

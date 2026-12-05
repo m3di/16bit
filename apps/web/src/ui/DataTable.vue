@@ -307,12 +307,16 @@ const rowEls = {
 // A row moved to may not be rendered or loaded yet: focus it once it renders, and select it
 // once it loads.
 const focusPending = ref(-1)
+/** A selector for the control inside the pending row that takes focus, instead of the row. */
+let focusWithin = ''
 const selectPending = ref(-1)
 function focusIfRendered() {
   const el = rowEls.get(focusPending.value)
   if (focusPending.value < 0 || !el) return
   focusPending.value = -1
-  el.focus({ preventScroll: true })
+  const target = (focusWithin && el.querySelector<HTMLElement>(focusWithin)) || el
+  focusWithin = ''
+  target.focus({ preventScroll: true })
 }
 // A focused placeholder is replaced by a new element when its row arrives: focus goes to the
 // row that took its place, so a keyboard move to a row not loaded yet keeps focus.
@@ -348,6 +352,7 @@ const pageRows = () => {
 function moveTo(index: number) {
   setActive(index)
   virtualizer.value.scrollToIndex(index, { align: 'auto' })
+  focusWithin = ''
   focusPending.value = index
   void nextTick(focusIfRendered)
   const row = rowOf(index)
@@ -389,6 +394,20 @@ defineExpose({
   /** Scrolls a row into view, as when the selected row moves after a change (D61). */
   scrollToIndex: (index: number) => {
     virtualizer.value.scrollToIndex(index, { align: 'auto' })
+  },
+  /**
+   * Scrolls a row into view and focuses it, or the control in it `within` names (such as its
+   * link), once it renders. The row becomes the active row, so it is rendered even before the
+   * scroll brings it into view. For focus that must go back to a row scrolled out of the table,
+   * as when a sheet over it closes (issue 314).
+   */
+  focusRow: (index: number, within = '') => {
+    if (index < 0 || index >= rowCount) return
+    setActive(index)
+    virtualizer.value.scrollToIndex(index, { align: 'auto' })
+    focusWithin = within
+    focusPending.value = index
+    void nextTick(focusIfRendered)
   },
   /** Whether a row is in the visible part of the box, not counting rows rendered around it. */
   isInView: (index: number) => {

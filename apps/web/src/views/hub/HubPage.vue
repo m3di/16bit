@@ -411,9 +411,20 @@ const selectedItem = computed(() =>
 
 const itemLink = (item: Item) => ({ query: { item: item.id } })
 // Where focus goes when the sheet closes and what opened it is gone: the selected row's link.
-const selectedLinkSelector = computed(() =>
-  itemId ? `[data-item-link][href$="item=${itemId.replace(/["\\]/g, '\\$&')}"]` : undefined,
-)
+// In a folder table the row may have been scrolled out and not be rendered, so the table
+// scrolls it back first (issue 314). Made per item: when the sheet closes, the route no longer
+// names it.
+const itemsBlock = useTemplateRef<InstanceType<typeof ItemsBlock>>('itemsBlock')
+const returnFocusToSelected = computed(() => {
+  const id = itemId
+  if (!id) return undefined
+  const selector = `[data-item-link][href$="item=${id.replace(/["\\]/g, '\\$&')}"]`
+  return () => {
+    const link = document.querySelector<HTMLElement>(selector)
+    if (link) link.focus()
+    else itemsBlock.value?.focusItem(id)
+  }
+})
 // A click opens the panel with focus on it; the arrow keys in the table keep focus there, so
 // the reader can go on through the rows (DESIGN.md, virtual rows).
 const panelKeepsFocus = ref(false)
@@ -614,6 +625,7 @@ async function submitCreate(values: ItemValues) {
             </FormNotice>
 
             <ItemsBlock
+              ref="itemsBlock"
               :folder-name="folder.name"
               :list="list"
               :row-at="items.rowAt"
@@ -669,7 +681,7 @@ async function submitCreate(values: ItemValues) {
         v-else-if="itemId && panelItem && !live.lost.value"
         :title="selectedItem && description ? items.label(selectedItem) : 'Item'"
         :keep-focus="panelKeepsFocus"
-        :return-focus-to="selectedLinkSelector"
+        :return-focus-to="returnFocusToSelected"
         class="flex-[1_1_320px]"
         @close="closePanel"
       >
