@@ -5,7 +5,9 @@ import type { AddressInfo } from 'node:net'
 import { tmpdir } from 'node:os'
 import { join } from 'node:path'
 import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createSocket } from 'node:dgram'
 import {
+  caresResolver,
   isRefusedAddress,
   resolveWebhookAddress,
   sendWebhook,
@@ -36,18 +38,28 @@ describe('refused addresses', () => {
     'ff02::1',
     '::ffff:127.0.0.1',
     '::ffff:a00:1',
+    '0:0:0:0:0:ffff:7f00:1',
     '64:ff9b::a00:1',
+    '::a00:1', // IPv4-compatible
+    '::7f00:1',
+    '::ffff:0:a00:1', // IPv4-translated
+    '2002:a00:1::1', // 6to4
+    '2001:0:a00:1::1', // Teredo
     'not an address',
   ])('refuses %s', (address) => {
     expect(isRefusedAddress(address)).toBe(true)
   })
 
-  it.each(['93.184.215.14', '8.8.8.8', '172.32.0.1', '2606:2800:21f:cb07:6820:80da:af6b:8b2c'])(
-    'allows %s',
-    (address) => {
-      expect(isRefusedAddress(address)).toBe(false)
-    },
-  )
+  it.each([
+    '93.184.215.14',
+    '8.8.8.8',
+    '172.32.0.1',
+    '2606:2800:21f:cb07:6820:80da:af6b:8b2c',
+    '2a00:1450:4001:80b::200e',
+    '2001:4860:4860::8888',
+  ])('allows %s', (address) => {
+    expect(isRefusedAddress(address)).toBe(false)
+  })
 
   it('refuses a host when any of its addresses is refused, or it does not resolve', async () => {
     const resolve: Resolver = (host) =>
@@ -56,13 +68,18 @@ describe('refused addresses', () => {
             { address: '93.184.215.14', family: 4 },
             { address: '10.0.0.1', family: 4 },
           ])
-        : Promise.reject(new Error('ENOTFOUND'))
-    await expect(
-      resolveWebhookAddress(new URL('https://mixed.test/'), { allowPrivate: false, resolve }),
-    ).rejects.toThrow(WebhookAddressError)
+        : Promise.resolve([])
+    const refused = resolveWebhookAddress(new URL('https://mixed.test/'), {
+      allowPrivate: false,
+      resolve,
+    })
+    await expect(refused).rejects.toThrow(WebhookAddressError)
+    // Never says where the name points, nor tells a refused address from no address at all.
+    const message = await refused.catch((error: unknown) => (error as Error).message)
+    expect(message).toBe('The host mixed.test does not resolve to an address webhooks may reach')
     await expect(
       resolveWebhookAddress(new URL('https://nowhere.test/'), { allowPrivate: false, resolve }),
-    ).rejects.toThrow('does not resolve')
+    ).rejects.toThrow('The host nowhere.test does not resolve to an address webhooks may reach')
     expect(
       await resolveWebhookAddress(new URL('https://mixed.test/'), { allowPrivate: true, resolve }),
     ).toEqual({ address: '93.184.215.14', family: 4 })
@@ -71,6 +88,48 @@ describe('refused addresses', () => {
         allowPrivate: true,
       }),
     ).toEqual({ address: '127.0.0.1', family: 4 })
+  })
+})
+
+describe('a DNS lookup that never answers', () => {
+  it('is cut off at the deadline, by the race and by c-ares on a silent nameserver', async () => {
+    const never: Resolver = () => new Promise(() => {})
+    let started = Date.now()
+    const error = await resolveWebhookAddress(new URL('https://slow.test/'), {
+      allowPrivate: false,
+      resolve: never,
+      timeoutMs: 200,
+    }).catch((e: unknown) => e)
+    expect(error).toBeInstanceOf(WebhookAddressError)
+    expect((error as WebhookAddressError).timedOut).toBe(true)
+    expect(Date.now() - started).toBeLessThan(1000)
+
+    started = Date.now()
+    expect(
+      await sendWebhook(
+        { url: 'https://slow.test/hook', headers: {}, body: '{}' },
+        { allowPrivate: false, resolve: never, timeoutMs: 200 },
+      ),
+    ).toEqual({ status: null, error: 'Timed out' })
+    expect(Date.now() - started).toBeLessThan(1000)
+
+    // The real resolver, pointed at a nameserver that reads every query and answers none.
+    const silent = createSocket('udp4')
+    silent.on('message', () => {})
+    await new Promise<void>((done) => silent.bind(0, '127.0.0.1', done))
+    try {
+      const resolve = caresResolver([`127.0.0.1:${String(silent.address().port)}`])
+      started = Date.now()
+      expect(
+        await sendWebhook(
+          { url: 'https://slow.test/hook', headers: {}, body: '{}' },
+          { allowPrivate: false, resolve, timeoutMs: 300 },
+        ),
+      ).toEqual({ status: null, error: 'Timed out' })
+      expect(Date.now() - started).toBeLessThan(2000)
+    } finally {
+      silent.close()
+    }
   })
 })
 
@@ -174,7 +233,11 @@ describe('sending to a TLS receiver', () => {
     seen.length = 0
     const answer = await sendWebhook(request(), { allowPrivate: false, resolve, ca: cert })
     expect(answer.status).toBeNull()
-    expect(answer.status === null && answer.error).toContain('127.0.0.1')
+    // The delivery log shows this: the host, never where it points.
+    expect(answer).toEqual({
+      status: null,
+      error: 'The host hook.test does not resolve to an address webhooks may reach',
+    })
     expect(seen).toHaveLength(0)
   })
 

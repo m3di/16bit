@@ -13,7 +13,7 @@ import { buildApp } from '../app.ts'
 import { createDb, migrateToLatest, type Database } from '../db/database.ts'
 import { createTestDatabase } from '../db/test-database.ts'
 import { sessionCookie } from '../db/test-session.ts'
-import { WebhookDelivery } from './delivery.ts'
+import { backoffSeconds, retriesExhausted, WebhookDelivery } from './delivery.ts'
 import type { Resolver, WebhookRequest, WebhookResponse } from './send.ts'
 
 // Integration tests for the delivery loop (D109, M7-04) against a real Postgres. Requests go to
@@ -276,17 +276,34 @@ describe('the delivery loop', () => {
     const d = loop()
     await drain(d)
     expect((await webhookRow(hook.id)).status).toBe('active')
-    await sql`UPDATE webhook_delivery SET created_at = now() - interval '25 hours',
-                next_attempt_at = now()`.execute(db)
-    await sql`UPDATE webhook SET updated_at = now() - interval '25 hours'`.execute(db)
+    // 29 more failures on the backoff schedule: just short of 24 hours of retrying.
+    await sql`UPDATE webhook_delivery SET attempts = 29, next_attempt_at = now()`.execute(db)
+    await drain(d)
+    expect((await webhookRow(hook.id)).status).toBe('active')
+    // A rotation doesn't restart the window.
+    await person('ha', 'POST', `/webhooks/${hook.id}/rotate`, { version: 1 })
+    await sql`UPDATE webhook_delivery SET next_attempt_at = now()`.execute(db)
     await drain(d)
     expect(await webhookRow(hook.id)).toMatchObject({
       status: 'paused',
       paused_reason: 'failing',
-      version: 2,
+      version: 3,
     })
+    expect((await deliveries(hook.id))[0]?.attempts).toBe(31)
     // Paused: not leased again.
     expect(await d.tick()).toBe(0)
+
+    // A resume gives the held delivery a fresh window: one more failure doesn't pause it.
+    await person('ha', 'PATCH', `/webhooks/${hook.id}`, { version: 3, status: 'active' })
+    await drain(d)
+    expect((await webhookRow(hook.id)).status).toBe('active')
+    expect((await deliveries(hook.id))[0]?.attempts).toBe(1)
+  })
+
+  it('counts the retry window in attempts on the backoff schedule', () => {
+    expect([1, 2, 7, 8].map(backoffSeconds)).toEqual([30, 60, 1920, 3600])
+    expect(retriesExhausted(30)).toBe(false)
+    expect(retriesExhausted(31)).toBe(true)
   })
 
   it('pauses instead of delivering when deliversAs is no longer a hub admin', async () => {
@@ -372,11 +389,25 @@ describe('the delivery loop', () => {
     expect((await deliveries(hook.id)).every((r) => r.attempts === 1)).toBe(true)
   })
 
-  it('starts and stops with the app when asked to deliver', async () => {
-    await app.close()
-    app = buildApp({ db: appDb, webhooks: { secretKey: KEY, resolve, deliver: true } })
+  it('starts with the app when asked to deliver, and stops with it', async () => {
+    const { webhook: hook } = await webhook()
+    await item()
+    const running = buildApp({
+      db: appDb,
+      webhooks: { secretKey: KEY, resolve, deliver: true, send },
+    })
+    await running.ready()
+    for (let i = 0; i < 100 && sent.length === 0; i++) await new Promise((r) => setTimeout(r, 50))
+    expect(sent).toHaveLength(1)
+    await running.close()
+    // Closed: its lease is cleared, and a change made now isn't sent by it.
+    expect((await webhookRow(hook.id)).delivering_until).toBeNull()
+    await item()
+    await new Promise((r) => setTimeout(r, 300))
+    expect(sent).toHaveLength(1)
+    // Without `deliver`, the app runs no loop.
     await app.ready()
-    await app.close()
-    app = buildApp({ db: appDb, webhooks: { secretKey: KEY, resolve } })
+    await new Promise((r) => setTimeout(r, 300))
+    expect(sent).toHaveLength(1)
   })
 })

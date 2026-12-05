@@ -30,6 +30,8 @@ const resolve: Resolver = (host) => {
     'internal.test': ['10.0.0.5'],
     'mixed.test': ['93.184.215.14', '127.0.0.1'],
   }
+  // A nameserver that never answers.
+  if (host === 'slow.test') return new Promise(() => {})
   const addresses = table[host]
   if (!addresses) return Promise.reject(new Error('ENOTFOUND'))
   return Promise.resolve(
@@ -213,8 +215,24 @@ describe('creating a webhook', () => {
       const res = await person('ha', 'POST', '/hubs/build/webhooks', { ...BASE, url })
       expect(res.statusCode, url).toBe(422)
       expect(res.json<ErrorBody>().error, url).toBe('invalid_webhook_url')
+      // Not an oracle for internal names: no resolved address in the answer.
+      for (const leak of ['10.0.0', '127.0.0.1', 'private', 'loopback'])
+        if (!url.includes(leak)) expect(res.body, url).not.toContain(leak)
     }
     expect(await db.selectFrom('webhook').select('id').execute()).toEqual([])
+  })
+
+  it('answers 422 when the host does not resolve in time, without hanging', async () => {
+    await app.close()
+    app = buildApp({ db: appDb, webhooks: { secretKey: KEY, resolve, dnsTimeoutMs: 200 } })
+    const started = Date.now()
+    const res = await person('ha', 'POST', '/hubs/build/webhooks', {
+      ...BASE,
+      url: 'https://slow.test/hook',
+    })
+    expect(res.statusCode).toBe(422)
+    expect(res.json<ErrorBody>().error).toBe('invalid_webhook_url')
+    expect(Date.now() - started).toBeLessThan(2000)
   })
 
   it('accepts private addresses when the operator allows them', async () => {
@@ -291,15 +309,29 @@ describe('who may manage webhooks', () => {
     ).toBe(403)
   })
 
-  it('keeps workspaces apart', async () => {
+  it('keeps workspaces apart, on reads and writes', async () => {
     const { webhook } = await create()
     const session = await sessionCookie(db, 'own2')
-    const res = await app.inject({
+    const inW2 = (method: Method, path: string, payload?: object) =>
+      app.inject({
+        method,
+        url: `/v1/workspaces/w2/webhooks/${webhook.id}${path}`,
+        headers: session,
+        payload,
+      })
+    expect((await inW2('GET', '')).statusCode).toBe(404)
+    expect((await inW2('GET', '/deliveries')).statusCode).toBe(404)
+    expect((await inW2('PATCH', '', { version: 1, status: 'paused' })).statusCode).toBe(404)
+    expect((await inW2('POST', '/rotate', { version: 1 })).statusCode).toBe(404)
+    expect((await inW2('DELETE', '?version=1')).statusCode).toBe(404)
+    // w2's own hub of the same ID lists none of w1's.
+    const list = await app.inject({
       method: 'GET',
-      url: `/v1/workspaces/w2/webhooks/${webhook.id}`,
+      url: '/v1/workspaces/w2/hubs/build/webhooks',
       headers: session,
     })
-    expect(res.statusCode).toBe(404)
+    expect(webhookPageSchema.parse(list.json()).items).toEqual([])
+    expect(await stored(webhook.id)).toMatchObject({ version: 1, status: 'active' })
   })
 })
 
@@ -365,19 +397,75 @@ describe('patching', () => {
     })
   })
 
-  it('resumes from the held delivery at once', async () => {
+  it('gives the held delivery a fresh start on a resume or a new URL, and on nothing else', async () => {
     const { webhook } = await create()
-    await sql`INSERT INTO webhook_delivery (workspace_id, hub_id, webhook_id, seq, event, body,
-                attempts, last_attempt_at, next_attempt_at, error)
-              VALUES ('w1', 'build', ${webhook.id}, 50, 'item.created', '{}', 3, now(),
-                now() + interval '1 hour', 'HTTP 500')`.execute(db)
-    await person('ha', 'PATCH', `/webhooks/${webhook.id}`, { version: 1, status: 'paused' })
-    await person('ha', 'PATCH', `/webhooks/${webhook.id}`, { version: 2, status: 'active' })
-    const row = await db
-      .selectFrom('webhook_delivery')
-      .select(sql<boolean>`next_attempt_at <= now()`.as('due'))
-      .executeTakeFirstOrThrow()
-    expect(row.due).toBe(true)
+    const hold = async () => {
+      await sql`DELETE FROM webhook_delivery`.execute(db)
+      await sql`
+          INSERT INTO webhook_delivery (workspace_id, hub_id, webhook_id, seq, event, body,
+            attempts, last_attempt_at, next_attempt_at, error)
+          VALUES ('w1', 'build', ${webhook.id}, 50, 'item.created', '{"seq":50}', 30, now(),
+            now() + interval '1 hour', 'HTTP 500'),
+                 ('w1', 'build', ${webhook.id}, 51, 'item.created', '{"seq":51}', 0, NULL,
+            now(), NULL)`.execute(db)
+    }
+    const rows = () =>
+      db
+        .selectFrom('webhook_delivery')
+        .select(['seq', 'attempts', 'body', sql<boolean>`next_attempt_at <= now()`.as('due')])
+        .orderBy('seq')
+        .execute()
+    const patch = async (body: object) => {
+      const version = (await stored(webhook.id)).version
+      const res = await person('ha', 'PATCH', `/webhooks/${webhook.id}`, { version, ...body })
+      expect(res.statusCode, res.body).toBe(200)
+    }
+
+    // An event edit and a rotation leave the held row's attempts, so its window, alone.
+    await hold()
+    await patch({ events: ['item.created'] })
+    const rotated = await person('ha', 'POST', `/webhooks/${webhook.id}/rotate`, {
+      version: (await stored(webhook.id)).version,
+    })
+    expect(rotated.statusCode).toBe(200)
+    expect((await rows()).map((r) => [r.seq, r.attempts, r.due])).toEqual([
+      [50, 30, false],
+      [51, 0, true],
+    ])
+
+    // A resume: queued again as it was, due now, attempts from zero.
+    await patch({ status: 'paused' })
+    await patch({ status: 'active' })
+    expect(await rows()).toEqual([
+      { seq: 50, attempts: 0, body: { seq: 50 }, due: true },
+      { seq: 51, attempts: 0, body: { seq: 51 }, due: true },
+    ])
+
+    // A new URL does the same.
+    await hold()
+    await patch({ url: 'https://hooks.example.org/fixed' })
+    expect((await rows()).map((r) => [r.seq, r.attempts, r.due])).toEqual([
+      [50, 0, true],
+      [51, 0, true],
+    ])
+  })
+
+  it('clears a previous secret that no longer signs with the next change', async () => {
+    const { webhook } = await create()
+    await person('ha', 'POST', `/webhooks/${webhook.id}/rotate`, { version: 1 })
+    // Still signing: an edit keeps it.
+    await person('ha', 'PATCH', `/webhooks/${webhook.id}`, { version: 2, events: ['item.deleted'] })
+    expect((await stored(webhook.id)).previous_secret).not.toBeNull()
+    await sql`UPDATE webhook SET previous_secret_until = now() - interval '1 second'`.execute(db)
+    const res = await person('ha', 'PATCH', `/webhooks/${webhook.id}`, {
+      version: 3,
+      status: 'paused',
+    })
+    expect(res.json()).toMatchObject({ previousSecretUntil: null, version: 4 })
+    expect(await stored(webhook.id)).toMatchObject({
+      previous_secret: null,
+      previous_secret_until: null,
+    })
   })
 
   it('changes the URL, events and folders, checking each', async () => {

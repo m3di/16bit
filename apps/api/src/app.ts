@@ -314,6 +314,8 @@ export function buildApp(options: AppOptions): FastifyInstance {
     const delivery = new WebhookDelivery(db, {
       secretKey: webhooks.secretKey,
       allowPrivate: webhooks.allowPrivate ?? false,
+      ...(webhooks.send && { send: webhooks.send }),
+      ...(webhooks.resolve && { resolve: webhooks.resolve }),
     })
     app.addHook('onReady', () => {
       delivery.start()

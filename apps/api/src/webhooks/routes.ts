@@ -32,7 +32,13 @@ import {
   schemaConflict,
 } from '../http.ts'
 import { encryptWebhookSecret, newWebhookSecret } from './secret.ts'
-import { resolveWebhookAddress, WebhookAddressError, type Resolver } from './send.ts'
+import {
+  resolveWebhookAddress,
+  WebhookAddressError,
+  type Resolver,
+  type WebhookRequest,
+  type WebhookResponse,
+} from './send.ts'
 
 // Webhooks over HTTP (D109, M7-04): the routes listed in packages/core/src/webhook.ts, all
 // `webhook.manage`, hub admins only (docs/ROLES.md). Row-level security admits only hub admins
@@ -59,6 +65,10 @@ export interface WebhookOptions {
   deliver?: boolean
   /** Tests only: a resolver instead of the system's. */
   resolve?: Resolver
+  /** How long a URL check's DNS lookup may take: `WEBHOOK_TIMEOUT_MS` unless lowered in tests. */
+  dnsTimeoutMs?: number
+  /** Tests only: the delivery loop's sender instead of the HTTPS one. */
+  send?: (req: WebhookRequest) => Promise<WebhookResponse>
 }
 
 /** Every `webhook` column the API role may read: never `secret` or `previous_secret` (0022). */
@@ -170,6 +180,7 @@ async function checkUrl(url: string, options: WebhookOptions): Promise<void> {
     await resolveWebhookAddress(new URL(url), {
       allowPrivate: options.allowPrivate ?? false,
       resolve: options.resolve,
+      timeoutMs: options.dnsTimeoutMs,
     })
   } catch (error) {
     if (error instanceof WebhookAddressError) {
@@ -350,6 +361,12 @@ export async function patchWebhook(
   }
   // Nothing changes: no write, no new version (the guard refuses a version bump without a change).
   if (Object.keys(set).length === 0) return toWebhook(row)
+  // A previous secret that no longer signs goes with the next change. Only once expired: the
+  // API can't read the secrets, so it can null them but never copy one.
+  if (row.previous_secret_until !== null && row.previous_secret_until.getTime() <= Date.now()) {
+    set.previous_secret = null
+    set.previous_secret_until = null
+  }
 
   const updated = await trx
     .updateTable('webhook')
@@ -358,18 +375,41 @@ export async function patchWebhook(
     .where('id', '=', webhookId)
     .returning(WEBHOOK_COLUMNS)
     .executeTakeFirstOrThrow()
-  if (resuming) {
-    // Resuming starts from the held row, now rather than at its backed-off time.
-    await trx
-      .updateTable('webhook_delivery')
-      .set({ next_attempt_at: sql<Date>`now()` })
-      .where('workspace_id', '=', workspaceId)
-      .where('webhook_id', '=', webhookId)
-      .where('delivered_at', 'is', null)
-      .where('next_attempt_at', '>', sql<Date>`now()`)
-      .execute()
-  }
+  if (resuming || set.url !== undefined) await rearmHeldDelivery(trx, workspaceId, webhookId)
   return toWebhook(updated)
+}
+
+/**
+ * A resume or a new URL gives the held delivery (the one pending row already tried) a fresh
+ * start: due now, its retry window counted again from zero (delivery.ts counts the window by
+ * attempts). It is queued again at the same `seq` with the same body; only its attempt record
+ * starts over, since `webhook_delivery_guard` lets attempts only grow. Nothing else restarts
+ * the window, so a webhook edited or rotated while failing still pauses after 24 hours.
+ */
+async function rearmHeldDelivery(trx: Trx, workspaceId: string, webhookId: string) {
+  const held = await trx
+    .deleteFrom('webhook_delivery')
+    .where('workspace_id', '=', workspaceId)
+    .where('webhook_id', '=', webhookId)
+    .where('delivered_at', 'is', null)
+    .where('attempts', '>', 0)
+    .returning(['hub_id', 'seq', 'event', 'body'])
+    .execute()
+  if (held.length === 0) return
+  await trx
+    .insertInto('webhook_delivery')
+    .values(
+      held.map((row) => ({
+        workspace_id: workspaceId,
+        hub_id: row.hub_id,
+        webhook_id: webhookId,
+        seq: row.seq,
+        event: row.event,
+        body: JSON.stringify(row.body),
+        created_at: sql<Date>`now()`,
+      })),
+    )
+    .execute()
 }
 
 /**

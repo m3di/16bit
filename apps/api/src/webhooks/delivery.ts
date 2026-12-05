@@ -25,7 +25,8 @@ import { sendWebhook, type Resolver, type WebhookRequest, type WebhookResponse }
 //      and read its oldest pending delivery.
 //   3. If that one is due, send it outside any transaction, signed with the secrets the lease
 //      returned, and record the attempt. A failure is retried with backoff and holds the
-//      webhook back; after `WEBHOOK_RETRY_HOURS` of failing, the webhook pauses (`failing`).
+//      webhook back; after `WEBHOOK_RETRY_HOURS` of backoff, the webhook pauses (`failing`).
+//      The send's DNS lookup, connection and answer share one 10-second deadline (send.ts).
 //   4. Clear the lease.
 //
 // One delivery per webhook per lease keeps one webhook's deliveries in `seq` order whichever
@@ -49,6 +50,19 @@ const BUSY_POLL_MS = 50
 /** The wait before the next attempt after `attempts` failed ones: 30 s doubling, at most 1 h. */
 export function backoffSeconds(attempts: number): number {
   return Math.min(30 * 2 ** Math.max(0, Math.min(attempts - 1, 20)), 3600)
+}
+
+/**
+ * True once a delivery that failed `attempts` times has been failing for the retry window: the
+ * backoffs between its attempts add up to `WEBHOOK_RETRY_HOURS` (31 attempts). Counted by
+ * attempts, not from a timestamp, so it starts at the delivery's own first attempt (not when it
+ * was queued behind another), never runs short, and restarts only when a resume or a new URL
+ * queues the held delivery again (routes.ts), never on a rotation or another edit.
+ */
+export function retriesExhausted(attempts: number): boolean {
+  let waited = 0
+  for (let k = 1; k < attempts; k++) waited += backoffSeconds(k)
+  return waited >= WEBHOOK_RETRY_HOURS * 3600
 }
 
 export interface DeliveryOptions {
@@ -154,7 +168,7 @@ export class WebhookDelivery {
             ORDER BY delivered_at LIMIT ${EXPIRE_BATCH})`.execute(trx)
         const delivery = await trx
           .selectFrom('webhook_delivery')
-          .select(['seq', 'body', 'attempts', 'created_at'])
+          .select(['seq', 'body', 'attempts'])
           .select(sql<boolean>`next_attempt_at <= now()`.as('due'))
           .where('workspace_id', '=', ws)
           .where('webhook_id', '=', w.id)
@@ -166,7 +180,7 @@ export class WebhookDelivery {
         // Read now, not at lease time: a hub admin may have changed the URL or paused it since.
         const hook = await trx
           .selectFrom('webhook')
-          .select(['url', 'status', 'updated_at'])
+          .select(['url', 'status'])
           .where('workspace_id', '=', ws)
           .where('id', '=', w.id)
           .executeTakeFirst()
@@ -237,8 +251,8 @@ export class WebhookDelivery {
   /** Step 3: one send and its record. */
   async #deliver(
     w: Leased,
-    hook: { url: string; updated_at: Date },
-    delivery: { seq: number; body: unknown; attempts: number; created_at: Date },
+    hook: { url: string },
+    delivery: { seq: number; body: unknown; attempts: number },
   ): Promise<void> {
     // The stored jsonb, serialised the same way every time, so a retry sends the same bytes.
     const body = JSON.stringify(delivery.body)
@@ -271,13 +285,12 @@ export class WebhookDelivery {
             resolve: this.#options.resolve,
           }))
     }
-    await this.#record(w, hook, delivery, response)
+    await this.#record(w, delivery, response)
   }
 
   async #record(
     w: Leased,
-    hook: { updated_at: Date },
-    delivery: { seq: number; attempts: number; created_at: Date },
+    delivery: { seq: number; attempts: number },
     response: WebhookResponse,
   ): Promise<void> {
     const status =
@@ -316,12 +329,12 @@ export class WebhookDelivery {
           .where('webhook_id', '=', w.id)
           .where('seq', '=', delivery.seq)
           .where('delivered_at', 'is', null)
+          // Not if a resume or a new URL queued it again meanwhile (routes.ts).
+          .where('attempts', '=', delivery.attempts)
           .executeTakeFirst()
         if (ok || Number(updated.numUpdatedRows) !== 1) return
-        // Failing for the retry window, counted from when the row was enqueued or the webhook
-        // last changed (a resume or a new URL), whichever is later: the webhook pauses itself.
-        const since = Math.max(delivery.created_at.getTime(), hook.updated_at.getTime())
-        if (Date.now() - since < WEBHOOK_RETRY_HOURS * 3600 * 1000) return
+        // Failing for the retry window: the webhook pauses itself.
+        if (!retriesExhausted(delivery.attempts + 1)) return
         await trx
           .updateTable('webhook')
           .set((eb) => ({
