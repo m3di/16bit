@@ -197,6 +197,8 @@ export interface AppOptions {
   viewDataDeadlineMs?: number
   /** Items per view-data response. Defaults to `MAX_VIEW_DATA_ITEMS`; lowered in tests. */
   viewDataMaxItems?: number
+  /** How long a hub export waits for its reader to drain. Defaults to `EXPORT_STALL_MS`; lowered in tests. */
+  exportStallMs?: number
   /** The MCP server at `POST /mcp` (D87, mcp.ts). Without it the route answers 404. */
   mcp?: McpOptions
   /**
@@ -971,7 +973,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
           registerHubTemplateRoutes(ws, db)
 
           // Full hub export (D110, hub-export.ts).
-          registerHubExportRoutes(ws, db)
+          registerHubExportRoutes(ws, db, options.exportStallMs)
 
           wsDone()
         },

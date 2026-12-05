@@ -110,6 +110,9 @@ describe('hub export budget (#214)', () => {
       principals: 1,
     })
     expect(lines).toHaveLength(2 + ITEMS + ITEMS + 2 * ITEMS + ITEMS / 10 + 1 + 1)
+    console.info(
+      `hub export of ${String(ITEMS)} items, ${String(lines.length)} lines, ${String(res.body.length)} bytes: ${elapsed.toFixed(0)} ms`,
+    )
     expect(elapsed).toBeLessThan(BUDGET_MS)
   }, 60_000)
 })

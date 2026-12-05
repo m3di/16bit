@@ -101,6 +101,8 @@ export async function writeHubExport(
         .execute()
     ).map((a) => a.id),
   )
+  // Only the hub's current actor attributes: an actor value under an attribute since deleted,
+  // in an old revision's patch, is not named (its type is gone with it).
   const named = new Set<string>([me.id])
   const nameActors = (values: Record<string, unknown> | undefined) => {
     for (const [attributeId, value] of Object.entries(values ?? {})) {
@@ -136,7 +138,9 @@ export async function writeHubExport(
     }
   }
 
-  // Links, by source item, then attribute and target. A target the caller can't read (in a hub
+  // Links, by source item, then attribute and target. Each page joins and sorts every link of
+  // the page's IDs before its LIMIT: at most 200 IDs x 100 values per relation attribute today,
+  // but quadratic in links per ID page, so revisit the page size if RELATION_MAX_VALUES rises. A target the caller can't read (in a hub
   // it has no grant on) is hidden from the join by row-level security: listed by ID only.
   for await (const ids of itemIdPages(trx, workspaceId, folderIds)) {
     let after: [number, string, string] = [0, '', '']
@@ -273,7 +277,11 @@ const hubParams = z.object({ workspaceId: idSchema, hubId: idSchema })
 class ExportAborted extends Error {}
 
 /** Registers `GET /hubs/:hubId/export` in the workspace scope. */
-export function registerHubExportRoutes(ws: FastifyInstance, db: Kysely<Database>): void {
+export function registerHubExportRoutes(
+  ws: FastifyInstance,
+  db: Kysely<Database>,
+  stallMs: number = EXPORT_STALL_MS,
+): void {
   ws.get('/hubs/:hubId/export', async (request, reply) => {
     const { workspaceId, hubId } = parse(hubParams, request.params)
     const body = new PassThrough()
@@ -281,7 +289,7 @@ export function registerHubExportRoutes(ws: FastifyInstance, db: Kysely<Database
     // process when no one else is listening any more (the client already gone).
     body.on('error', () => undefined)
 
-    /** Resolves once `drain` or `close` fires, or rejects after `EXPORT_STALL_MS`. */
+    /** Resolves once `drain` or `close` fires, or rejects after `stallMs`. */
     const drained = () =>
       new Promise<void>((resolve, reject) => {
         const done = () => {
@@ -294,7 +302,7 @@ export function registerHubExportRoutes(ws: FastifyInstance, db: Kysely<Database
           body.off('drain', done)
           body.off('close', done)
           reject(new ExportAborted('the client stopped reading the export'))
-        }, EXPORT_STALL_MS)
+        }, stallMs)
         body.on('drain', done)
         body.on('close', done)
       })
@@ -335,8 +343,14 @@ export function registerHubExportRoutes(ws: FastifyInstance, db: Kysely<Database
         body.destroy(error instanceof Error ? error : new Error(String(error)))
       },
     )
-    // A refusal (403, 404, 422) rejects `run` before `start`: an ordinary error answer.
-    const { seq } = await Promise.race([ready, run.then(() => ({ seq: 0 }))])
+    // A refusal (403, 404, 422) rejects `run` before `start`: an ordinary error answer. `run`
+    // can't resolve before `start`; if it ever did, that is a bug here, never a file to send.
+    const { seq } = await Promise.race([
+      ready,
+      run.then((): never => {
+        throw new Error('export ended before start')
+      }),
+    ])
     return reply
       .type(HUB_EXPORT_CONTENT_TYPE)
       .header('content-disposition', `attachment; filename="${hubId}-${String(seq)}.ndjson"`)

@@ -8,6 +8,8 @@ import {
   revisionPageSchema,
   type HubExportLine,
 } from '@16bit/core'
+import { get, type ClientRequest, type IncomingMessage } from 'node:http'
+import type { AddressInfo } from 'node:net'
 import type { FastifyInstance } from 'fastify'
 import { sql, type Kysely } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
@@ -443,5 +445,130 @@ describe('GET /hubs/:hubId/export', () => {
     const header = ofType(lines, 'header')[0]
     const after = ofType(await exportOf('ha'), 'header')[0]
     expect(after?.seq).toBe((header?.seq ?? 0) + 1)
+  })
+})
+
+/**
+ * Connections of the API's role to this test database that are not idle: one still in its
+ * export transaction shows as `active` or `idle in transaction`. Read as the owner (a superuser
+ * in the test Postgres, so it sees every session's state).
+ */
+async function busyAppConnections(): Promise<number> {
+  const { rows } = await sql<{ n: number }>`
+    SELECT count(*)::int AS n FROM pg_stat_activity
+    WHERE datname = current_database() AND usename <> current_user AND state <> 'idle'
+  `.execute(db)
+  return rows[0]?.n ?? 0
+}
+
+/** Polls `busyAppConnections` until it is 0, for up to `ms`; answers the last count. */
+async function settled(ms = 5000): Promise<number> {
+  const until = Date.now() + ms
+  for (;;) {
+    const busy = await busyAppConnections()
+    if (busy === 0 || Date.now() > until) return busy
+    await new Promise((r) => setTimeout(r, 50))
+  }
+}
+
+/** h1 with 3,000 items of 8 KB each: about 24 MB of export, far past any socket buffer. */
+async function bigHub(): Promise<void> {
+  await sql`
+    INSERT INTO item (workspace_id, id, hub_id, folder_id, seq_id, values, updated_by)
+    SELECT 'w1', 'big' || n, 'h1', 'h1', n, jsonb_build_object('h1-t', repeat('x', 8000)), 'own'
+    FROM generate_series(1, 3000) n
+  `.execute(db)
+}
+
+/**
+ * Starts the app on a real port and GETs h1's export as ha. Answers once the first chunk has
+ * arrived, with the response paused: nothing more is read until the test says so.
+ */
+async function firstChunk(
+  server: FastifyInstance,
+): Promise<{ req: ClientRequest; status: number }> {
+  await server.listen({ port: 0, host: '127.0.0.1' })
+  const { port } = server.server.address() as AddressInfo
+  return new Promise((resolve, reject) => {
+    const req = get(
+      {
+        host: '127.0.0.1',
+        port,
+        path: `/v1/workspaces/${WS}/hubs/h1/export`,
+        headers: headers.get('ha'),
+      },
+      (res: IncomingMessage) => {
+        // The connection ends under it, one way or the other.
+        res.on('error', () => undefined)
+        res.once('data', () => {
+          res.pause()
+          resolve({ req, status: res.statusCode ?? 0 })
+        })
+      },
+    )
+    req.on('error', (error: NodeJS.ErrnoException) => {
+      // Our own destroy, after the first chunk.
+      if (error.code !== 'ECONNRESET') reject(error)
+    })
+  })
+}
+
+describe('a hub export that breaks off', () => {
+  it('rejects when its output fails, writes no end line, and releases the transaction', async () => {
+    await sourceHub()
+    const me = await loadSubject(db, WS, 'ha')
+    if (!me) throw new Error('no subject')
+    const lines: HubExportLine[] = []
+    const run = withScope(
+      appDb,
+      { workspaceId: WS, principalId: 'ha' },
+      (trx) =>
+        writeHubExport(trx, WS, me, 'h1', {
+          start: () => undefined,
+          write: (line) => {
+            if (line.type === 'item') return Promise.reject(new Error('output failed'))
+            lines.push(line)
+            return Promise.resolve()
+          },
+        }),
+      { snapshot: true },
+    )
+    await expect(run).rejects.toThrow('output failed')
+    expect(lines.map((l) => l.type)).toEqual(['header', 'template'])
+    expect(await busyAppConnections()).toBe(0)
+    // The pool still answers, and the export after it is whole.
+    expect(ofType(await exportOf('ha'), 'end')).toHaveLength(1)
+  })
+
+  it('leaves its transaction when the client disconnects after the first chunk', async () => {
+    await bigHub()
+    const server = buildApp({ db: appDb })
+    try {
+      const { req, status } = await firstChunk(server)
+      expect(status).toBe(200)
+      // Mid-export: the snapshot is still open.
+      expect(await busyAppConnections()).toBe(1)
+      req.destroy()
+      expect(await settled()).toBe(0)
+    } finally {
+      await server.close()
+    }
+  })
+
+  it('leaves its transaction when the client stops reading', async () => {
+    await bigHub()
+    const server = buildApp({ db: appDb, exportStallMs: 1000 })
+    let held: ClientRequest | undefined
+    try {
+      const { req, status } = await firstChunk(server)
+      held = req
+      expect(status).toBe(200)
+      expect(await busyAppConnections()).toBe(1)
+      // Connected, never reading again and never closing: only the stall timeout can end it.
+      expect(await settled()).toBe(0)
+    } finally {
+      held?.destroy()
+      await server.close()
+    }
   })
 })
