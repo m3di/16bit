@@ -11,7 +11,9 @@ import { countToolCall } from './mcp.ts'
 import { Registry } from './metrics.ts'
 import {
   createAppMetrics,
+  bearerMatches,
   logLevelFromEnv,
+  metricsTokenFromEnv,
   registerObservability,
   serializeError,
   shutdownDrainMsFromEnv,
@@ -376,6 +378,76 @@ describe('request log', () => {
 })
 
 describe('metrics', () => {
+  it('needs no token while METRICS_TOKEN is unset', async () => {
+    const res = await app.inject({ method: 'GET', url: '/metrics' })
+    expect(res.statusCode).toBe(200)
+    // A header sent anyway changes nothing.
+    const withHeader = await app.inject({
+      method: 'GET',
+      url: '/metrics',
+      headers: { authorization: 'Bearer anything' },
+    })
+    expect(withHeader.statusCode).toBe(200)
+  })
+
+  it('takes only the right bearer token once METRICS_TOKEN is set, and never logs it', async () => {
+    const token = 'metrics-token-never-logged-0123456789'
+    const own: string[] = []
+    const guarded = buildApp({
+      db: appDb,
+      metricsToken: token,
+      log: { level: 'trace', stream: { write: (line: string) => own.push(line) } },
+    })
+    try {
+      const scrape = (authorization?: string) =>
+        guarded.inject({
+          method: 'GET',
+          url: '/metrics',
+          ...(authorization !== undefined && { headers: { authorization } }),
+        })
+      for (const authorization of [
+        undefined,
+        'Bearer wrong',
+        `Bearer ${token}x`,
+        `Bearer ${token.slice(0, -1)}`,
+        `Basic ${token}`,
+        token,
+        'Bearer ',
+      ]) {
+        const res = await scrape(authorization)
+        expect(res.statusCode, String(authorization)).toBe(401)
+        expect(res.json()).toEqual({
+          error: 'unauthorized',
+          message: 'A valid metrics token is required',
+        })
+        expect(res.headers['www-authenticate']).toBe('Bearer realm="metrics"')
+        expect(res.body).not.toContain('sixteenbit_')
+      }
+      const ok = await scrape(`Bearer ${token}`)
+      expect(ok.statusCode).toBe(200)
+      expect(ok.body).toContain('# TYPE sixteenbit_http_requests_total counter')
+      // The scheme is case-insensitive, as for agent keys.
+      expect((await scrape(`bearer ${token}`)).statusCode).toBe(200)
+      // The probes stay open.
+      expect((await guarded.inject({ method: 'GET', url: '/health/live' })).statusCode).toBe(200)
+      // Logged at every level, the token appears nowhere.
+      expect(own.length).toBeGreaterThan(0)
+      expect(own.join('\n')).not.toContain(token)
+    } finally {
+      await guarded.close()
+    }
+  })
+
+  it('reads METRICS_TOKEN and compares bearer tokens', () => {
+    expect(metricsTokenFromEnv({})).toBeUndefined()
+    expect(metricsTokenFromEnv({ METRICS_TOKEN: '   ' })).toBeUndefined()
+    expect(metricsTokenFromEnv({ METRICS_TOKEN: ' s3cret ' })).toBe('s3cret')
+    expect(bearerMatches('Bearer s3cret', 's3cret')).toBe(true)
+    expect(bearerMatches(undefined, 's3cret')).toBe(false)
+    expect(bearerMatches('Bearer s3cre', 's3cret')).toBe(false)
+    expect(bearerMatches('Bearer s3cret2', 's3cret')).toBe(false)
+  })
+
   it('counts requests by method, route pattern and status, in the text format', async () => {
     await app.inject({ method: 'GET', url: '/health/live' })
     await app.inject({ method: 'GET', url: '/health/live' })

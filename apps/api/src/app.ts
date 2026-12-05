@@ -208,6 +208,8 @@ export interface AppOptions {
    * `stream` (stdout by default). Off when absent, as in most tests.
    */
   log?: { level: LogLevel; stream?: { write(line: string): void } }
+  /** When set, `GET /metrics` requires `Authorization: Bearer <metricsToken>` (M7-03). */
+  metricsToken?: string | undefined
 }
 
 /** Default cap on folders and attributes returned by a hub description. */
@@ -268,7 +270,7 @@ export function buildApp(options: AppOptions): FastifyInstance {
   const feed = options.feed ? new Feed(db, auth.session, options.feed) : null
   const metrics = createAppMetrics(db, feed)
   // First, so its request hook sees every route.
-  registerObservability(app, { db, metrics })
+  registerObservability(app, { db, metrics, metricsToken: options.metricsToken })
 
   // Before every route, so it can take over upgrades (its README). Frames past `maxPayload`
   // close the socket (1009); between `MAX_CLIENT_MESSAGE_BYTES` and it they answer

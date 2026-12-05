@@ -1,3 +1,4 @@
+import { createHash, timingSafeEqual } from 'node:crypto'
 import type { Subject } from '@16bit/core'
 import type { FastifyInstance, FastifyLoggerOptions, FastifyReply, FastifyRequest } from 'fastify'
 import { sql, type Kysely } from 'kysely'
@@ -20,7 +21,9 @@ import { METRICS_CONTENT_TYPE, Registry, type Counter, type Histogram } from './
 //   duration and the caller's principal ID. Never the URL, bodies, headers, cookies, keys or
 //   emails: the URL can hold an invite token or a search, so only the route pattern is logged.
 //   Probes and scrapes log at `debug`, so the default `info` level leaves them out.
-// - `GET /metrics`: the Prometheus text format, for this one process.
+// - `GET /metrics`: the Prometheus text format, for this one process. Open unless
+//   `METRICS_TOKEN` is set; then it takes `Authorization: Bearer <token>`, compared in constant
+//   time, and answers anything else 401. The header is never logged, like every header.
 
 /** How long readiness waits for `SELECT 1` before answering 503. */
 export const PROBE_TIMEOUT_MS = 2000
@@ -224,6 +227,26 @@ export interface ObservabilityOptions {
   metrics: AppMetrics
   /** Defaults to `PROBE_TIMEOUT_MS`; lowered in tests. */
   probeTimeoutMs?: number
+  /** When set, `/metrics` requires `Authorization: Bearer <metricsToken>` (`METRICS_TOKEN`). */
+  metricsToken?: string | undefined
+}
+
+const sha256 = (value: string) => createHash('sha256').update(value, 'utf8').digest()
+
+/**
+ * Whether `header` is `Bearer <token>`. Both sides are hashed first, so the constant-time
+ * comparison always sees equal lengths and the time taken says nothing about the token.
+ */
+export function bearerMatches(header: string | undefined, token: string): boolean {
+  const sent = header === undefined ? undefined : /^Bearer (.+)$/i.exec(header)?.[1]
+  const matches = timingSafeEqual(sha256(sent ?? ''), sha256(token))
+  return sent !== undefined && matches
+}
+
+/** `METRICS_TOKEN`, trimmed, or undefined when unset or blank (then `/metrics` is open). */
+export function metricsTokenFromEnv(env: NodeJS.ProcessEnv): string | undefined {
+  const raw = env['METRICS_TOKEN']?.trim()
+  return raw === undefined || raw === '' ? undefined : raw
 }
 
 /** The request log hook, the probes and `/metrics`. Call before any other route or plugin. */
@@ -266,7 +289,14 @@ export function registerObservability(app: FastifyInstance, options: Observabili
   app.get('/health/ready', ready)
   app.get('/health', ready)
 
-  app.get('/metrics', (_request, reply) =>
-    reply.header('content-type', METRICS_CONTENT_TYPE).send(metrics.registry.render()),
-  )
+  const { metricsToken } = options
+  app.get('/metrics', (request, reply) => {
+    if (metricsToken !== undefined && !bearerMatches(request.headers.authorization, metricsToken)) {
+      return reply
+        .status(401)
+        .header('www-authenticate', 'Bearer realm="metrics"')
+        .send({ error: 'unauthorized', message: 'A valid metrics token is required' })
+    }
+    return reply.header('content-type', METRICS_CONTENT_TYPE).send(metrics.registry.render())
+  })
 }

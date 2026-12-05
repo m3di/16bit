@@ -4,7 +4,12 @@ import { createDb } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
-import { logLevelFromEnv, shutdownDrainMsFromEnv, type LogLevel } from './observability.ts'
+import {
+  logLevelFromEnv,
+  metricsTokenFromEnv,
+  shutdownDrainMsFromEnv,
+  type LogLevel,
+} from './observability.ts'
 import { trustedHeaderFromEnv, type TrustedHeaderOptions } from './auth/trusted-header.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
@@ -71,6 +76,8 @@ const app = buildApp({
   mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
   ...(trustedHeader && { trustedHeader }),
   log: { level: logLevel },
+  // Unset: /metrics is open, and the operator keeps it off the public proxy.
+  metricsToken: metricsTokenFromEnv(process.env),
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
