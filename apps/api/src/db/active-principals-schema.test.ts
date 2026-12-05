@@ -87,6 +87,7 @@ describe('0021_active_principals up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
         '0024_webhook_rotate',
       ])
       expect(await exists()).toBe(1)
@@ -95,6 +96,7 @@ describe('0021_active_principals up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
         '0024_webhook_rotate',
       ])
     } finally {

@@ -178,7 +178,9 @@ export type CreateAttribute = z.input<typeof createAttributeSchema>
  * recoloured, reordered, added or removed. If removing options would change items that hold
  * them, `confirm` must be the number of those items (`affected` from the 409
  * `confirm_required` the same request got without it, or with a stale count). The values are
- * stripped from those items in the same transaction, each with a revision.
+ * stripped from those items in the same transaction, each with a revision. Over
+ * `MAX_REMOVAL_ITEMS` such items, the write is a 409 `removal_too_large` instead, whatever
+ * `confirm` says.
  */
 export const updateAttributeSchema = z
   .strictObject({
@@ -198,7 +200,8 @@ export type UpdateAttribute = z.infer<typeof updateAttributeSchema>
  * it, `confirm` must be their number, as with `updateAttributeSchema`. The values are stripped
  * from those items with a revision each, the attribute leaves every folder, and if it was the
  * hub's title attribute the hub's `titleAttributeId` becomes `null` (D50), and likewise its
- * `descriptionAttributeId` (D101).
+ * `descriptionAttributeId` (D101). Over `MAX_REMOVAL_ITEMS` such items it is a 409
+ * `removal_too_large`, as with `updateAttributeSchema`.
  */
 export const deleteAttributeQuerySchema = z.strictObject({
   version: z.coerce.number().int().min(0),
@@ -386,6 +389,30 @@ export const confirmRequiredErrorSchema = z.strictObject({
   affected: z.int().min(1),
 })
 export type ConfirmRequiredError = z.infer<typeof confirmRequiredErrorSchema>
+
+/**
+ * The most items one option or attribute removal may strip (#134). A removal holds the hub's
+ * schema lock exclusive (D55) while it rewrites each item and appends its revision, so item
+ * writes in the hub wait for it; the cap bounds that wait. D75's hubs hold a few thousand items.
+ *
+ * Migration 0023 repeats this number: `workspace_guard` lets a hub admin take at most 10,000
+ * revision numbers in one UPDATE. Raising it needs a new migration that raises the guard's bound
+ * too, or every removal past the old bound fails in the database.
+ */
+export const MAX_REMOVAL_ITEMS = 10_000
+
+/**
+ * 409 `removal_too_large`: the removal would strip values from `affected` items, more than
+ * `max` (`MAX_REMOVAL_ITEMS`). Nothing was written. Clear the values with item writes (a batch
+ * of patches, D65) until at most `max` items hold them, then remove it.
+ */
+export const removalTooLargeErrorSchema = z.strictObject({
+  error: z.literal('removal_too_large'),
+  message: z.string(),
+  affected: z.int().min(1),
+  max: z.int().min(1),
+})
+export type RemovalTooLargeError = z.infer<typeof removalTooLargeErrorSchema>
 
 /** 409 `conflict` with the thing as it is now, for schema writes with a stale `version`. */
 function schemaConflictSchema<T extends z.ZodType>(current: T) {

@@ -198,6 +198,7 @@ describe('0020_comments up, down and up again', () => {
         '0020_comments',
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
         '0024_webhook_rotate',
       ])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])
@@ -233,6 +234,7 @@ describe('0020_comments up, down and up again', () => {
         '0020_comments',
         '0021_active_principals',
         '0022_rate_limits_webhooks',
+        '0023_revision_steps',
         '0024_webhook_rotate',
       ])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])

@@ -137,6 +137,7 @@ describe('migrations', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect(await tables()).toEqual(TABLES)
@@ -819,6 +820,7 @@ describe('0009_schema_writes', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect(await db.selectFrom('attribute').select(['id', 'version']).execute()).toEqual([
@@ -881,6 +883,7 @@ describe('0010_invite_update_owner', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect(await policy()).toMatch(/owner/)
@@ -923,6 +926,7 @@ describe('0011_deleted_attribute', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     const backfilled = await db
@@ -993,6 +997,7 @@ describe('0012_mutation_ids', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     // Existing revisions carry no ID.
@@ -1101,6 +1106,7 @@ describe('0013_hub_prefix_unique', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
 
@@ -1191,6 +1197,7 @@ describe('0014_revision_cause', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     const migrated = [
@@ -1237,6 +1244,7 @@ describe('0014_revision_cause', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect(await causes()).toEqual(migrated)
@@ -1257,6 +1265,7 @@ describe('0014_revision_cause', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect((await causes())[2]).toEqual([3, { note: json }])
@@ -1282,6 +1291,7 @@ describe('0014_revision_cause', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
   })
@@ -1361,6 +1371,7 @@ describe('0015_item_external_key', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     const keys = () =>
@@ -1389,6 +1400,7 @@ describe('0015_item_external_key', () => {
       '0020_comments',
       '0021_active_principals',
       '0022_rate_limits_webhooks',
+      '0023_revision_steps',
       '0024_webhook_rotate',
     ])
     expect((await keys()).map((r) => r.external_key)).toEqual([null, null])

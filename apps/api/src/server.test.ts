@@ -93,6 +93,66 @@ describe('server', () => {
     expect(output).toContain(`api received ${signal}, closing`)
   })
 
+  it('drains on SIGTERM: readiness fails at once, requests are served, then it exits 0', async () => {
+    const child = spawn(process.execPath, [server], {
+      env: {
+        ...process.env,
+        PORT: '0',
+        HOST: '127.0.0.1',
+        DATABASE_URL: appUrl,
+        SHUTDOWN_DRAIN_MS: '1500',
+        LOG_LEVEL: 'silent',
+      },
+      stdio: ['ignore', 'pipe', 'inherit'],
+    })
+    let output = ''
+    const base = await new Promise<string>((resolve, reject) => {
+      child.stdout.on('data', (chunk: Buffer) => {
+        output += chunk.toString()
+        const url = /api listening on (http:\/\/\S+)/.exec(output)?.[1]
+        if (url) resolve(url)
+      })
+      child.once('exit', () => {
+        reject(new Error(`server exited before listening: ${output}`))
+      })
+    })
+    expect((await fetch(`${base}/health/ready`)).status).toBe(200)
+
+    const signalled = Date.now()
+    child.kill('SIGTERM')
+    await new Promise<void>((resolve) => {
+      const check = () => {
+        if (output.includes('api draining for 1500 ms')) resolve()
+        else setTimeout(check, 20)
+      }
+      check()
+    })
+    const ready = await fetch(`${base}/health/ready`)
+    expect(ready.status).toBe(503)
+    expect(await ready.json()).toEqual({ status: 'draining' })
+    expect((await fetch(`${base}/health/live`)).status).toBe(200)
+    expect((await fetch(`${base}/v1/me`)).status).toBe(401)
+
+    const [code] = (await once(child, 'exit')) as [number | null]
+    expect(code).toBe(0)
+    expect(Date.now() - signalled).toBeGreaterThanOrEqual(1400)
+  }, 15_000)
+
+  it('refuses to start with an invalid SHUTDOWN_DRAIN_MS, before it binds', async () => {
+    const child = spawn(process.execPath, [server], {
+      env: { ...process.env, PORT: '0', DATABASE_URL: appUrl, SHUTDOWN_DRAIN_MS: 'soon' },
+      stdio: ['ignore', 'pipe', 'pipe'],
+    })
+    let out = ''
+    const collect = (chunk: Buffer) => (out += chunk.toString())
+    child.stdout.on('data', collect)
+    child.stderr.on('data', collect)
+    const [code] = (await once(child, 'exit')) as [number | null]
+    expect(code).toBe(1)
+    expect(out).toContain('SHUTDOWN_DRAIN_MS must be a whole number')
+    expect(out).not.toContain('api listening')
+  })
+
   it('refuses to start with an invalid sign-in limit, before it binds (#229)', async () => {
     const child = spawn(process.execPath, [server], {
       env: { ...process.env, PORT: '0', DATABASE_URL: appUrl, SIGN_IN_LIMIT_PER_IP: 'lots' },

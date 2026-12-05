@@ -22,7 +22,8 @@ export function registerWeb(app: FastifyInstance, root: string): void {
 export function isAppRoute(request: FastifyRequest): boolean {
   if (request.method !== 'GET' && request.method !== 'HEAD') return false
   const path = request.url.split('?', 1)[0] ?? ''
-  if (path === '/health' || path === '/v1' || path.startsWith('/v1/')) return false
+  if (path === '/health' || path.startsWith('/health/') || path === '/metrics') return false
+  if (path === '/v1' || path.startsWith('/v1/')) return false
   // A missing file such as /assets/old.js stays a 404, so a stale tab does not get HTML as JS.
   if (/\.[a-z0-9]+$/i.test(path)) return false
   return (request.headers.accept ?? '').includes('text/html')
