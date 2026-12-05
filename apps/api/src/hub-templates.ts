@@ -74,6 +74,26 @@ export async function exportHubTemplate(
   hubId: string,
 ): Promise<string> {
   await checkHub(db, workspaceId, me, hubId, 'hub.read', 'Hub')
+  const template = await readHubTemplate(db, workspaceId, hubId, { viewBytesCap: true })
+  const checked = checkHubTemplate(template)
+  if (!checked.ok) throw invalidTemplate(checked.errors)
+  return JSON.stringify(template)
+}
+
+/**
+ * The hub's template in the D71 shape and order, not run through `checkHubTemplate`: the full
+ * hub export (D110, hub-export.ts) sends it as it is, a relation into another hub included.
+ * The caller has checked access. 404 for a missing hub; 422 `invalid_template` naming `folders`
+ * or `attributes` for a hub over `MAX_TEMPLATE_FOLDERS` or `MAX_TEMPLATE_ATTRIBUTES`, which
+ * `hubTemplateSchema` can't hold; with `viewBytesCap`, 422 for views alone over
+ * `MAX_HUB_TEMPLATE_BYTES`, before they are read.
+ */
+export async function readHubTemplate(
+  db: Trx,
+  workspaceId: string,
+  hubId: string,
+  options: { viewBytesCap: boolean },
+): Promise<HubTemplate> {
   const hub = await db
     .selectFrom('folder')
     .selectAll()
@@ -124,7 +144,10 @@ export async function exportHubTemplate(
   // are over the cap before reading them, so a viewer can't make the API load ~25 MiB of trees
   // only to refuse them. `viewBytesAtLeast` counts no more than export would send, so this
   // refuses nothing the check below accepts, and answers what that check answers.
-  if ((await viewBytesAtLeast(db, workspaceId, hubId)) > MAX_HUB_TEMPLATE_BYTES) {
+  if (
+    options.viewBytesCap &&
+    (await viewBytesAtLeast(db, workspaceId, hubId)) > MAX_HUB_TEMPLATE_BYTES
+  ) {
     throw invalidTemplate([{ path: '', message: TEMPLATE_TOO_BIG }])
   }
   const views = await db
@@ -174,7 +197,7 @@ export async function exportHubTemplate(
   }
 
   const position = new Map([hubId, ...ordered.map((f) => f.id)].map((id, i) => [id, i]))
-  const template = {
+  return {
     format: HUB_TEMPLATE_FORMAT,
     version: HUB_TEMPLATE_VERSION,
     hub: {
@@ -200,9 +223,6 @@ export async function exportHubTemplate(
       })
       .sort((a, b) => (position.get(a.folderId) ?? 0) - (position.get(b.folderId) ?? 0)),
   }
-  const checked = checkHubTemplate(template)
-  if (!checked.ok) throw invalidTemplate(checked.errors)
-  return JSON.stringify(template)
 }
 
 /**
