@@ -76,6 +76,17 @@ const staticRows = ref([
     locked: 'The only owner',
   },
 ])
+// A static table with nothing focusable, in a box too narrow for it (issue 188).
+const readOnlyColumns: TableColumn[] = [
+  { key: 'role', label: 'Role', rowHeader: true },
+  { key: 'items', label: 'Items' },
+  { key: 'settings', label: 'Settings' },
+]
+const readOnlyRows = [
+  { id: 'v', role: 'Viewer', items: 'Read', settings: 'None' },
+  { id: 'e', role: 'Editor', items: 'Read and write', settings: 'None' },
+  { id: 'a', role: 'Admin', items: 'Read and write', settings: 'Views, folders, access' },
+]
 const memberRoles = [
   { value: 'admin', label: 'Admin' },
   { value: 'member', label: 'Member' },
@@ -237,6 +248,28 @@ function onDeleteHub() {
         and the menu never cut short; Hubs is cut with an ellipsis. Sara's row is read-only, with
         the reason beside the role and no menu. Loading, empty, and error belong to the section
         around the table. Below 420px the table scrolls in its own box.
+      </p>
+      <div class="max-w-72">
+        <SettingsSection title="Roles, read-only">
+          <DataTable
+            mode="static"
+            :caption="`What each role can do, ${theme}`"
+            :columns="readOnlyColumns"
+            :rows="readOnlyRows"
+            :min-width="420"
+          >
+            <template #cell="{ row, column }">
+              <template v-if="column.key === 'role'">{{ row.role }}</template>
+              <template v-else-if="column.key === 'items'">{{ row.items }}</template>
+              <template v-else>{{ row.settings }}</template>
+            </template>
+          </DataTable>
+        </SettingsSection>
+      </div>
+      <p class="m-0 text-caption text-ink3">
+        Read-only rows in a box narrower than the table: nothing inside can take focus, so the box
+        itself is a tab stop, named by the caption, and the arrow keys scroll it (Safari does not do
+        this on its own, issue 188). It is a stop only while it overflows.
       </p>
     </section>
 
