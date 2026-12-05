@@ -41,17 +41,26 @@ const page = ref<Load<{ rows: Row[]; next: string | null }>>({ state: 'loading' 
 const older = ref<'idle' | 'loading'>('idle')
 const olderError = ref('')
 
+// Each read takes a ticket; an answer whose ticket is no longer the latest (the dialog was
+// closed, reopened for another webhook, or read again) is dropped, so one webhook's log never
+// shows under another's.
+let ticket = 0
+
 const rowsOf = (p: WebhookDeliveryPage): Row[] =>
   p.items.map((d) => ({ ...d, id: `${d.webhookId}:${String(d.seq)}` }))
 
 async function load() {
+  const mine = ++ticket
+  older.value = 'idle'
+  olderError.value = ''
   if (!webhook) return
   page.value = { state: 'loading' }
-  olderError.value = ''
   try {
     const first = await read(webhook.id, null)
+    if (mine !== ticket) return
     page.value = { state: 'ready', data: { rows: rowsOf(first), next: first.nextCursor } }
   } catch (thrown) {
+    if (mine !== ticket) return
     page.value = { state: 'error', error: asRequestError(thrown) }
   }
 }
@@ -59,22 +68,29 @@ async function load() {
 async function loadOlder() {
   const p = page.value
   if (!webhook || p.state !== 'ready' || !p.data.next || older.value === 'loading') return
+  const mine = ticket
   older.value = 'loading'
   olderError.value = ''
   try {
     const more = await read(webhook.id, p.data.next)
+    if (mine !== ticket) return
     p.data.rows.push(...rowsOf(more))
     p.data.next = more.nextCursor
   } catch (thrown) {
+    if (mine !== ticket) return
     olderError.value = `Older deliveries could not be loaded. ${asRequestError(thrown).message}`
   } finally {
-    older.value = 'idle'
+    if (mine === ticket) older.value = 'idle'
   }
 }
 
 watch(open, (isOpen) => {
-  if (isOpen) void load()
-  else page.value = { state: 'loading' }
+  if (isOpen) {
+    void load()
+    return
+  }
+  ticket++
+  page.value = { state: 'loading' }
 })
 
 const COLUMNS: TableColumn[] = [

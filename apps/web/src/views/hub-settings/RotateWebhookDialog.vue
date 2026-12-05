@@ -16,7 +16,8 @@ const { webhook, rotate } = defineProps<{
   rotate: (webhook: Webhook) => Promise<CreatedWebhook>
 }>()
 
-const emit = defineEmits<{ rotated: [webhook: CreatedWebhook] }>()
+// Only the webhook leaves the dialog: the secret stays here until Done.
+const emit = defineEmits<{ rotated: [webhook: Webhook] }>()
 
 const busy = ref(false)
 const error = ref('')
@@ -35,7 +36,7 @@ async function confirm() {
   error.value = ''
   try {
     rotated.value = await rotate(webhook)
-    emit('rotated', rotated.value)
+    emit('rotated', rotated.value.webhook)
   } catch (thrown) {
     error.value = webhookErrorText('The secret was not rotated.', asRequestError(thrown))
   } finally {

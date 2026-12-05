@@ -5,6 +5,7 @@ import {
   type CreateWebhook,
   type CreatedWebhook,
   type HubDescription,
+  type Webhook,
   type WebhookEventKind,
 } from '@16bit/core'
 import { computed, ref, useId, watch } from 'vue'
@@ -23,7 +24,8 @@ const { description, create } = defineProps<{
   create: (input: CreateWebhook) => Promise<CreatedWebhook>
 }>()
 
-const emit = defineEmits<{ created: [webhook: CreatedWebhook] }>()
+// Only the webhook leaves the dialog: the secret stays here until Done.
+const emit = defineEmits<{ created: [webhook: Webhook] }>()
 
 const formId = useId()
 const url = ref('')
@@ -87,7 +89,7 @@ async function submit() {
       events: chosenEvents,
       folderIds: chosenFolders,
     })
-    emit('created', created.value)
+    emit('created', created.value.webhook)
   } catch (thrown) {
     const text = createErrorText(asRequestError(thrown))
     urlError.value = text.url

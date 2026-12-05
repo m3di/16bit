@@ -2,7 +2,6 @@
 import {
   MAX_WEBHOOKS_PER_HUB,
   WEBHOOK_RETRY_HOURS,
-  type CreatedWebhook,
   type HubDescription,
   type Subject,
   type Webhook,
@@ -117,8 +116,8 @@ const deliversAs = (w: Webhook) => {
 }
 
 const createOpen = ref(false)
-function onCreated(created: CreatedWebhook) {
-  emit('status', `Created a webhook for ${short(created.webhook.url)}.`, false)
+function onCreated(created: Webhook) {
+  emit('status', `Created a webhook for ${short(created.url)}.`, false)
 }
 
 // The row an action was chosen on, followed by ID so a dialog always acts on its latest
@@ -160,8 +159,8 @@ async function onAction(w: Webhook, key: string) {
   }
 }
 
-function onRotated(rotated: CreatedWebhook) {
-  emit('status', `Rotated the secret for ${short(rotated.webhook.url)}.`, false)
+function onRotated(rotated: Webhook) {
+  emit('status', `Rotated the secret for ${short(rotated.url)}.`, false)
 }
 
 // Deleting cannot be undone, so it asks first and waits for the answer in its dialog.

@@ -43,15 +43,26 @@ function mountSection(
     return answer(call)
   })
   const statuses: unknown[][] = []
+  const store = useHubWebhooks('w1', 'bld', api.fetchFn)
   const view = mountIn(WebhooksSection, {
     viewer,
     description: description(options.hubRole ?? 'hub_admin'),
-    webhooks: useHubWebhooks('w1', 'bld', api.fetchFn),
+    webhooks: store,
     access: useHubAccess('w1', 'bld', api.fetchFn),
     onStatus: (...args: unknown[]) => statuses.push(args),
   })
-  return { view, calls: api.calls, statuses }
+  return { view, calls: api.calls, statuses, store }
 }
+
+/** True when `secret` is nowhere: not in the page, not in the store, not in a status line. */
+const secretGone = (
+  secret: string,
+  store: ReturnType<typeof useHubWebhooks>,
+  statuses: unknown[][],
+) =>
+  !document.body.innerHTML.includes(secret) &&
+  !JSON.stringify(store.webhooks.value).includes(secret) &&
+  !JSON.stringify(statuses).includes(secret)
 
 describe('WebhooksSection', () => {
   it('lists webhooks with what they send and who they deliver as', async () => {
@@ -94,7 +105,7 @@ describe('WebhooksSection', () => {
 
   it('creates a webhook and shows its secret once', async () => {
     const made = webhook({ id: 'wh9', url: 'https://new.example.com/' })
-    const { view, calls, statuses } = mountSection((call) =>
+    const { view, calls, statuses, store } = mountSection((call) =>
       call.method === 'POST' ? json({ webhook: made, secret: SECRET }, 201) : json({}, 500),
     )
     await flush()
@@ -120,6 +131,13 @@ describe('WebhooksSection', () => {
     await flush()
     expect(view.find('[data-webhook-secret]').exists()).toBe(false)
     expect(view.findAll('[data-webhook-row]')).toHaveLength(2)
+    expect(secretGone(SECRET, store, statuses)).toBe(true)
+    // Opened again, it is a fresh form: the secret is not shown a second time.
+    await view.get('[data-new-webhook]').trigger('click')
+    await flush()
+    expect(view.find('[data-webhook-form]').exists()).toBe(true)
+    expect(view.find('[data-webhook-secret]').exists()).toBe(false)
+    expect(secretGone(SECRET, store, statuses)).toBe(true)
   })
 
   it('puts a refused address under its field', async () => {
@@ -148,7 +166,7 @@ describe('WebhooksSection', () => {
   })
 
   it('rotates the secret after asking, and shows the new one', async () => {
-    const { view, calls } = mountSection(() =>
+    const { view, calls, statuses, store } = mountSection(() =>
       json({ webhook: webhook({ version: 2 }), secret: NEW_SECRET }),
     )
     await flush()
@@ -160,6 +178,44 @@ describe('WebhooksSection', () => {
     expect(calls.at(-1)).toMatchObject({ method: 'POST', body: { version: 1 } })
     const secret = view.get('[data-webhook-secret] input').element as HTMLInputElement
     expect(secret.value).toBe(NEW_SECRET)
+    await button(view, 'Done').trigger('click')
+    await flush()
+    expect(statuses).toEqual([['Rotated the secret for hooks.example.com/16bit.', false]])
+    expect(secretGone(NEW_SECRET, store, statuses)).toBe(true)
+    // Opened again, it asks again; the last secret is not shown.
+    view.findComponent(RowActionsMenu).vm.$emit('select', 'rotate')
+    await flush()
+    expect(view.find('[data-confirm-rotate]').exists()).toBe(true)
+    expect(secretGone(NEW_SECRET, store, statuses)).toBe(true)
+  })
+
+  it('never shows one webhook’s log under another’s', async () => {
+    const other = webhook({ id: 'wh2', url: 'https://b.example.com/x' })
+    let releaseA: (r: Response) => void = () => undefined
+    const { view } = mountSection(
+      (call) =>
+        call.path.includes('/webhooks/wh1/deliveries')
+          ? new Promise<Response>((resolve) => {
+              releaseA = resolve
+            })
+          : json({ items: [delivery({ webhookId: 'wh2', seq: 99 })], nextCursor: null }),
+      { rows: [webhook(), other] },
+    )
+    await flush()
+    const menus = view.findAllComponents(RowActionsMenu)
+    menus[0]?.vm.$emit('select', 'log')
+    await flush()
+    // A's log is still loading when the reader closes it and opens B's.
+    await view.get('[data-deliveries-dialog] button[aria-label="Close"]').trigger('click')
+    await flush()
+    menus[1]?.vm.$emit('select', 'log')
+    await flush()
+    releaseA(json({ items: [delivery({ seq: 1 }), delivery({ seq: 2 })], nextCursor: 'c' }))
+    await flush()
+    const rows = view.findAll('[data-delivery-row]').map((r) => squeeze(r.text()))
+    expect(rows).toHaveLength(1)
+    expect(rows[0]).toContain('99')
+    expect(view.find('[data-older-deliveries]').exists()).toBe(false)
   })
 
   it('deletes after asking, and keeps the row when refused', async () => {

@@ -85,9 +85,10 @@ export async function exportHub(
   }
   const counts = await endCounts(file)
   if (!counts) return { ok: false, message: 'The export stopped before it finished. Try again.' }
+  // Saved as received: the API already sends it as `application/x-ndjson`.
   return {
     ok: true,
-    file: new Blob([file], { type: 'application/x-ndjson' }),
+    file,
     fileName: exportFileName(idPrefix),
     counts,
   }
