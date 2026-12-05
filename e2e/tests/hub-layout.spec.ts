@@ -107,6 +107,45 @@ test('at phone width the item panel opens as a full-screen sheet over the table 
   await expect(link).toBeFocused()
 })
 
+for (const [name, viewport] of [
+  ['phone', PHONE],
+  ['tablet', { width: 900, height: 800 }],
+] as const) {
+  test(`at ${name} width, closing a deep-linked sheet scrolls its row back into the table and focuses its link (issue 314)`, async ({
+    page,
+  }) => {
+    await page.setViewportSize(viewport)
+    await open(page, BUGS, 'Bugs')
+    // Find a row far down the first window of 200 rows: loaded, but not rendered at the top.
+    const table = page.getByRole('table', { name: 'Items in Bugs' })
+    await page.locator('[data-virtual]').evaluate((box) => {
+      box.scrollTop = box.scrollHeight / 2
+    })
+    const far = table.locator('tbody tr[data-index="150"] [data-item-link]')
+    await expect(far).toBeVisible()
+    const href = await far.getAttribute('href')
+    const name = await far.textContent()
+    expect(href).toMatch(/item=/)
+
+    // Opened from a link, the sheet has no opener in the page to hand focus back to.
+    await page.goto(new URL(href ?? '', page.url()).toString())
+    const panel = page.locator('[data-item-panel]')
+    await expect(panel).toHaveAttribute('data-sheet', '')
+    // The table under the sheet (inert) is at the top: the row is not rendered.
+    const rendered = page.locator(`[data-virtual] [data-item-link][href="${href ?? ''}"]`)
+    await expect(page.locator('[data-virtual] tbody tr[data-index="0"]')).toBeAttached()
+    await expect(rendered).toHaveCount(0)
+    await expect(panel.locator('h2')).toBeFocused()
+
+    await page.keyboard.press('Escape')
+    await expect(panel).toHaveCount(0)
+    const link = table.getByRole('link', { name: name?.trim() ?? '' }).and(rendered)
+    await expect(link).toBeFocused()
+    await expect(link).toBeInViewport()
+    await expect(page.locator('body')).not.toBeFocused()
+  })
+}
+
 test('between md and lg the item panel is the same sheet, over the top bar and the sidebar', async ({
   page,
 }) => {

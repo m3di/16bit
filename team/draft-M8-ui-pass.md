@@ -59,3 +59,9 @@ A brief for the focused UI pass the maintainer starts after M7 (maintainer, 2026
 - **Keep or revisit the direction:** does the research refine "light, thin, quiet" with the 16-bit touches, or start over?
 - **Scope:** does mobile come into this pass?
 - **Who reviews the mockups,** and is it one review at the end or one per area?
+
+## Found during M7, to settle in this pass
+
+- **Dates in UTC.** When the API refuses a browser's zone name (old names such as `CET`), the views fall back to UTC for the session (BLD-70, #397). Nothing on screen says so yet. Decide whether, and where, to show "Dates shown in UTC".
+- **Scroll boxes as tab stops.** An overflowing table box becomes a tab stop only when nothing inside it takes focus (BLD-5, #404). A table whose only controls sit in one column can still hide its other columns from a Safari keyboard user. Making every overflowing box a stop fixes that, at the cost of one more Tab on each settings table at phone width.
+- **Deep links past the first rows.** Closing the sheet for an item outside every loaded window still leaves focus on `<body>` (BLD-18, #402). Decide where it should go instead: the folder heading, the first row, or the item's row after loading its window.

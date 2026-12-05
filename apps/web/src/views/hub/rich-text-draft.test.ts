@@ -1,8 +1,9 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import type { Attribute } from '@16bit/core'
 import { nextTick, reactive } from 'vue'
+import type { VueWrapper } from '@vue/test-utils'
 import { describe, expect, it, vi } from 'vitest'
-import { findAll, fire, mount, type FakeNode } from '../../test/fake-dom.ts'
+import { flush, type Found, mountIn } from '../../test/mount.ts'
 import { excerpt } from './field-draft.ts'
 import FieldEditor from './FieldEditor.vue'
 import { attributes } from './fixtures.test-utils.ts'
@@ -11,7 +12,8 @@ import { attributes } from './fixtures.test-utils.ts'
 // during M3): what the reader wrote is kept when someone else's change arrives, the change is
 // shown beside it, and the save on blur goes out against the version the draft was based on.
 
-// Tiptap needs a real DOM. The stand-in keeps the editor's contract: a v-model and a blur.
+// Tiptap is left out of these tests. The stand-in keeps the editor's contract: a v-model and a
+// blur.
 interface StubEditor {
   model: () => unknown
   write: (doc: unknown) => void
@@ -55,12 +57,13 @@ const doc = (text: string) => ({
   type: 'doc',
   content: [{ type: 'paragraph', content: [{ type: 'text', text }] }],
 })
-const textOf = (n: FakeNode): string =>
-  n.tag === '#text' ? n.text : n.children.map(textOf).join('')
-const byData = (root: FakeNode, attr: string) =>
-  findAll(root, (n) => n.props[attr] !== undefined)[0]
-const buttons = (n: FakeNode) => findAll(n, (e) => e.tag === 'button')
-const settle = () => new Promise((resolve) => setTimeout(resolve, 0))
+/** The element with the data attribute `attr`, or undefined. */
+const byData = (view: VueWrapper, attr: string) => {
+  const found = view.find(`[${attr}]`)
+  return found.exists() ? found : undefined
+}
+const textOf = (n: Found | undefined) => n?.text() ?? ''
+const buttons = (n: Found) => n.findAll('button')
 
 async function field(start: { value: string; version: number }) {
   const commits: [unknown, unknown][] = []
@@ -75,12 +78,12 @@ async function field(start: { value: string; version: number }) {
     onCommit: (value: unknown, basedOn: unknown) => commits.push([value, basedOn]),
   })
   editor.current = null
-  const { root } = mount(FieldEditor, props)
+  const view = mountIn(FieldEditor, props)
   // The editor is loaded on demand.
-  await settle()
+  await flush()
   const e = loaded()
   if (!e) throw new Error('the rich text editor did not load')
-  return { props, root, commits, editor: e }
+  return { props, view, commits, editor: e }
 }
 
 describe('Rich text: a change from someone else while writing', () => {
@@ -90,7 +93,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.version = 2
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Theirs'))
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
   })
 
   it('keeps the draft, says who changed it and to what, and saves against the old version', async () => {
@@ -101,14 +104,14 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.version = 2
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Mine'))
-    const note = byData(f.root, 'data-changed-while-editing') as FakeNode
+    const note = byData(f.view, 'data-changed-while-editing')
     expect(textOf(note)).toContain('Changed by Mina Park while you were editing: “Theirs”')
     // Announced: the note is a polite live region.
-    expect(findAll(note, (n) => n.props['role'] === 'status')).toHaveLength(1)
+    expect(note?.findAll('[role="status"]')).toHaveLength(1)
     f.editor.blur()
     expect(f.commits).toEqual([[doc('Mine'), 1]])
     await nextTick()
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
   })
 
   it('moves the base along when another field changed, so only this field conflicts', async () => {
@@ -117,7 +120,7 @@ describe('Rich text: a change from someone else while writing', () => {
     await nextTick()
     f.props.version = 2
     await nextTick()
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
     f.editor.blur()
     expect(f.commits).toEqual([[doc('Mine'), 2]])
   })
@@ -135,7 +138,7 @@ describe('Rich text: a change from someone else while writing', () => {
     await nextTick()
     expect(f.commits).toEqual([])
     expect(f.editor.model()).toEqual(doc('Theirs'))
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
   })
 
   it('quotes a long change as one shortened line', async () => {
@@ -146,7 +149,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.value = doc(long)
     f.props.version = 2
     await nextTick()
-    const note = textOf(byData(f.root, 'data-changed-while-editing') as FakeNode)
+    const note = textOf(byData(f.view, 'data-changed-while-editing'))
     expect(note).toContain(`“${excerpt(long)}”`)
     expect(note).not.toContain('end”')
   })
@@ -165,7 +168,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.value = doc('Old')
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Mine and more'))
-    const note = textOf(byData(f.root, 'data-changed-while-editing') as FakeNode)
+    const note = textOf(byData(f.view, 'data-changed-while-editing'))
     expect(note).toContain('Your last change was not saved, so the saved value is still “Old”.')
     expect(note).not.toContain('Changed by')
   })
@@ -188,7 +191,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.saving = false
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Mine and more'))
-    const note = textOf(byData(f.root, 'data-changed-while-editing') as FakeNode)
+    const note = textOf(byData(f.view, 'data-changed-while-editing'))
     expect(note).toContain('Changed by Mina Park while you were editing: “Theirs”')
     f.editor.blur()
     expect(f.commits).toEqual([
@@ -210,7 +213,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.version = 2
     f.props.saving = false
     await nextTick()
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
     f.editor.blur()
     expect(f.commits).toEqual([
       [doc('Mine'), 1],
@@ -228,19 +231,19 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.value = doc('Old')
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Old'))
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
   })
 
   it('offers a refused document back, quoted as text, and keeps it over the latest version', async () => {
     const f = await field({ value: 'Theirs', version: 2 })
     f.props.refused = { value: doc('Mine'), by: 'Mina Park' }
     await nextTick()
-    const note = byData(f.root, 'data-refused-draft') as FakeNode
+    const note = f.view.get('[data-refused-draft]')
     expect(textOf(note)).toContain(
       'Mina Park changed this item while you were editing, so your Notes “Mine” was not saved.',
     )
     const [keep] = buttons(note)
-    fire(keep as FakeNode, 'click')
+    await keep?.trigger('click')
     expect(f.commits).toEqual([[doc('Mine'), 2]])
   })
 
@@ -249,7 +252,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.refused = { value: doc('Mine'), by: 'Mina Park' }
     f.editor.write(doc('Something else'))
     await nextTick()
-    fire(buttons(byData(f.root, 'data-refused-draft') as FakeNode)[0] as FakeNode, 'click')
+    await buttons(f.view.get('[data-refused-draft]'))[0]?.trigger('click')
     expect(f.commits).toEqual([[doc('Mine'), 2]])
     await nextTick()
     expect(f.editor.model()).toEqual(doc('Mine'))
@@ -257,7 +260,7 @@ describe('Rich text: a change from someone else while writing', () => {
     f.props.value = doc('Mine')
     f.props.refused = null
     await nextTick()
-    expect(byData(f.root, 'data-changed-while-editing')).toBeUndefined()
+    expect(byData(f.view, 'data-changed-while-editing')).toBeUndefined()
   })
 
   it('clears the value when the reader empties the document', async () => {

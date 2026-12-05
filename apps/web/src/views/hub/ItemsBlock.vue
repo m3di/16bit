@@ -94,6 +94,7 @@ const attributes = computed(() => new Map(columns.map((c) => [c.attribute.id, c.
 // view, it is scrolled to where it is now, so the reader does not lose it.
 const table = ref<{
   scrollToIndex: (index: number) => void
+  focusRow: (index: number, within?: string) => void
   isInView: (index: number) => boolean
 } | null>(null)
 watch(
@@ -104,6 +105,19 @@ watch(
     if (t && index !== null) t.scrollToIndex(index)
   },
 )
+
+defineExpose({
+  /**
+   * Scrolls an item's row into view and focuses its link, for focus going back to the table when
+   * the sheet over it closes (issue 314). False when the item is not in the rows loaded.
+   */
+  focusItem: (id: string): boolean => {
+    const index = indexOf(id)
+    if (!table.value || index < 0) return false
+    table.value.focusRow(index, '[data-item-link]')
+    return true
+  },
+})
 
 // The items area fills the rest of the main pane, and the table is the only thing that scrolls
 // there (D85). From `md` up the pane has the viewport's height, so the area is a flex item that

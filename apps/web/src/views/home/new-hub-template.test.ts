@@ -1,7 +1,7 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import type { CreateHub, ImportHubTemplate } from '@16bit/core'
-import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
-import { findAll, fire, mount, setLayout, type, type FakeNode } from '../../test/fake-dom.ts'
+import { describe, expect, it } from 'vitest'
+import { flush, mountIn, squeeze, typeInto } from '../../test/mount.ts'
 import { PREFIX_TAKEN, type CreateHubResult } from './newHub.ts'
 import NewHubDialog from './NewHubDialog.vue'
 import { importedHub, sampleTemplate } from './template-fixtures.test-utils.ts'
@@ -9,38 +9,11 @@ import { importedHub, sampleTemplate } from './template-fixtures.test-utils.ts'
 // issue 212: "From template" in the New hub dialog (D71): pick a file, see what the hub starts with,
 // then create it with the template's name, prefix and colour, or the reader's own.
 
-beforeEach(() => {
-  vi.stubGlobal('HTMLElement', function HTMLElement() {})
-  vi.stubGlobal('document', { activeElement: null, body: {} })
-  setLayout((el) => {
-    if (el.tag !== 'dialog') return
-    Object.assign(el, {
-      open: false,
-      showModal: () => Object.assign(el, { open: true }),
-      close: () => Object.assign(el, { open: false }),
-    })
-  })
-})
-
-afterEach(() => {
-  setLayout(null)
-  vi.unstubAllGlobals()
-})
-
-const textOf = (n: FakeNode): string =>
-  n.tag === '#comment' ? '' : n.text + n.children.map(textOf).join('')
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-const fileOf = (text: string) => ({
-  name: 't.json',
-  size: text.length,
-  text: () => Promise.resolve(text),
-})
-
 function mountDialog(answers: CreateHubResult[], withImport = true) {
   const created: CreateHub[] = []
   const imported: ImportHubTemplate[] = []
   const done: unknown[] = []
-  const { root } = mount(NewHubDialog, {
+  const view = mountIn(NewHubDialog, {
     open: true,
     workspaceName: 'Parcel Tracker',
     create: (body: CreateHub) => {
@@ -57,43 +30,42 @@ function mountDialog(answers: CreateHubResult[], withImport = true) {
       : {}),
     onCreated: (hub: unknown) => done.push(hub),
   })
-  const byAttr = (attr: string) =>
-    findAll(root, (n) => n.tag === 'input' && n.props[attr] !== undefined)[0]
-  const field = (attr: string) => {
-    const found = byAttr(attr)
-    if (!found) throw new Error(`no input with ${attr}`)
-    return found
+  const byAttr = (attr: string) => {
+    const found = view.find(`input[${attr}]`)
+    return found.exists() ? found : undefined
   }
-  const form = findAll(root, (n) => n.tag === 'form')[0]
-  if (!form) throw new Error('no form')
+  const valueOf = (attr: string) => (view.get(`input[${attr}]`).element as HTMLInputElement).value
   const tab = (label: string) => {
-    const found = findAll(root, (n) => n.props.role === 'tab' && textOf(n).trim() === label)[0]
+    const found = view.findAll('[role="tab"]').find((n) => squeeze(n.text()) === label)
     if (!found) throw new Error(`no tab ${label}`)
     return found
   }
   return {
-    root,
+    view,
     created,
     imported,
     done,
-    tabs: () => findAll(root, (n) => n.props.role === 'tab').map((n) => textOf(n).trim()),
+    tabs: () => view.findAll('[role="tab"]').map((n) => squeeze(n.text())),
     tab,
     name: () => byAttr('data-hub-name'),
     prefix: () => byAttr('data-hub-prefix'),
     file: () => byAttr('data-template-file'),
-    nameField: () => field('data-hub-name'),
-    prefixField: () => field('data-hub-prefix'),
+    nameField: () => view.get('input[data-hub-name]'),
+    prefixField: () => view.get('input[data-hub-prefix]'),
+    nameValue: () => valueOf('data-hub-name'),
+    prefixValue: () => valueOf('data-hub-prefix'),
     pick: async (text: string) => {
-      const input = byAttr('data-template-file')
-      if (!input) throw new Error('no file input')
-      fire(input, 'change', { target: { files: [fileOf(text)] } })
+      const input = view.get('input[data-template-file]')
+      const file = new File([text], 't.json', { type: 'application/json' })
+      Object.defineProperty(input.element, 'files', { value: [file], configurable: true })
+      await input.trigger('change')
       await flush()
     },
     submit: async () => {
-      fire(form, 'submit', { preventDefault: () => undefined })
+      await view.get('form').trigger('submit')
       await flush()
     },
-    has: (attr: string) => findAll(root, (n) => n.props[attr] !== undefined).length > 0,
+    has: (attr: string) => view.find(`[${attr}]`).exists(),
   }
 }
 
@@ -107,32 +79,32 @@ describe('NewHubDialog from a template', () => {
 
   it('asks for a file first, and sends nothing without one', async () => {
     const dialog = mountDialog([])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     // The fields wait for a template to fill them in.
     expect(dialog.name()).toBeUndefined()
     await dialog.submit()
-    expect(textOf(dialog.root)).toContain('Choose a template file.')
-    expect(dialog.file()?.props['aria-invalid']).toBe('true')
+    expect(dialog.view.text()).toContain('Choose a template file.')
+    expect(dialog.file()?.attributes('aria-invalid')).toBe('true')
     expect(dialog.imported).toEqual([])
     expect(dialog.created).toEqual([])
   })
 
   it('previews a template, fills in its name, prefix and colour, and imports it', async () => {
     const dialog = mountDialog([{ ok: true, hub: importedHub }])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     await dialog.pick(JSON.stringify(sampleTemplate()))
 
-    const text = textOf(dialog.root)
+    const text = dialog.view.text()
     expect(text).toContain('3 folders, 2 attributes and 1 root view. No items.')
     expect(text).toContain('Tasks')
     expect(text).toContain('views only')
     expect(text).toContain('Select')
-    expect(dialog.name()?.value).toBe('Parcel Tracker')
-    expect(dialog.prefix()?.value).toBe('PT')
+    expect(dialog.nameValue()).toBe('Parcel Tracker')
+    expect(dialog.prefixValue()).toBe('PT')
 
-    type(dialog.prefixField(), 'pt2')
+    await typeInto(dialog.prefixField(), 'pt2')
     await flush()
     await dialog.submit()
     expect(dialog.imported).toEqual([
@@ -144,20 +116,20 @@ describe('NewHubDialog from a template', () => {
 
   it('keeps the prefix as typed when the name changes', async () => {
     const dialog = mountDialog([])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     await dialog.pick(JSON.stringify(sampleTemplate()))
-    type(dialog.nameField(), 'Shipping Ops')
+    await typeInto(dialog.nameField(), 'Shipping Ops')
     await flush()
-    expect(dialog.prefix()?.value).toBe('PT')
+    expect(dialog.prefixValue()).toBe('PT')
   })
 
   it('lists what a file holds that cannot be imported, and offers no fields', async () => {
     const dialog = mountDialog([])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     await dialog.pick(JSON.stringify({ ...sampleTemplate(), version: 2 }))
-    const text = textOf(dialog.root)
+    const text = dialog.view.text()
     expect(text).toContain('This template cannot be imported:')
     expect(text).toContain('version: Only version 1 templates can be read')
     expect(dialog.has('data-template-preview')).toBe(false)
@@ -166,7 +138,7 @@ describe('NewHubDialog from a template', () => {
     expect(dialog.imported).toEqual([])
 
     await dialog.pick('not json')
-    expect(textOf(dialog.root)).toContain('This file is not a hub template. It is not valid JSON.')
+    expect(dialog.view.text()).toContain('This file is not a hub template. It is not valid JSON.')
   })
 
   it('shows a taken prefix on the field and a refused template as a list', async () => {
@@ -178,46 +150,46 @@ describe('NewHubDialog from a template', () => {
         errors: [{ path: 'views.0.tree', message: 'Bad view' }],
       },
     ])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     await dialog.pick(JSON.stringify(sampleTemplate()))
     await dialog.submit()
-    expect(dialog.prefix()?.props['aria-invalid']).toBe('true')
-    expect(textOf(dialog.root)).toContain(PREFIX_TAKEN)
+    expect(dialog.prefix()?.attributes('aria-invalid')).toBe('true')
+    expect(dialog.view.text()).toContain(PREFIX_TAKEN)
 
-    type(dialog.prefixField(), 'PT3')
+    await typeInto(dialog.prefixField(), 'PT3')
     await flush()
     await dialog.submit()
-    expect(textOf(dialog.root)).toContain('The server refused this template:')
-    expect(textOf(dialog.root)).toContain('views.0.tree: Bad view')
+    expect(dialog.view.text()).toContain('The server refused this template:')
+    expect(dialog.view.text()).toContain('views.0.tree: Bad view')
     expect(dialog.done).toEqual([])
   })
 
   it('empties the fields on Blank, where the prefix follows the name again', async () => {
     const dialog = mountDialog([])
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
     await dialog.pick(JSON.stringify(sampleTemplate()))
-    expect(dialog.nameField().value).toBe('Parcel Tracker')
+    expect(dialog.nameValue()).toBe('Parcel Tracker')
 
-    fire(dialog.tab('Blank'), 'click')
+    await dialog.tab('Blank').trigger('click')
     await flush()
-    expect(dialog.nameField().value).toBe('')
-    expect(dialog.prefixField().value).toBe('')
-    type(dialog.nameField(), 'Engineering')
+    expect(dialog.nameValue()).toBe('')
+    expect(dialog.prefixValue()).toBe('')
+    await typeInto(dialog.nameField(), 'Engineering')
     await flush()
-    expect(dialog.prefixField().value).toBe('ENG')
+    expect(dialog.prefixValue()).toBe('ENG')
 
     // Back on From template, the file read earlier fills them in again.
-    fire(dialog.tab('From template'), 'click')
+    await dialog.tab('From template').trigger('click')
     await flush()
-    expect(dialog.nameField().value).toBe('Parcel Tracker')
-    expect(dialog.prefixField().value).toBe('PT')
+    expect(dialog.nameValue()).toBe('Parcel Tracker')
+    expect(dialog.prefixValue()).toBe('PT')
   })
 
   it('still creates a blank hub from the Blank tab', async () => {
     const dialog = mountDialog([{ ok: true, hub: importedHub }])
-    type(dialog.nameField(), 'Engineering')
+    await typeInto(dialog.nameField(), 'Engineering')
     await flush()
     await dialog.submit()
     expect(dialog.created).toEqual([{ name: 'Engineering', color: 'indigo', idPrefix: 'ENG' }])
