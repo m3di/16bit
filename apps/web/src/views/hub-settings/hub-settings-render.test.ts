@@ -401,6 +401,7 @@ describe('HubSettingsPage, nav', () => {
       'Attributes',
       'Root views',
       'Agent keys',
+      'Webhooks',
       'Danger zone',
     ])
     expect(html).toMatch(/aria-current="page"[^>]*>General</)

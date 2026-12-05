@@ -235,6 +235,13 @@ The settings mockups have no tabs, dialogs, menus, type picker, or options edito
 - `activity`: the item page's History, headed "Activity" ("History" when it shows changes only). Comments in it are CommentItems with no reactions or menu: those are the comments block's. "Show older" when there are more.
 - Every state (loading, error, not found, invalid, unresolved) keeps the block's heading and puts BlockStatus under it, as the item page's sections keep theirs. The composer's preview shows `comments` read-only.
 
+**Webhooks and export in hub settings (M7-06, waiting for the maintainer; the M8 UI pass restyles them).** No mockup shows them; they are built from the M2 settings components only:
+
+- A "Webhooks" section after "Agent keys": a static DataTable (address, changes, folders, status with the pause reason under it, delivers as, a RowActionsMenu with Pause or Resume, Rotate secret, Delivery log, Delete).
+- "New webhook" is a 640px BaseDialog: the address, a fieldset of checkboxes for the kinds of change, and one for folders (none ticked sends every folder's). The signing secret then shows once in the same dialog, as the agent key's does, and only Done closes it. Rotate asks in a BaseDialog and then shows the new secret the same way.
+- The delivery log is a 640px BaseDialog with a static DataTable, newest first, "Show older deliveries" while there are more, and Refresh.
+- "Export" is a section in General under Template, with one "Export hub" button; below hub admin it shows the reason instead.
+
 ## Layout
 
 The maintainer's rule (D85): when looks and function trade off, pick function and efficiency.

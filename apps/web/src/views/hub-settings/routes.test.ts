@@ -11,6 +11,7 @@ describe('hub settings routes', () => {
     expect(router.resolve('/w/w1/hubs/h1/settings/folders').name).toBe('hub-settings-folders')
     expect(router.resolve('/w/w1/hubs/h1/settings/attributes').name).toBe('hub-settings-attributes')
     expect(router.resolve('/w/w1/hubs/h1/settings/agent-keys').name).toBe('hub-settings-keys')
+    expect(router.resolve('/w/w1/hubs/h1/settings/webhooks').name).toBe('hub-settings-webhooks')
     expect(router.resolve('/w/w1/hubs/h1/settings/danger').name).toBe('hub-settings-danger')
   })
 

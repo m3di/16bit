@@ -14,11 +14,13 @@ import AccessSection from './AccessSection.vue'
 import { canEditGeneral, viewerOf } from './access.ts'
 import AttributesSection from './AttributesSection.vue'
 import DangerSection from './DangerSection.vue'
+import ExportSection from './ExportSection.vue'
 import FoldersSection from './FoldersSection.vue'
 import GeneralSection from './GeneralSection.vue'
 import KeysSection from './KeysSection.vue'
 import RootViewsSection from './RootViewsSection.vue'
 import TemplateSection from './TemplateSection.vue'
+import WebhooksSection from './WebhooksSection.vue'
 import { httpViewSource, type ViewSource, type ViewWrites } from '../root-view/source.ts'
 import {
   canManageSchema,
@@ -29,6 +31,7 @@ import {
 } from './schema.ts'
 import type { HubAccess } from './useHubAccess.ts'
 import type { HubSettings } from './useHubSettings.ts'
+import { useHubWebhooks, type HubWebhooks } from './useHubWebhooks.ts'
 
 const {
   workspaceId,
@@ -38,6 +41,7 @@ const {
   access,
   me,
   views = null,
+  webhooks = null,
 } = defineProps<{
   workspaceId: string
   hubId: string
@@ -49,8 +53,11 @@ const {
   me: Load<Me | null>
   /** The view routes, for root views. The API's by default. */
   views?: (ViewSource & ViewWrites) | null
+  /** The hub's webhooks, for the webhooks section. The API's by default. */
+  webhooks?: HubWebhooks | null
 }>()
 
+const webhookStore = webhooks ?? useHubWebhooks(workspaceId, hubId, (...args) => fetch(...args))
 const viewApi = computed(() => views ?? httpViewSource(workspaceId, (...args) => fetch(...args)))
 const principalId = computed(() => {
   const m = me.state === 'ready' ? me.data : null
@@ -213,6 +220,12 @@ async function onStatus(text: string, focus: boolean) {
           :description="description"
           @status="onStatus"
         />
+        <ExportSection
+          :workspace-id="workspaceId"
+          :viewer="viewer"
+          :description="description"
+          @status="onStatus"
+        />
       </template>
       <RootViewsSection
         v-else-if="section === 'views'"
@@ -251,6 +264,14 @@ async function onStatus(text: string, focus: boolean) {
         :viewer="viewer"
         :hub-role="description.hubRole"
         :hub-name="description.hub.name"
+        :access="access"
+        @status="onStatus"
+      />
+      <WebhooksSection
+        v-else-if="section === 'webhooks'"
+        :viewer="viewer"
+        :description="description"
+        :webhooks="webhookStore"
         :access="access"
         @status="onStatus"
       />
