@@ -1,6 +1,7 @@
 import {
   batchResponseSchema,
   jsonDepthPath,
+  MAX_VIEW_BYTES,
   MAX_VIEW_JSON_DEPTH,
   createdAgentKeySchema,
   defaultViewTree,
@@ -397,6 +398,73 @@ describe('PUT /folders/:folderId/view', () => {
     })
     expect((await put(ha, 'f1', 0, null)).statusCode).toBe(422)
     expect(await viewRow('f1')).toBeUndefined()
+  })
+
+  it('answers 422 invalid_view for a tree under 128 KiB in JavaScript but over it as Postgres prints it', async () => {
+    // 1e300 is 6 bytes in JavaScript (1e+300), which core's `viewTreeBytes` counts, and 301
+    // digits as Postgres prints `jsonb`, which the `view_tree_size` CHECK counts. The most a
+    // view holds, 20 tables of 20 conditions, passes the first and fails the second (BLD-71).
+    await db
+      .insertInto('attribute')
+      .values({
+        workspace_id: WS,
+        id: 'pts',
+        hub_id: 'h1',
+        name: 'pts',
+        type: 'number',
+        config: {},
+        indexed: true,
+      })
+      .execute()
+    await db
+      .insertInto('folder_attribute')
+      .values({ workspace_id: WS, hub_id: 'h1', folder_id: 'f1', attribute_id: 'pts', position: 4 })
+      .execute()
+    const longNumbers = {
+      schemaVersion: 1,
+      root: {
+        id: 'page',
+        type: 'page',
+        config: {},
+        children: Array.from({ length: 20 }, (_, i) => ({
+          id: `t${String(i)}`,
+          type: 'table',
+          config: {
+            binding: {
+              folderId: 'f1',
+              where: {
+                or: Array.from({ length: 20 }, () => ({
+                  attribute: 'pts',
+                  op: 'eq',
+                  value: 1e300,
+                })),
+              },
+            },
+          },
+        })),
+      },
+    }
+    const tooBig = {
+      error: 'invalid_view',
+      errors: [{ path: '', message: 'A view is at most 128 KiB' }],
+    }
+    const printed = await sql<{ n: number }>`
+      select octet_length(${JSON.stringify(longNumbers)}::jsonb::text) as n
+    `.execute(db)
+    expect(Buffer.byteLength(JSON.stringify(longNumbers))).toBeLessThan(MAX_VIEW_BYTES / 2)
+    expect(printed.rows[0]?.n).toBeGreaterThan(MAX_VIEW_BYTES)
+
+    // Creating, and replacing a stored view: both 422, and nothing is written.
+    const created = await put(ha, 'f2', 0, longNumbers)
+    expect(created.statusCode, created.body).toBe(422)
+    expect(invalidViewErrorSchema.parse(created.json())).toMatchObject(tooBig)
+    expect(await viewRow('f2')).toBeUndefined()
+
+    const view = await stored()
+    const replaced = await put(ha, 'f1', view.version, longNumbers)
+    expect(replaced.statusCode, replaced.body).toBe(422)
+    expect(invalidViewErrorSchema.parse(replaced.json())).toMatchObject(tooBig)
+    expect(await viewRow('f1')).toMatchObject({ version: view.version })
   })
 
   it("answers 422 invalid_view for a tree that doesn't fit the hub's schema (D79)", async () => {

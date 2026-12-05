@@ -903,6 +903,46 @@ describe('import', () => {
     expect(await hubCount()).toBe(1)
   })
 
+  it('refuses a view under 128 KiB in JavaScript but over it as Postgres prints it, naming it', async () => {
+    // 1e300 is 6 bytes in JavaScript (1e+300) and 301 digits as Postgres prints `jsonb`, which
+    // the `view_tree_size` CHECK counts (BLD-71). 20 tables of 20 conditions pass core's count
+    // and fail the CHECK.
+    const source = await exportOf('own', 'h1')
+    const tables: BlockInput[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `long${String(i)}`,
+      type: 'table',
+      config: {
+        binding: {
+          folderId: 'tasks',
+          where: {
+            or: Array.from({ length: 20 }, () => ({
+              attribute: 'points',
+              op: 'eq' as const,
+              value: 1e300,
+            })),
+          },
+        },
+      },
+    }))
+    const tree = stored({
+      schemaVersion: 1,
+      root: { id: 'page', type: 'page', config: {}, children: tables },
+    })
+    expect(viewTreeBytes(tree)).toBeLessThan(MAX_VIEW_BYTES / 2)
+    const index = source.views.findIndex((v) => v.folderId === 'tasks')
+    const views = source.views.map((v, i) => (i === index ? { ...v, tree } : v))
+    const res = await as('own', 'POST', '/hubs/import', {
+      template: { ...source, views },
+      idPrefix: 'NEW',
+    })
+    expect(res.statusCode, res.body).toBe(422)
+    expect(res.json()).toMatchObject({
+      error: 'invalid_template',
+      errors: [{ path: `views.${String(index)}.tree`, message: 'A view is at most 128 KiB' }],
+    })
+    expect(await hubCount()).toBe(1)
+  })
+
   it('refuses unknown body fields with 400', async () => {
     const source = await exportOf('own', 'h1')
     const res = await as('own', 'POST', '/hubs/import', { template: source, id: 'mine' })
