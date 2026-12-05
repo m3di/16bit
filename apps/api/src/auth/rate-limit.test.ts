@@ -178,10 +178,12 @@ describe('RateLimiter in Postgres (D107)', () => {
           () => 'ok',
           (error: unknown) => (error as { code?: string }).code,
         )
-      // Whichever side Postgres aborts, the other goes on. When it is the limiter's, it retries
-      // once the other session ends.
+      // The limiter waited first, so its deadlock check runs first (deadlock_timeout after it
+      // began waiting) and Postgres aborts it: the other session goes on, and the limiter's
+      // retry completes once that session commits. 'ok' proves the retry ran.
       const outcome = await cycle
       await other.query(outcome === 'ok' ? 'COMMIT' : 'ROLLBACK')
+      expect(outcome).toBe('ok')
       expect(await hit).toBe(0)
     } finally {
       await other.end()

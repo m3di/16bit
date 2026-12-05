@@ -143,7 +143,17 @@ describe('settings', () => {
       options: null,
       message: 'TRUSTED_PROXIES is not set; trusted-header sign-in is off.',
     })
-    expect(trustedHeaderFromEnv({ TRUSTED_PROXIES: '10.0.0.1' }).options).toBeNull()
+    // TRUSTED_PROXIES alone is a load balancer without a gateway (D107): off, and no warning.
+    expect(trustedHeaderFromEnv({ TRUSTED_PROXIES: '10.0.0.1' })).toEqual({
+      options: null,
+      message: null,
+    })
+    expect(
+      trustedHeaderFromEnv({ TRUSTED_PROXIES: '10.0.0.1', TRUSTED_EMAIL_HEADER: 'x-email' }),
+    ).toEqual({
+      options: null,
+      message: 'TRUSTED_EMAIL_HEADER is set without TRUSTED_HEADER; trusted-header sign-in is off.',
+    })
     expect(trustedHeaderFromEnv({ TRUSTED_EMAIL_HEADER: 'x-email' }).message).toContain('off')
     const on = trustedHeaderFromEnv({
       TRUSTED_HEADER: 'X-Forwarded-User',

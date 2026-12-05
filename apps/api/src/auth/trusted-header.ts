@@ -140,13 +140,16 @@ export function trustedHeaderFromEnv(env: NodeJS.ProcessEnv): {
   const header = env['TRUSTED_HEADER']?.trim() ?? ''
   const proxies = env['TRUSTED_PROXIES']?.trim() ?? ''
   const email = env['TRUSTED_EMAIL_HEADER']?.trim() ?? ''
-  if (header === '' && proxies === '') {
+  // TRUSTED_PROXIES alone is a load balancer without a gateway (D107): nothing to warn about.
+  if (header === '') {
     const message = email === '' ? null : 'TRUSTED_EMAIL_HEADER is set without TRUSTED_HEADER'
     return { options: null, message: message && `${message}; trusted-header sign-in is off.` }
   }
-  if (header === '' || proxies === '') {
-    const missing = header === '' ? 'TRUSTED_HEADER' : 'TRUSTED_PROXIES'
-    return { options: null, message: `${missing} is not set; trusted-header sign-in is off.` }
+  if (proxies === '') {
+    return {
+      options: null,
+      message: 'TRUSTED_PROXIES is not set; trusted-header sign-in is off.',
+    }
   }
   const options: TrustedHeaderOptions = {
     header: headerName(header, 'TRUSTED_HEADER'),
