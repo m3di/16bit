@@ -280,7 +280,8 @@ function templateAttribute(attribute: Attribute): TemplateAttribute {
  * the importer becomes its hub admin). One transaction: the hub, its attributes, folders,
  * folder attributes, title attribute and opens-on, then its views, all with new hub, folder and
  * attribute IDs. 422 `invalid_template` for a template `checkHubTemplate` refuses, or a view
- * pushed over `MAX_VIEW_BYTES` by the longer new IDs; 409 `prefix_taken` (D56).
+ * pushed over `MAX_VIEW_BYTES` by the longer new IDs or as Postgres prints it; 409
+ * `prefix_taken` (D56).
  */
 export async function importHubTemplate(
   trx: Trx,
@@ -314,6 +315,26 @@ export async function importHubTemplate(
       message: `With the new hub's IDs this view is over ${String(MAX_VIEW_BYTES / 1024)} KiB`,
     }))
   if (tooBig.length > 0) throw invalidTemplate(tooBig)
+  // Core counts numbers as JavaScript writes them, and Postgres prints some far longer (1e300
+  // is 301 digits), so the `view_tree_size` CHECK is asked here, per view, before any write
+  // (BLD-71).
+  if (views.length > 0) {
+    const trees = JSON.stringify(views.map((v) => v.tree))
+    const { rows } = await sql<{ index: number }>`
+      SELECT (t.ord - 1)::int AS index
+      FROM jsonb_array_elements(${trees}::jsonb) WITH ORDINALITY AS t(tree, ord)
+      WHERE octet_length(t.tree::text) > ${MAX_VIEW_BYTES}
+      ORDER BY t.ord
+    `.execute(trx)
+    if (rows.length > 0) {
+      throw invalidTemplate(
+        rows.map((r) => ({
+          path: `views.${String(r.index)}.tree`,
+          message: `A view is at most ${String(MAX_VIEW_BYTES / 1024)} KiB`,
+        })),
+      )
+    }
+  }
 
   const idPrefix = input.idPrefix ?? template.hub.idPrefix
   let hub = await createHub(trx, workspaceId, me, {
