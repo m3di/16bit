@@ -134,8 +134,9 @@ export async function query(
 // D83 counts a person's `/aggregate`, view-data and digest requests together: at most 4 in
 // flight per API process, and the next is 429. A page shows one view and reads its data one
 // request at a time (useRootView), so a spec holds at most two as one person when its expected
-// side asks one aggregate at a time per client, and CI's two workers at most four. Asking every
-// block's at once, next to the page's own refetch after a write, went over the 4 (BLD-74).
+// side asks one aggregate at a time per client. Asking every block's at once, next to the page's
+// own refetch after a write, went over the 4 (BLD-74). The queue is keyed by the client object:
+// keep each person's client in one const and pass that, or two copies queue apart.
 const aggregateTurn = new WeakMap<Api, Promise<unknown>>()
 
 export async function aggregate(
