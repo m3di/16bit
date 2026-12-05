@@ -150,9 +150,12 @@ export type CommentBodyInput = z.input<typeof commentBodyInputSchema>
 
 /**
  * `POST /items/:itemId/comments` (`comment.create`: commenter and up). `clientMutationId`
- * (D59) makes a retry safe: the same ID answers as the first attempt did, and the same ID with
- * a different body, or on another item, is 422 `mutation_id_reused`. No `cause`: a comment is
- * itself the why (D93). 201 with `commentWriteResultSchema`.
+ * (D59) makes a retry safe: the same ID answers as the first attempt did, with the comment as it
+ * is now, and writes nothing. The same ID on another item is 422 `mutation_id_reused`, and so is
+ * a different body while the comment is live and unedited; once it was edited or deleted it no
+ * longer holds the body it was created with, so any body replays it. An ID whose comment the
+ * caller can no longer read is 422 `mutation_id_reused` too. No `cause`: a comment is itself the
+ * why (D93). 201 with `commentWriteResultSchema`.
  */
 export const createCommentSchema = z.strictObject({
   body: commentBodyInputSchema,

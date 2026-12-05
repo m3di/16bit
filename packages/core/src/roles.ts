@@ -100,6 +100,13 @@ export interface ActionScopes {
    * their own hub need no check. The target is fixed once created (D51).
    */
   'relation.target': HubScope
+  /**
+   * List, create, pause, resume, rotate and delete the hub's webhooks, and read their delivery
+   * log (D109): hub admins. Agents never (D28).
+   */
+  'webhook.manage': HubScope
+  /** Export the whole hub: items, links, history and comments (D110). Hub admins. */
+  'hub.export': HubScope
 }
 
 export type Action = keyof ActionScopes
@@ -132,6 +139,8 @@ export const ACTIONS = [
   'comment.delete',
   'hub.manageSchema',
   'relation.target',
+  'webhook.manage',
+  'hub.export',
 ] as const satisfies readonly Action[]
 
 /**
@@ -299,6 +308,8 @@ function decide(actor: Subject, action: Action, scope: ActionScopes[Action]): De
       return allowIf(hubAdmin || (atLeast(hubRole, 'commenter') && c.authorId === actor.id))
     }
     case 'hub.manageSchema':
+    case 'webhook.manage':
+    case 'hub.export':
       return allowIf(hubAdmin)
     case 'relation.target':
       return 'allow'

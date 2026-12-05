@@ -70,6 +70,7 @@ describe('0018_external_login up and down', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     const row = await db
       .selectFrom('account')
@@ -98,6 +99,7 @@ describe('0018_external_login up and down', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
   })
 
