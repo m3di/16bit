@@ -304,10 +304,10 @@ jobs:
           # No anonymous access (D41 retired in #51): the API wants a session or an agent key.
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/v1/workspaces")" = 401
           # A seeded person signs in and gets data. The seed's output holds the agent secret,
-          # so it stays out of the log. The cookie is Secure and this is plain HTTP, so it is
+          # so it stays out of the log, in a file the restore drill reads the key from. The cookie is Secure and this is plain HTTP, so it is
           # sent back as an explicit header rather than through a cookie jar. The seed runs in
           # the migrate service: it has the owner's URL, the app does not (#44).
-          docker compose run --rm migrate node src/seed.ts --force > /dev/null
+          (umask 077; docker compose run --rm migrate node src/seed.ts --force > "$RUNNER_TEMP/seed.txt")
           sid=$(curl --fail --silent --show-error --output /dev/null --dump-header - \
             -H 'Content-Type: application/json' \
             --data '{"email":"owner@example.com","password":"16bit-dev-password"}' \
@@ -351,10 +351,11 @@ jobs:
           test "$(docker exec drill-db psql -U sixteenbit -d sixteenbit -tAc "$counts")" = "$source_counts"
 
           # Served from the copy, as its own API role: ready (the image's HEALTHCHECK on /health),
-          # and a seeded person signs in and sees their workspace.
+          # a seeded person signs in and sees their workspace, and the agent key made before the
+          # dump answers on /mcp.
           docker run --detach --name drill-app --network 16bit_default -p 127.0.0.1:8081:3000 \
             -e DATABASE_URL="postgres://sixteenbit_api:$api_pw@drill-db:5432/sixteenbit" \
-            -e ALLOW_DEV_PASSWORD=1 16bit:local
+            -e MCP_ALLOWED_HOSTS=127.0.0.1:8081 -e ALLOW_DEV_PASSWORD=1 16bit:local
           health() { docker inspect --format '{{.State.Health.Status}}' drill-app; }
           for _ in $(seq 45); do test "$(health)" = healthy && break; sleep 2; done
           test "$(health)" = healthy
@@ -366,6 +367,16 @@ jobs:
             "$base/v1/auth/login" | sed -n 's/^[Ss]et-[Cc]ookie: sid=\([^;]*\).*/\1/p')
           test -n "$sid"
           curl --fail --silent --show-error -H "Cookie: sid=$sid" "$base/v1/workspaces" | grep -q 'Pixel Works'
+          key=$(grep -m1 '^16b_' "$RUNNER_TEMP/seed.txt")
+          echo "::add-mask::$key"
+          mcp() {
+            curl --silent --output /dev/null --write-out '%{http_code}' -X POST "$base/mcp" \
+              -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
+              -H 'Accept: application/json, text/event-stream' \
+              --data '{"jsonrpc":"2.0","id":1,"method":"initialize","params":{"protocolVersion":"2025-06-18","capabilities":{},"clientInfo":{"name":"ci","version":"0"}}}'
+          }
+          test "$(mcp "$key")" = 200
+          test "$(mcp 16b_nope)" = 401
 
       # The team stack (D89): the `team` target, the image above plus the Postgres client. Built
       # here from the PR's own tree; `pnpm team:up` builds only from origin/main.

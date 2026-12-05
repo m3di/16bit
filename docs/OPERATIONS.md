@@ -65,6 +65,7 @@ The API reads its configuration from the environment only. `.env.example` docume
 |---|---|---|
 | `DATABASE_URL` | yes | The API's login role (see above). |
 | `MIGRATION_DATABASE_URL` | migration job only | The owner. Never set it on the app. |
+| `NODE_ENV` | no | The image sets `production`: the seeds refuse to run without `--force`, and the seeds' public password is refused at sign-in. Leave it. |
 | `PORT`, `HOST` | no | Where the API listens. The image sets `3000` and `0.0.0.0`. |
 | `DATABASE_POOL_MAX` | no | Connections per instance, default 10. |
 | `TRUSTED_PROXIES` | behind a proxy | Comma-separated addresses or CIDRs of the load balancers and gateways. From these peers `X-Forwarded-For` is believed. `0.0.0.0/0` and `::/0` are refused. |
@@ -103,11 +104,11 @@ The image's Docker `HEALTHCHECK` calls `/health` every 5 seconds (3 seconds time
 
 ### Request logs
 
-Each instance writes one JSON line per request on stdout, at `LOG_LEVEL`: `method`, `route` (the route pattern, not the URL), `status`, `durationMs` and `principalId`. Never URLs, bodies, headers, cookies, keys or emails. Probes and metrics scrapes log at `debug`, so they stay out of the default output. Collect stdout with whatever your platform uses; the API writes no log files.
+Each instance writes one JSON line per request on stdout, at `LOG_LEVEL`: `method`, `route` (the route pattern, not the URL), `status`, `durationMs` and `principalId` (the workspace principal; for a signed-in person outside a workspace route, `null` with `accountId`; `null` when anonymous). Never URLs, bodies, headers, cookies, keys or emails. Probes and metrics scrapes log at `debug`, so they stay out of the default output. Collect stdout with whatever your platform uses; the API writes no log files.
 
 ### Metrics
 
-`GET /metrics` answers the instance's own metrics in the Prometheus text format: requests by route and status, request durations, MCP tool calls by tool, feed sockets, pool use, and process memory. Webhook deliveries join them with #410. Each instance counts only itself, so scrape every instance directly, not through the load balancer.
+`GET /metrics` answers the instance's own metrics in the Prometheus text format: requests by route and status, request durations, MCP tool calls by tool, feed sockets, pool use, and process memory. Each instance counts only itself, so scrape every instance directly, not through the load balancer.
 
 The metrics show route patterns and traffic, so they are not for the public:
 
@@ -133,6 +134,7 @@ pg_dump --format=custom --dbname="$MIGRATION_DATABASE_URL" --file="16bit-$(date 
 
 - Use a `pg_dump` of the server's major version or newer, from the `postgres:18` image if the host has none.
 - It reads one consistent snapshot and doesn't block reads or writes. It does add load: run it off-peak, or against a replica.
+- Don't run it while the migration job runs: the dump holds locks on every table until it ends, and a migration's schema changes wait behind them (and every request then waits behind the migration). Take the pre-deploy dump first, then migrate.
 - Run it at least daily, and before every deploy that carries a migration.
 - A dump holds password hashes, session and key hashes, and every hub's data: encrypt it, restrict who can read it, and copy it off the database's host. Keep several generations (for example 7 daily and 4 weekly), and delete old ones on purpose.
 - Watch that it ran: alert when the newest dump is older than the schedule allows, or when one is much smaller than the one before.
@@ -192,11 +194,11 @@ A backup you haven't restored is a guess. Run a drill on a schedule (monthly, an
 4. The app starts against it, `/health/ready` answers 200, a person signs in and sees their hubs, and an agent key from before the dump answers on `/mcp`.
 5. Throw the database away, and write down how long the restore took: that is your recovery time.
 
-CI runs this drill on every pull request (the "Restore drill" step of the container image job): it seeds the compose stack, dumps it, restores it into a second Postgres that has none of our roles, migrates, compares counts, and serves from the copy.
+CI runs this drill on every pull request (the "Restore drill" step of the container image job): it seeds the compose stack, dumps it, restores it into a second Postgres that has none of our roles, migrates, compares counts, and serves from the copy: ready, a seeded person signs in, and the seed's agent key answers on `/mcp`.
 
 ## Hub export
 
-A hub admin can export one hub whole as streamed NDJSON (D110): `GET /v1/workspaces/:workspaceId/hubs/:hubId/export`. It lands with the export pull request (#411). It is the way to take a hub's data elsewhere, not a backup: there is no import in M7, so restoring is the database backup's job.
+A hub admin can export one hub whole as streamed NDJSON (D110): `GET /v1/workspaces/:workspaceId/hubs/:hubId/export`. It is the way to take a hub's data elsewhere, not a backup: there is no import in M7, so restoring is the database backup's job.
 
 **In it**, as the exporting hub admin sees the hub, at one `seq`:
 
@@ -207,6 +209,8 @@ A hub admin can export one hub whole as streamed NDJSON (D110): `GET /v1/workspa
 - every live item's revisions, with their causes;
 - comments, deleted ones as tombstones, with reactions;
 - the name and kind of every person and agent named in the file;
-- an `end` line with counts. A file without it was cut short.
+- an `end` line with counts. A file without it was cut short: the stream stops on an error after the first byte, or when the client stops reading for 60 seconds.
 
-**Not in it:** other hubs, deleted items and their history, grants and members, accounts, passwords, sessions, agent keys, invites, the access log, webhooks and their secrets.
+It streams in bounded pages from one read-only snapshot, so a large hub doesn't hold the instance's memory, but it keeps a database connection for as long as the download lasts. Proxies in front must not buffer the whole response or cut long downloads short.
+
+**Not in it:** other hubs, deleted items and their history (revisions and comments are the live items' only), grants and members, accounts, passwords, sessions, agent keys, invites, the access log, webhooks and their secrets.
