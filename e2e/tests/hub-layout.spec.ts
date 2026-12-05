@@ -146,6 +146,36 @@ for (const [name, viewport] of [
   })
 }
 
+test('narrowed to a sheet after its row was scrolled out of the table, the panel closes back onto that row (issue 314)', async ({
+  page,
+}) => {
+  await page.setViewportSize(DESKTOP)
+  await open(page, BUGS, 'Bugs')
+  const table = page.getByRole('table', { name: 'Items in Bugs' })
+  const first = table.locator('tbody tr[data-index="0"] [data-item-link]')
+  const href = await first.getAttribute('href')
+  const name = (await first.textContent())?.trim() ?? ''
+  await first.click()
+  const panel = page.locator('[data-item-panel]')
+  await expect(panel.locator('h2')).toBeFocused()
+  // Scroll the table far down beside the pane, so the selected row is no longer rendered.
+  const rendered = page.locator(`[data-virtual] [data-item-link][href="${href ?? ''}"]`)
+  await page.locator('[data-virtual]').evaluate((box) => {
+    box.scrollTop = box.scrollHeight / 2
+  })
+  await expect(table.locator('tbody tr[data-index="150"]')).toBeVisible()
+  await expect(rendered).toHaveCount(0)
+
+  await page.setViewportSize(PHONE)
+  await expect(panel).toHaveAttribute('data-sheet', '')
+  await expect(panel.locator('h2')).toBeFocused()
+  await page.keyboard.press('Escape')
+  await expect(panel).toHaveCount(0)
+  const link = table.getByRole('link', { name }).and(rendered)
+  await expect(link).toBeFocused()
+  await expect(link).toBeInViewport()
+})
+
 test('between md and lg the item panel is the same sheet, over the top bar and the sidebar', async ({
   page,
 }) => {
