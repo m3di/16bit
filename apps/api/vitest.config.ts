@@ -11,6 +11,7 @@ export const BUDGET_TESTS = [
   'src/aggregate-budget.test.ts',
   'src/search-budget.test.ts',
   'src/batch-budget.test.ts',
+  'src/hub-export-budget.test.ts',
 ]
 
 export default defineProject({

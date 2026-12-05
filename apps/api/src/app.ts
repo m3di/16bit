@@ -152,6 +152,7 @@ import {
   registerObservability,
   type LogLevel,
 } from './observability.ts'
+import { registerHubExportRoutes } from './hub-export.ts'
 import { registerHubTemplateRoutes } from './hub-templates.ts'
 import { registerViewRoutes } from './views.ts'
 import { isAppRoute, registerWeb, sendAppShell } from './web.ts'
@@ -208,6 +209,8 @@ export interface AppOptions {
   viewDataDeadlineMs?: number
   /** Items per view-data response. Defaults to `MAX_VIEW_DATA_ITEMS`; lowered in tests. */
   viewDataMaxItems?: number
+  /** How long a hub export waits for its reader to drain. Defaults to `EXPORT_STALL_MS`; lowered in tests. */
+  exportStallMs?: number
   /** The MCP server at `POST /mcp` (D87, mcp.ts). Without it the route answers 404. */
   mcp?: McpOptions
   /**
@@ -990,6 +993,9 @@ export function buildApp(options: AppOptions): FastifyInstance {
 
           // Hub templates (D71, hub-templates.ts).
           registerHubTemplateRoutes(ws, db)
+
+          // Full hub export (D110, hub-export.ts).
+          registerHubExportRoutes(ws, db, options.exportStallMs)
 
           wsDone()
         },
