@@ -2,10 +2,11 @@ import { createHash } from 'node:crypto'
 import { sql, type Kysely } from 'kysely'
 import type { Database } from '../db/database.ts'
 
-// Fixed-window attempt counters in Postgres (D107, migration 0022), so every API instance
-// shares one budget: N instances don't multiply it by N. `rate_limit_hit()` counts the hit,
-// answers the seconds to wait, and sweeps expired buckets as it goes. Keys are stored as
-// their hex SHA-256, never as emails, addresses or logins.
+// Fixed-window attempt counters in Postgres (D107, migrations 0022 and 0025), so every API
+// instance shares one budget: N instances don't multiply it by N. `rate_limit_hit()` counts the
+// hit, answers the seconds to wait, then sweeps expired buckets no one else holds, so it never
+// waits while holding a lock and can't deadlock (BLD-73). Keys are stored as their hex SHA-256,
+// never as emails, addresses or logins.
 
 export interface RateLimitPolicy {
   /** Attempts allowed per key in one window. */
@@ -15,9 +16,6 @@ export interface RateLimitPolicy {
 
 /** Limit names: the bucket table's `scope` check. */
 const SCOPE = /^[a-z][a-z_]{0,31}$/
-
-/** Postgres's deadlock SQLSTATE: the victim's transaction is rolled back, so nothing counted. */
-const DEADLOCK = '40P01'
 
 export class RateLimiter {
   private readonly db: Kysely<Database>
@@ -35,20 +33,10 @@ export class RateLimiter {
   /** Counts one attempt. Resolves to the seconds to wait if the key is over its limit, else 0. */
   async hit(key: string): Promise<number> {
     const keyHash = rateLimitKeyHash(key)
-    const run = async () => {
-      const { rows } = await sql<{ wait: number }>`
-        SELECT rate_limit_hit(${this.scope}, ${keyHash}, ${this.policy.max},
-                              ${this.policy.windowSeconds}) AS wait`.execute(this.db)
-      return rows[0]?.wait ?? 0
-    }
-    try {
-      return await run()
-    } catch (error) {
-      // Two calls can deadlock when each one's sweep deletes the other's expired bucket before
-      // its own upsert reaches it. Postgres aborts one, which counted nothing: count it again.
-      if ((error as { code?: unknown }).code !== DEADLOCK) throw error
-      return run()
-    }
+    const { rows } = await sql<{ wait: number }>`
+      SELECT rate_limit_hit(${this.scope}, ${keyHash}, ${this.policy.max},
+                            ${this.policy.windowSeconds}) AS wait`.execute(this.db)
+    return rows[0]?.wait ?? 0
   }
 }
 

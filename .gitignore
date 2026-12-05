@@ -20,3 +20,6 @@ e2e/.auth/
 backups/
 # A pnpm store left in a checkout by an earlier containerised install.
 .pnpm-store/
+# The load test's agent secrets and session cookies, and its results (e2e/load/run.sh).
+e2e/load/.state/
+e2e/load/results/
