@@ -110,12 +110,16 @@ async function startWebhookApi(tls: Tls): Promise<{ api: WebhookApi; child: Chil
       MIGRATION_DATABASE_URL: '',
       WEB_ROOT: '',
       SIGN_IN_LIMIT_PER_IP: '10000',
+      // A worker's few tests need few connections; the suite's own API keeps the default.
+      DATABASE_POOL_MAX: '4',
     },
     stdio: ['ignore', 'pipe', 'pipe'],
   })
   let output = ''
   const port = await new Promise<number>((resolve, reject) => {
     const timer = setTimeout(() => {
+      // Never leave a half-started API behind.
+      child.kill('SIGKILL')
       reject(new Error(`The webhook API did not start in 60 s:\n${output}`))
     }, 60_000)
     const read = (chunk: Buffer) => {
@@ -137,6 +141,23 @@ async function startWebhookApi(tls: Tls): Promise<{ api: WebhookApi; child: Chil
   child.stdout.resume()
   child.stderr.resume()
   return { api: { port, url: `http://127.0.0.1:${String(port)}` }, child }
+}
+
+/**
+ * Stops the API: SIGTERM, then SIGKILL if it hasn't exited in 10 s (its shutdown drains first).
+ * One that already exited, such as after a crash, is not waited for.
+ */
+async function stopApi(child: ChildProcess): Promise<void> {
+  if (child.exitCode !== null || child.signalCode !== null) return
+  const exited = new Promise<void>((resolve) =>
+    child.once('exit', () => {
+      resolve()
+    }),
+  )
+  child.kill('SIGTERM')
+  const timer = setTimeout(() => child.kill('SIGKILL'), 10_000)
+  await exited
+  clearTimeout(timer)
 }
 
 /** One request a receiver got. Header names are lowercase. */
@@ -313,9 +334,7 @@ export const it = test.extend<{ hooks: Hooks }, { webhookApi: WebhookApi; tls: T
       try {
         await use(api)
       } finally {
-        const exited = new Promise((resolve) => child.once('exit', resolve))
-        child.kill('SIGTERM')
-        await exited
+        await stopApi(child)
       }
     },
     { scope: 'worker', timeout: 90_000 },
@@ -380,19 +399,23 @@ export const it = test.extend<{ hooks: Hooks }, { webhookApi: WebhookApi; tls: T
     }
     await use(hooks)
 
-    // Webhooks a test leaves behind would keep trying their closed receivers.
-    const owner = clients.get(sid('owner'))
+    // Webhooks a test leaves behind would keep trying their closed receivers. The creator may
+    // have lost hub admin (a webhook then reads as missing to them), so the owner, hub admin of
+    // every hub a spec makes, tries next; only the owner's 404 means it is gone.
+    const owner = clients.get(sid('owner')) as Client
     for (const { client, id } of made) {
-      for (const c of [client, owner]) {
-        if (!c) continue
+      const tries = client === owner ? [owner] : [client, owner]
+      let deleted = false
+      for (const c of tries) {
         const res = await c.get(`/webhooks/${id}`)
-        if (res.status() === 404) break
         if (res.status() !== 200) continue
         const { version } = webhookSchema.parse(await res.json())
         const del = await c.delete(`/webhooks/${id}?version=${String(version)}`)
         expect([204, 404]).toContain(del.status())
+        deleted = true
         break
       }
+      if (!deleted) await expectStatus(await owner.get(`/webhooks/${id}`), 404)
     }
     await Promise.all(pages.map((p) => p.close()))
     await Promise.all(gateways.map((g) => g.close()))
