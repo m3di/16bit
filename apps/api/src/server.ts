@@ -1,6 +1,7 @@
+import type { BlockList } from 'node:net'
 import { buildApp } from './app.ts'
 import { signInLimitsFromEnv, signInLimitsWarning, type SignInLimits } from './auth/rate-limit.ts'
-import { createDb } from './db/database.ts'
+import { createDb, databasePoolMaxFromEnv } from './db/database.ts'
 import { unsafeRoleReason } from './db/scope.ts'
 import { devPasswordRefused } from './dev-accounts.ts'
 import { mcpAllowedHostsFromEnv } from './mcp.ts'
@@ -10,7 +11,11 @@ import {
   shutdownDrainMsFromEnv,
   type LogLevel,
 } from './observability.ts'
-import { trustedHeaderFromEnv, type TrustedHeaderOptions } from './auth/trusted-header.ts'
+import {
+  trustedHeaderFromEnv,
+  trustedProxiesFromEnv,
+  type TrustedHeaderOptions,
+} from './auth/trusted-header.ts'
 import { webhookSecretKeyFromEnv } from './webhooks/secret.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
@@ -25,8 +30,16 @@ if (!databaseUrl) {
 }
 
 // DATABASE_URL is the API's role, under row-level security (#44). The API has no other
-// connection: the owner's MIGRATION_DATABASE_URL is for migrations and seeds only.
-const db = createDb(databaseUrl)
+// connection: the owner's MIGRATION_DATABASE_URL is for migrations and seeds only. Its pool
+// holds DATABASE_POOL_MAX connections per instance (D107, default 10).
+let poolMax: number
+try {
+  poolMax = databasePoolMaxFromEnv(process.env)
+} catch (error) {
+  console.error(`api: ${(error as Error).message}`)
+  process.exit(1)
+}
+const db = createDb(databaseUrl, { poolMax })
 // Secure cookies unless explicitly turned off for plain-HTTP local development.
 const secureCookies = process.env['COOKIE_SECURE'] !== 'false'
 const refuseDevPassword = devPasswordRefused(process.env)
@@ -46,11 +59,15 @@ const limitsWarning = signInLimitsWarning(process.env, signInLimits)
 if (limitsWarning) console.warn(`api: ${limitsWarning}`)
 // Trusted-header sign-in behind a login gateway (D72): off unless TRUSTED_HEADER and
 // TRUSTED_PROXIES are both set. A malformed setting stops the server.
+// TRUSTED_PROXIES alone is also the load balancers whose X-Forwarded-For is believed (D107).
 let trustedHeader: TrustedHeaderOptions | null
+let trustedProxies: BlockList | null
 try {
   const trusted = trustedHeaderFromEnv(process.env)
   trustedHeader = trusted.options
   if (trusted.message) console.warn(`api: ${trusted.message}`)
+  trustedProxies = trustedProxiesFromEnv(process.env)
+  if (trustedProxies) console.log('api: X-Forwarded-For is believed from TRUSTED_PROXIES.')
 } catch (error) {
   console.error(`api: ${(error as Error).message}`)
   process.exit(1)
@@ -88,6 +105,7 @@ const app = buildApp({
   // `Host` values `/mcp` answers (D87); the API's loopback addresses on its port by default.
   mcp: { allowedHosts: mcpAllowedHostsFromEnv(process.env, port) },
   ...(trustedHeader && { trustedHeader }),
+  ...(trustedProxies && { trustedProxies }),
   log: { level: logLevel },
   // Unset: /metrics is open, and the operator keeps it off the public proxy.
   metricsToken: metricsTokenFromEnv(process.env),
