@@ -1374,6 +1374,17 @@ describe('the removal cap (#134)', () => {
     expect(await holdingTodo()).toBe(MAX_REMOVAL_ITEMS + 1)
   }, 60_000)
 
+  it('answers a stale version on delete with a conflict, not the cap', async () => {
+    await bulkItems(MAX_REMOVAL_ITEMS + 1)
+    const res = await person('ha', 'DELETE', '/attributes/notes?version=3')
+    expect(res.statusCode).toBe(409)
+    expect(attributeConflictErrorSchema.parse(res.json()).current).toMatchObject({
+      id: 'notes',
+      version: 0,
+    })
+    expect(await attributeRow('notes')).toBeDefined()
+  }, 60_000)
+
   it('strips exactly the cap, taking the revision numbers in one step (migration 0023)', async () => {
     await bulkItems(MAX_REMOVAL_ITEMS - 2)
     const before = await db

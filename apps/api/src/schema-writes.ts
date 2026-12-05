@@ -1070,6 +1070,16 @@ export async function deleteAttribute(
   const hubId = await hubOfAttribute(trx, workspaceId, attributeId)
   await requireManage(trx, workspaceId, me, hubId, 'Attribute')
   await notifyHub(trx, workspaceId, hubId)
+  // A stale version is a 409 conflict before the count, as on PATCH, so a client never gets
+  // `removal_too_large` for a removal it would have to redo anyway. The locked row checks again.
+  const seen = await trx
+    .selectFrom('attribute')
+    .selectAll()
+    .where('workspace_id', '=', workspaceId)
+    .where('id', '=', attributeId)
+    .executeTakeFirst()
+  if (!seen) throw notFound('Attribute')
+  if (seen.version !== query.version) throw schemaConflict('attribute', toAttribute(seen))
   const holds = sql<boolean>`${sql.ref('values')} ? ${attributeId}::text`
   await refuseTooLarge(trx, workspaceId, hubId, holds)
   await lockHubSchema(trx, workspaceId, hubId, 'exclusive')

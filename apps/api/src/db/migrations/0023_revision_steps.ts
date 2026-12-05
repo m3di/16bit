@@ -11,6 +11,8 @@ import { sql, type Kysely } from 'kysely'
 // already push it one step per UPDATE, as often as they like, so it adds nothing they couldn't
 // do before. The workspace_update policy is unchanged (0020: `rls_hubs(2)`).
 //
+// The 10,000 is MAX_REMOVAL_ITEMS in core: raising that cap needs a new migration raising this.
+//
 // Down restores 0020's function exactly, whitespace included.
 
 const WORKSPACE_GUARD_0023 = sql`

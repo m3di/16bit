@@ -394,6 +394,10 @@ export type ConfirmRequiredError = z.infer<typeof confirmRequiredErrorSchema>
  * The most items one option or attribute removal may strip (#134). A removal holds the hub's
  * schema lock exclusive (D55) while it rewrites each item and appends its revision, so item
  * writes in the hub wait for it; the cap bounds that wait. D75's hubs hold a few thousand items.
+ *
+ * Migration 0023 repeats this number: `workspace_guard` lets a hub admin take at most 10,000
+ * revision numbers in one UPDATE. Raising it needs a new migration that raises the guard's bound
+ * too, or every removal past the old bound fails in the database.
  */
 export const MAX_REMOVAL_ITEMS = 10_000
 
