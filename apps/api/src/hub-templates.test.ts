@@ -6,12 +6,16 @@ import {
   hubTemplateBytes,
   MAX_HUB_TEMPLATE_BYTES,
   MAX_TEMPLATE_FOLDERS,
+  MAX_VIEW_BYTES,
+  parseViewTree,
   viewSchema,
+  viewTreeBytes,
+  type BlockInput,
   type HubTemplate,
   type ViewTreeInput,
 } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
-import type { Kysely } from 'kysely'
+import { sql, type Kysely, type KyselyPlugin } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
 import { createSession, DEFAULT_SESSION_POLICY, SESSION_COOKIE } from './auth/session.ts'
@@ -19,7 +23,7 @@ import { createDb, migrateToLatest, type Database } from './db/database.ts'
 import { createTestDatabase } from './db/test-database.ts'
 import { sessionCookie } from './db/test-session.ts'
 import { DEV_OWNER } from './dev-accounts.ts'
-import { IMPORT_BODY_LIMIT } from './hub-templates.ts'
+import { IMPORT_BODY_LIMIT, viewBytesAtLeast } from './hub-templates.ts'
 import { applyProjectSeed, PARCEL_HUB, seedProjectWorkspace } from './project-seed.ts'
 
 // Hub template export and import (D71, #211) against a real Postgres, through the API's role
@@ -280,6 +284,63 @@ const homeTree: ViewTreeInput = {
   },
 }
 
+/** `tree` as it is stored and exported: parsed, defaults filled in. */
+function stored(tree: ViewTreeInput) {
+  const parsed = parseViewTree(tree)
+  if (!parsed.ok) throw new Error(JSON.stringify(parsed.errors))
+  return parsed.tree
+}
+
+/** Compact JSON bytes, as export sends a tree. */
+const compactBytes = (tree: ViewTreeInput) => Buffer.byteLength(JSON.stringify(stored(tree)))
+/** Bytes as Postgres prints `jsonb`, which `MAX_VIEW_BYTES` counts. */
+const jsonbBytes = (tree: ViewTreeInput) => viewTreeBytes(stored(tree))
+
+/**
+ * A page of `children`, then `pads` text blocks whose text makes `bytes` of the stored tree
+ * exactly `target`. Many small blocks, so Postgres's separators add a lot to the size.
+ */
+function sizedTree(
+  children: BlockInput[],
+  pads: number,
+  target: number,
+  bytes: (tree: ViewTreeInput) => number,
+): ViewTreeInput {
+  const tree = (chars: number): ViewTreeInput => ({
+    schemaVersion: 1,
+    root: {
+      id: 'page',
+      type: 'page',
+      config: {},
+      children: [
+        ...children,
+        ...Array.from({ length: pads }, (_, i) => ({
+          id: `pad${String(i)}`,
+          type: 'text' as const,
+          config: { text: 'x'.repeat(Math.floor(chars / pads) + (i < chars % pads ? 1 : 0)) },
+        })),
+      ],
+    },
+  })
+  // One character per block is the least a text block holds; bytes grow one per character.
+  const chars = target - (bytes(tree(pads)) - pads)
+  expect(chars).toBeGreaterThanOrEqual(pads)
+  const result = tree(chars)
+  expect(bytes(result)).toBe(target)
+  return result
+}
+
+/** Folders v0 to v`n - 1` under h1, each with a view of `bytes` compact JSON bytes. */
+async function bigViews(n: number, bytes: number): Promise<void> {
+  const tree = sizedTree([], 190, bytes, compactBytes)
+  expect(jsonbBytes(tree)).toBeLessThanOrEqual(MAX_VIEW_BYTES)
+  for (let i = 0; i < n; i++) {
+    const id = `v${String(i)}`
+    await ok('own', 'POST', '/hubs/h1/folders', { id, parentId: 'h1', name: id, color: 'blue' })
+    await ok('own', 'PUT', `/folders/${id}/view`, { version: 0, tree })
+  }
+}
+
 const exportOf = async (who: string, hubId: string): Promise<HubTemplate> => {
   const res = await ok(who, 'GET', `/hubs/${hubId}/template`)
   return hubTemplateSchema.parse(res.json())
@@ -471,7 +532,123 @@ describe('export', () => {
     expect(res.statusCode).toBe(422)
     expect(res.json()).toMatchObject({ errors: [{ path: 'folders' }] })
   })
+
+  it('refuses a hub whose views are over 1 MiB before reading them into the API', async () => {
+    // Nine views of 120 KiB: over 1 MiB together, though each is within its own cap.
+    await bigViews(9, 120 * 1024)
+    let read = 0
+    const spy: KyselyPlugin = {
+      transformQuery: (args) => args.node,
+      transformResult: (args) => {
+        read += Buffer.byteLength(JSON.stringify(args.result.rows))
+        return Promise.resolve(args.result)
+      },
+    }
+    const spied = buildApp({ db: appDb.withPlugin(spy) })
+    try {
+      const res = await spied.inject({
+        method: 'GET',
+        url: `/v1/workspaces/${WS}/hubs/h1/template`,
+        headers: headers.get('vw'),
+      })
+      expect(res.statusCode).toBe(422)
+      const body = res.json<{ error: string; errors: unknown[] }>()
+      expect(body.error).toBe('invalid_template')
+      expect(body.errors).toEqual([{ path: '', message: 'A template is at most 1 MiB' }])
+    } finally {
+      await spied.close()
+    }
+    // The session, the hub, its folders and attributes, and one sum: no view tree.
+    expect(read).toBeLessThan(64 * 1024)
+  })
+
+  it('exports a hub just under 1 MiB, though Postgres prints its views over 1 MiB', async () => {
+    await bigViews(8, 120 * 1024)
+    const sized = (target: number) => sizedTree([], 190, target, compactBytes)
+    await ok('own', 'POST', '/hubs/h1/folders', {
+      id: 'last',
+      parentId: 'h1',
+      name: 'last',
+      color: 'blue',
+    })
+    // Measured once, then sized so the whole template is 16 bytes under the cap.
+    const first = 40 * 1024
+    const put = await ok('own', 'PUT', '/folders/last/view', { version: 0, tree: sized(first) })
+    const measured = Buffer.byteLength((await ok('own', 'GET', '/hubs/h1/template')).body)
+    const tree = sized(first + MAX_HUB_TEMPLATE_BYTES - 16 - measured)
+    const { version } = viewSchema.parse(put.json())
+    await ok('own', 'PUT', '/folders/last/view', { version, tree })
+
+    const res = await ok('vw', 'GET', '/hubs/h1/template')
+    expect(Buffer.byteLength(res.body)).toBe(MAX_HUB_TEMPLATE_BYTES - 16)
+    const { views } = hubTemplateSchema.parse(res.json())
+    // A sum of the trees as Postgres prints them would have refused this hub.
+    const printed = views.reduce((sum, v) => sum + viewTreeBytes(v.tree), 0)
+    expect(printed).toBeGreaterThan(MAX_HUB_TEMPLATE_BYTES)
+    const sent = views.reduce((sum, v) => sum + Buffer.byteLength(JSON.stringify(v.tree)), 0)
+    // Exact here but for numbers, each counted as 1 byte: no string holds `": ` or `, `.
+    const excess = views.reduce((sum, v) => sum + numberExcess(v.tree), 0)
+    expect(await viewBytesAtLeast(db, WS, 'h1')).toBe(sent - excess)
+  })
+
+  it('exports a hub whose views hold numbers Postgres prints long, over 1 MiB as printed', async () => {
+    // 1e300 is 6 bytes in JavaScript (1e+300) and 301 digits as Postgres prints it. 17 tables
+    // of 20 conditions keep each view under the 128 KiB `view_tree_size` CHECK, which counts
+    // the long form.
+    const tree: ViewTreeInput = {
+      schemaVersion: 1,
+      root: {
+        id: 'page',
+        type: 'page',
+        config: {},
+        children: Array.from({ length: 17 }, (_, i) => ({
+          id: `big${String(i)}`,
+          type: 'table' as const,
+          config: {
+            binding: {
+              folderId: 'tasks',
+              where: {
+                or: Array.from({ length: 20 }, () => ({
+                  attribute: 'points',
+                  op: 'eq' as const,
+                  value: 1e300,
+                })),
+              },
+            },
+          },
+        })),
+      },
+    }
+    for (let i = 0; i < 10; i++) {
+      const id = `n${String(i)}`
+      await ok('own', 'POST', '/hubs/h1/folders', { id, parentId: 'h1', name: id, color: 'blue' })
+      await ok('own', 'PUT', `/folders/${id}/view`, { version: 0, tree })
+    }
+    const { printed } = await db
+      .selectFrom('view')
+      .select(sql<string>`sum(octet_length(tree::text))`.as('printed'))
+      .where('workspace_id', '=', WS)
+      .where('hub_id', '=', 'h1')
+      .executeTakeFirstOrThrow()
+    expect(Number(printed)).toBeGreaterThan(MAX_HUB_TEMPLATE_BYTES)
+
+    const res = await ok('vw', 'GET', '/hubs/h1/template')
+    expect(Buffer.byteLength(res.body)).toBeLessThan(MAX_HUB_TEMPLATE_BYTES / 4)
+    const { views } = hubTemplateSchema.parse(res.json())
+    const big = views.filter((v) => v.folderId.startsWith('n'))
+    expect(big).toHaveLength(10)
+    expect(JSON.stringify(big[0]?.tree)).toContain('1e+300')
+    const sent = views.reduce((sum, v) => sum + Buffer.byteLength(JSON.stringify(v.tree)), 0)
+    expect(await viewBytesAtLeast(db, WS, 'h1')).toBeLessThanOrEqual(sent)
+  })
 })
+
+/** Bytes JavaScript writes for the numbers in `value`, beyond 1 byte each. */
+function numberExcess(value: unknown): number {
+  if (typeof value === 'number') return JSON.stringify(value).length - 1
+  if (value === null || typeof value !== 'object') return 0
+  return Object.values(value).reduce((sum: number, v) => sum + numberExcess(v), 0)
+}
 
 describe('import', () => {
   beforeEach(async () => {
@@ -690,6 +867,40 @@ describe('import', () => {
       template: { pad: 'x'.repeat(IMPORT_BODY_LIMIT) },
     })
     expect(huge.statusCode).toBe(413)
+  })
+
+  it('refuses a view the new, longer IDs push over 128 KiB, naming it, and writes nothing', async () => {
+    const source = await exportOf('own', 'h1')
+    // Each table names a folder and two attributes, which grow from a few characters to 36.
+    const tables: BlockInput[] = Array.from({ length: 20 }, (_, i) => ({
+      id: `table${String(i)}`,
+      type: 'table',
+      config: {
+        binding: {
+          folderId: 'tasks',
+          where: { attribute: 'stage', op: 'in', value: ['todo'] },
+          sort: [{ attribute: 'points', direction: 'desc' }],
+        },
+      },
+    }))
+    const tree = sizedTree(tables, 30, MAX_VIEW_BYTES - 200, jsonbBytes)
+    const index = source.views.findIndex((v) => v.folderId === 'tasks')
+    const views = source.views.map((v, i) => (i === index ? { ...v, tree: stored(tree) } : v))
+    const res = await as('own', 'POST', '/hubs/import', {
+      template: { ...source, views },
+      idPrefix: 'NEW',
+    })
+    expect(res.statusCode).toBe(422)
+    expect(res.json()).toMatchObject({
+      error: 'invalid_template',
+      errors: [
+        {
+          path: `views.${String(index)}.tree`,
+          message: "With the new hub's IDs this view is over 128 KiB",
+        },
+      ],
+    })
+    expect(await hubCount()).toBe(1)
   })
 
   it('refuses unknown body fields with 400', async () => {
