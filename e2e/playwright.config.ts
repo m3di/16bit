@@ -41,6 +41,13 @@ const externalBuiltUrl = process.env['E2E_BUDGETS_BASE_URL'] ?? externalBaseUrl
 export const E2E_SIGN_IN_LIMIT_PER_IP = '10000'
 /** The projects that run on the production build; the `built` server below is only for them. */
 const BUILT_PROJECTS = ['budgets', 'production']
+/**
+ * CI runs the `chromium` specs in three shards and the production and budgets specs in a job of
+ * their own, on another runner (M7-07). That job sets this, so the budgets wait only for the
+ * production specs and need not pull in `chromium` to be idle. Unset, a run keeps the budgets
+ * after every other spec.
+ */
+const BUILT_ALONE = !!process.env['E2E_BUILT_ALONE']
 
 /**
  * Whether a `playwright test` run with these arguments includes a project on the production
@@ -98,7 +105,8 @@ export default defineConfig({
   forbidOnly: ci,
   // A flaky test is a bug: fix it or open an issue. Never retry it into passing.
   retries: 0,
-  reporter: ci ? [['list'], ['html', { open: 'never' }]] : 'list',
+  // In CI each job writes a blob, and the `End-to-end` job merges them into one HTML report.
+  reporter: ci ? [['list'], ['blob']] : 'list',
   use: {
     baseURL: externalBaseUrl ?? webUrl,
     trace: 'retain-on-failure',
@@ -136,8 +144,9 @@ export default defineConfig({
         // Same host as the dev server, so the signed-in session cookie applies here too.
         baseURL: externalBuiltUrl ?? builtUrl,
       },
-      // After the production specs too, which use the same build next to them.
-      dependencies: ['chromium', 'production'],
+      // After the production specs too, which use the same build next to them. Alone on its own
+      // runner (BUILT_ALONE), only after those.
+      dependencies: BUILT_ALONE ? ['production'] : ['chromium', 'production'],
       workers: 1,
     },
   ],

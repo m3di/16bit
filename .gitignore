@@ -13,6 +13,7 @@ coverage/
 .DS_Store
 playwright-report/
 test-results/
+blob-report/
 .claude/settings.local.json
 e2e/.auth/
 # Team stack backups (key hashes, sessions) and the issues team:seed fetched (D89).
