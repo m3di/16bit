@@ -133,7 +133,7 @@ pg_dump --format=custom --dbname="$MIGRATION_DATABASE_URL" --file="16bit-$(date 
 ```
 
 - Use a `pg_dump` of the server's major version or newer, from the `postgres:18` image if the host has none.
-- It reads one consistent snapshot and doesn't block reads or writes. It does add load: run it off-peak, or against a replica.
+- It reads one consistent snapshot and doesn't block reads or writes (it does block schema changes, see below). It does add load: run it off-peak, or against a replica.
 - Don't run it while the migration job runs: the dump holds locks on every table until it ends, and a migration's schema changes wait behind them (and every request then waits behind the migration). Take the pre-deploy dump first, then migrate.
 - Run it at least daily, and before every deploy that carries a migration.
 - A dump holds password hashes, session and key hashes, and every hub's data: encrypt it, restrict who can read it, and copy it off the database's host. Keep several generations (for example 7 daily and 4 weekly), and delete old ones on purpose.

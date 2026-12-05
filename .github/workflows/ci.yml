@@ -303,10 +303,11 @@ jobs:
           curl --fail --silent --show-error -H 'Accept: text/html' "$base/hubs/any" | grep -q '<div id="app">'
           # No anonymous access (D41 retired in #51): the API wants a session or an agent key.
           test "$(curl --silent --output /dev/null --write-out '%{http_code}' "$base/v1/workspaces")" = 401
-          # A seeded person signs in and gets data. The seed's output holds the agent secret,
-          # so it stays out of the log, in a file the restore drill reads the key from. The cookie is Secure and this is plain HTTP, so it is
-          # sent back as an explicit header rather than through a cookie jar. The seed runs in
-          # the migrate service: it has the owner's URL, the app does not (#44).
+          # A seeded person signs in and gets data. The seed's output holds the agent secret, so
+          # it stays out of the log, in a file the restore drill reads the key from. The cookie is
+          # Secure and this is plain HTTP, so it is sent back as an explicit header rather than
+          # through a cookie jar. The seed runs in the migrate service: it has the owner's URL,
+          # the app does not (#44).
           (umask 077; docker compose run --rm migrate node src/seed.ts --force > "$RUNNER_TEMP/seed.txt")
           sid=$(curl --fail --silent --show-error --output /dev/null --dump-header - \
             -H 'Content-Type: application/json' \
@@ -321,6 +322,9 @@ jobs:
       - name: Restore drill
         run: |
           set -eu
+          # The seed's agent key, masked on a line of its own before anything else prints.
+          key=$(grep -m1 '^16b_' "$RUNNER_TEMP/seed.txt")
+          printf '::add-mask::%s\n' "$key"
           owner_pw=$(openssl rand -hex 24)
           api_pw=$(openssl rand -hex 24)
           counts='select (select count(*) from item), (select count(*) from revision), (select count(*) from comment), (select count(*) from account), (select count(*) from agent_key)'
@@ -360,15 +364,13 @@ jobs:
           for _ in $(seq 45); do test "$(health)" = healthy && break; sleep 2; done
           test "$(health)" = healthy
           base=http://127.0.0.1:8081
-          curl --fail --silent --show-error "$base/health/ready"
+          curl --fail --silent --show-error --output /dev/null "$base/health/ready"
           sid=$(curl --fail --silent --show-error --output /dev/null --dump-header - \
             -H 'Content-Type: application/json' \
             --data '{"email":"owner@example.com","password":"16bit-dev-password"}' \
             "$base/v1/auth/login" | sed -n 's/^[Ss]et-[Cc]ookie: sid=\([^;]*\).*/\1/p')
           test -n "$sid"
           curl --fail --silent --show-error -H "Cookie: sid=$sid" "$base/v1/workspaces" | grep -q 'Pixel Works'
-          key=$(grep -m1 '^16b_' "$RUNNER_TEMP/seed.txt")
-          echo "::add-mask::$key"
           mcp() {
             curl --silent --output /dev/null --write-out '%{http_code}' -X POST "$base/mcp" \
               -H "Authorization: Bearer $1" -H 'Content-Type: application/json' \
