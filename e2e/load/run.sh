@@ -99,7 +99,7 @@ echo '::group::Run 3: three instances, one killed mid-run'
 before=$(patches app2)
 started=$SECONDS
 # At most one request in flight per VU (15 agents and 50 people) can die with the instance.
-run_k6 three-instances-kill -e INSTANCES=3 -e KILL=1 -e MAX_TRANSPORT_FAILURES=65 \
+run_k6 three-instances-kill -e INSTANCES=3 -e KILL=1 -e MAX_TRANSPORT_FAILURES=65 -e RECONNECT_MS=5000 \
   -e LOAD_SECONDS="$LOAD_SECONDS" &
 k6=$!
 spread app1 app2 app3 | tee results/spread-three-instances-kill.txt || status=1

@@ -129,6 +129,31 @@ if (missing.length > 0) {
   )
 }
 
+// A folder of its own for the one-shot items agents create (load.js), so the backlog, and with
+// it the views and their budgets, stays at the seeded 2,000 tasks.
+const ONE_SHOT_FOLDER = `${HUB}-load-one-shot`
+if (!(hub['folders'] as { id: string }[]).some((f) => f.id === ONE_SHOT_FOLDER)) {
+  const folder = expectStatus(
+    await call('POST', `${v1}/hubs/${HUB}/folders`, {
+      sid: owner,
+      body: { id: ONE_SHOT_FOLDER, parentId: HUB, name: 'Load one-shot', color: 'slate' },
+    }),
+    201,
+    'one-shot folder',
+  )
+  expectStatus(
+    await call('PUT', `${v1}/folders/${ONE_SHOT_FOLDER}/attributes`, {
+      sid: owner,
+      body: {
+        version: folder['version'] as number,
+        attributes: [{ attributeId: `${HUB}-title` }, { attributeId: `${HUB}-rank` }],
+      },
+    }),
+    200,
+    'one-shot folder attributes',
+  )
+}
+
 const page = expectStatus(
   await call('POST', `${v1}/query`, {
     sid: owner,
@@ -195,6 +220,7 @@ process.stdout.write(
     attributes: { claimedBy: CLAIMED_BY, claimedAt: CLAIMED_AT },
     agents,
     pool: ids.slice(AGENTS * ITEMS_PER_AGENT),
+    oneShotFolder: ONE_SHOT_FOLDER,
     people,
   }),
 )

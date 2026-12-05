@@ -2,8 +2,8 @@
 //
 // The load, on the 2,000-task hub of `pnpm seed:large --project`, with the people and agents
 // prepare.ts made:
-// - 15 agents, each with its own editor key, in a cycle every AGENT_CYCLE_MS: create a backlog
-//   item no one writes again (a one-shot change) and send the create again with the same
+// - 15 agents, each with its own editor key, in a cycle every AGENT_CYCLE_MS: create an item
+//   (in a folder of its own, so the backlog stays at 2,000 tasks) no one writes again (a one-shot change) and send the create again with the same
 //   clientMutationId, as a client whose answer was lost would; read one of its items and patch
 //   it over HTTP, patch its other item with the `patch_item` MCP tool, then
 //   `claim_item` an item of a shared pool and `release_claim` it when the claim was won. A
@@ -53,6 +53,12 @@ const KILL = __ENV.KILL === '1'
 /** Budgets gate only where Q7 asks (3 instances); at one instance they are recorded. */
 const GATE_BUDGETS = __ENV.GATE_BUDGETS !== '0'
 const MAX_TRANSPORT_FAILURES = Number(__ENV.MAX_TRANSPORT_FAILURES || 0)
+/**
+ * How long a person waits before reconnecting a dropped socket. The app starts at 1 s and
+ * doubles to 30 s; the kill run waits longer, so the writes made while it is down are enough
+ * to show its resume catching up.
+ */
+const RECONNECT_MS = Number(__ENV.RECONNECT_MS || 1000)
 
 const WS = state.workspaceId
 const HUB = state.hubId
@@ -305,14 +311,14 @@ export function agent(data) {
   while (Date.now() < end) {
     const started = Date.now()
 
-    // 0. Create a backlog item that nothing writes again: a one-shot change. A socket that
+    // 0. Create an item, in a folder of its own, that nothing writes again: a one-shot change. A socket that
     // misses it can't be covered by a later write to the same item, so it shows at the end.
     // Then send the same create again, as a client whose answer was lost would (D59): it must
     // answer the same item, whichever instance takes it.
     {
       const rank = index * 1_000_000 + 500_000 + n
       const body = JSON.stringify({
-        folderId: `${HUB}-backlog`,
+        folderId: state.oneShotFolder,
         values: {
           [ATTR.title]: `${ONE_SHOT} ${LABEL} agent ${String(index + 1)} #${String(n)}`,
           [ATTR.rank]: rank,
@@ -547,7 +553,7 @@ export async function person(data) {
       feedReconnects.add(1)
       // As the app does: back off a little, with jitter, then resume from the last `seq`.
       resuming = true
-      retry = setTimeout(connect, jitter(1000))
+      retry = setTimeout(connect, jitter(RECONNECT_MS))
     }
     ws.onopen = () => {
       ws.send(JSON.stringify({ type: 'subscribe', hubId: HUB, after }))
