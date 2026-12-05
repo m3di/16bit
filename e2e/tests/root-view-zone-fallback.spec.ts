@@ -24,6 +24,8 @@ import {
 // UTC. Dates then group in UTC, on the server and in the page alike.
 
 const REFUSED_ZONE = 'CET'
+/** The page's real clock: CET's rules under a region name the API accepts. */
+const LOCAL_ZONE = 'Europe/Paris'
 // Thursday 23:30 UTC: Friday Dec 4 in CET, Thursday Dec 3 in UTC.
 const LATE_THURSDAY = '2026-12-03T23:30:00.000Z'
 
@@ -122,10 +124,22 @@ async function hubWithDueDates(owner: Client) {
 
 /** A page whose browser is in the refused zone, and the zone of every view data read it makes. */
 async function readerInRefusedZone(browser: Browser) {
-  const context = await browser.newContext({
-    storageState: OWNER_STATE,
-    timezoneId: REFUSED_ZONE,
-  })
+  const context = await browser.newContext({ storageState: OWNER_STATE, timezoneId: LOCAL_ZONE })
+  // Chromium canonicalises `CET` to `Europe/Brussels`, so a `timezoneId` of `CET` never reaches
+  // the API. Browsers whose ICU keeps the legacy name report it as is: stand in for one.
+  await context.addInitScript(
+    ([local, refused]) => {
+      const proto = Intl.DateTimeFormat.prototype
+      const resolved = Object.getOwnPropertyDescriptor(proto, 'resolvedOptions')?.value as (
+        this: Intl.DateTimeFormat,
+      ) => Intl.ResolvedDateTimeFormatOptions
+      proto.resolvedOptions = function (this: Intl.DateTimeFormat) {
+        const options = resolved.call(this)
+        return options.timeZone === local ? { ...options, timeZone: refused } : options
+      }
+    },
+    [LOCAL_ZONE, REFUSED_ZONE] as const,
+  )
   const page = await context.newPage()
   const reads: { tz: string | null; status: number }[] = []
   page.on('response', (res) => {
