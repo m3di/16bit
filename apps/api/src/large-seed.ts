@@ -647,7 +647,7 @@ async function seedChunk(trx: Transaction<Database>, first: number, last: number
   }
 
   // Workspace row last. The seed runs as the table owner, which workspace_guard skips, so one
-  // UPDATE takes all k numbers (appendRevisions in items.ts does the same outside a request).
+  // UPDATE takes all k numbers (appendRevisions in items.ts does the same).
   const { next } = await trx
     .updateTable('workspace')
     .set({ next_revision_seq: sql`next_revision_seq + ${k}` })

@@ -20,6 +20,7 @@ const STATUS: Record<ApiErrorCode, number> = {
   not_empty: 409,
   in_use: 409,
   confirm_required: 409,
+  removal_too_large: 409,
   rate_limited: 429,
   invalid_view: 422,
   has_view: 409,

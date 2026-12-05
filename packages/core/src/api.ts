@@ -660,6 +660,11 @@ export const API_ERROR_CODES = [
    */
   'confirm_required',
   /**
+   * Removing an option or attribute that more than `MAX_REMOVAL_ITEMS` items use (409, #134).
+   * Adds `affected` and `max`. Clear the values with item writes first, then remove it.
+   */
+  'removal_too_large',
+  /**
    * Too many attempts. The `Retry-After` header says when to try again, in seconds. Also a
    * fifth view-data or aggregate request in flight for one principal (429, D83).
    */

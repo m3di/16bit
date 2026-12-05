@@ -4,6 +4,7 @@ import {
   attributeSchema,
   can,
   indexEntries,
+  MAX_REMOVAL_ITEMS,
   type AgentKeyState,
   type Attribute,
   type AttributeUsage,
@@ -54,7 +55,9 @@ import { lockHubSchema } from './schema-lock.ts'
 //      grant on the target hub here, before the insert: delete_hub(target) holds the target's
 //      grants while it waits for the hub row that attribute_target_lock takes);
 //   2. removing an option or an attribute: the hub's schema lock, exclusive (schema-lock.ts).
-//      Item creates and patches take it shared before they read the attributes;
+//      Item creates and patches take it shared before they read the attributes. A removal
+//      first counts the items it would strip, without locks, and refuses more than
+//      MAX_REMOVAL_ITEMS (#134), so the lock is held only for a bounded strip;
 //   3. attribute rows: the one being changed, or the ones a folder will show (FOR KEY SHARE);
 //   4. item rows whose values are stripped, in ID order. Item deletes take their item row, then
 //      the hub row, so items always come before the hub row;
@@ -833,10 +836,41 @@ interface Affected {
   value: ItemValues[string] | undefined
 }
 
+const tooLarge = (affected: number) =>
+  new HttpError(
+    'removal_too_large',
+    `This removes values from ${String(affected)} items, more than the ${String(MAX_REMOVAL_ITEMS)} one removal may change. Clear the values from some items first.`,
+    { affected, max: MAX_REMOVAL_ITEMS },
+  )
+
+/**
+ * Refuses a removal that would strip more than `MAX_REMOVAL_ITEMS` items with 409
+ * `removal_too_large` (#134), before step 2, so a refusal never holds the hub's schema lock.
+ * Reads without locks (READ COMMITTED); `lockAffected` checks the cap again under the lock.
+ */
+async function refuseTooLarge(
+  trx: Trx,
+  workspaceId: string,
+  hubId: string,
+  holds: RawBuilder<boolean>,
+): Promise<void> {
+  const { n } = await trx
+    .selectFrom('item')
+    .select((eb) => eb.fn.countAll<number>().as('n'))
+    .where('workspace_id', '=', workspaceId)
+    .where('hub_id', '=', hubId)
+    .where(holds)
+    .executeTakeFirstOrThrow()
+  const affected = Number(n)
+  if (affected > MAX_REMOVAL_ITEMS) throw tooLarge(affected)
+}
+
 /**
  * The hub's items that `holds` matches, locked FOR NO KEY UPDATE in ID order (step 4), with
- * their value for `attributeId` only, not the whole `values`. With any, `confirm` must be their
- * number (D51), or the write is a 409 `confirm_required`.
+ * their value for `attributeId` only, not the whole `values`. More than `MAX_REMOVAL_ITEMS` is
+ * a 409 `removal_too_large` (items written since `refuseTooLarge` read; at most one more row
+ * than the cap is locked). Otherwise, with any, `confirm` must be their number (D51), or the
+ * write is a 409 `confirm_required`.
  */
 async function lockAffected(
   trx: Trx,
@@ -857,8 +891,10 @@ async function lockAffected(
     .where('hub_id', '=', hubId)
     .where(holds)
     .orderBy('id')
+    .limit(MAX_REMOVAL_ITEMS + 1)
     .forNoKeyUpdate()
     .execute()
+  if (items.length > MAX_REMOVAL_ITEMS) throw tooLarge(items.length)
   if (items.length > 0 && confirm !== items.length) {
     throw new HttpError(
       'confirm_required',
@@ -974,20 +1010,17 @@ export async function updateAttribute(
   const result = applyAttributeUpdate(toAttribute(seen), input)
   if (!result.ok) throw invalid(result.message)
   const { removedOptionIds: removed } = result
+  const holds = sql<boolean>`${sql.ref('values')} -> ${attributeId}::text ?| ${removed}::text[]`
   // Step 2, only when options are removed: a rename or a new option strips nothing.
-  if (removed.length > 0) await lockHubSchema(trx, workspaceId, hubId, 'exclusive')
+  if (removed.length > 0) {
+    await refuseTooLarge(trx, workspaceId, hubId, holds)
+    await lockHubSchema(trx, workspaceId, hubId, 'exclusive')
+  }
   await lockAttribute(trx, workspaceId, attributeId, input.version, 'noKeyUpdate')
 
   const items =
     removed.length > 0
-      ? await lockAffected(
-          trx,
-          workspaceId,
-          hubId,
-          attributeId,
-          sql<boolean>`${sql.ref('values')} -> ${attributeId}::text ?| ${removed}::text[]`,
-          input.confirm,
-        )
+      ? await lockAffected(trx, workspaceId, hubId, attributeId, holds, input.confirm)
       : []
 
   const updated = await trx
@@ -1037,17 +1070,12 @@ export async function deleteAttribute(
   const hubId = await hubOfAttribute(trx, workspaceId, attributeId)
   await requireManage(trx, workspaceId, me, hubId, 'Attribute')
   await notifyHub(trx, workspaceId, hubId)
+  const holds = sql<boolean>`${sql.ref('values')} ? ${attributeId}::text`
+  await refuseTooLarge(trx, workspaceId, hubId, holds)
   await lockHubSchema(trx, workspaceId, hubId, 'exclusive')
   const row = await lockAttribute(trx, workspaceId, attributeId, query.version, 'update')
   const attribute = toAttribute(row)
-  const items = await lockAffected(
-    trx,
-    workspaceId,
-    hubId,
-    attributeId,
-    sql<boolean>`${sql.ref('values')} ? ${attributeId}::text`,
-    query.confirm,
-  )
+  const items = await lockAffected(trx, workspaceId, hubId, attributeId, holds, query.confirm)
 
   // Steps 5 and 6: the hub row, then every folder that shows the attribute, in ID order. Each
   // changes, so each version moves (the hub's too when the attribute was its title).
