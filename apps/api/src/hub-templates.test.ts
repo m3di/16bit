@@ -15,7 +15,7 @@ import {
   type ViewTreeInput,
 } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
-import type { Kysely, KyselyPlugin } from 'kysely'
+import { sql, type Kysely, type KyselyPlugin } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { buildApp } from './app.ts'
 import { createSession, DEFAULT_SESSION_POLICY, SESSION_COOKIE } from './auth/session.ts'
@@ -586,10 +586,69 @@ describe('export', () => {
     const printed = views.reduce((sum, v) => sum + viewTreeBytes(v.tree), 0)
     expect(printed).toBeGreaterThan(MAX_HUB_TEMPLATE_BYTES)
     const sent = views.reduce((sum, v) => sum + Buffer.byteLength(JSON.stringify(v.tree)), 0)
-    // Exact here: no string holds `": ` or `, `, which would only lower the count.
-    expect(await viewBytesAtLeast(db, WS, 'h1')).toBe(sent)
+    // Exact here but for numbers, each counted as 1 byte: no string holds `": ` or `, `.
+    const excess = views.reduce((sum, v) => sum + numberExcess(v.tree), 0)
+    expect(await viewBytesAtLeast(db, WS, 'h1')).toBe(sent - excess)
+  })
+
+  it('exports a hub whose views hold numbers Postgres prints long, over 1 MiB as printed', async () => {
+    // 1e300 is 6 bytes in JavaScript (1e+300) and 301 digits as Postgres prints it. 17 tables
+    // of 20 conditions keep each view under the 128 KiB `view_tree_size` CHECK, which counts
+    // the long form.
+    const tree: ViewTreeInput = {
+      schemaVersion: 1,
+      root: {
+        id: 'page',
+        type: 'page',
+        config: {},
+        children: Array.from({ length: 17 }, (_, i) => ({
+          id: `big${String(i)}`,
+          type: 'table' as const,
+          config: {
+            binding: {
+              folderId: 'tasks',
+              where: {
+                or: Array.from({ length: 20 }, () => ({
+                  attribute: 'points',
+                  op: 'eq' as const,
+                  value: 1e300,
+                })),
+              },
+            },
+          },
+        })),
+      },
+    }
+    for (let i = 0; i < 10; i++) {
+      const id = `n${String(i)}`
+      await ok('own', 'POST', '/hubs/h1/folders', { id, parentId: 'h1', name: id, color: 'blue' })
+      await ok('own', 'PUT', `/folders/${id}/view`, { version: 0, tree })
+    }
+    const { printed } = await db
+      .selectFrom('view')
+      .select(sql<string>`sum(octet_length(tree::text))`.as('printed'))
+      .where('workspace_id', '=', WS)
+      .where('hub_id', '=', 'h1')
+      .executeTakeFirstOrThrow()
+    expect(Number(printed)).toBeGreaterThan(MAX_HUB_TEMPLATE_BYTES)
+
+    const res = await ok('vw', 'GET', '/hubs/h1/template')
+    expect(Buffer.byteLength(res.body)).toBeLessThan(MAX_HUB_TEMPLATE_BYTES / 4)
+    const { views } = hubTemplateSchema.parse(res.json())
+    const big = views.filter((v) => v.folderId.startsWith('n'))
+    expect(big).toHaveLength(10)
+    expect(JSON.stringify(big[0]?.tree)).toContain('1e+300')
+    const sent = views.reduce((sum, v) => sum + Buffer.byteLength(JSON.stringify(v.tree)), 0)
+    expect(await viewBytesAtLeast(db, WS, 'h1')).toBeLessThanOrEqual(sent)
   })
 })
+
+/** Bytes JavaScript writes for the numbers in `value`, beyond 1 byte each. */
+function numberExcess(value: unknown): number {
+  if (typeof value === 'number') return JSON.stringify(value).length - 1
+  if (value === null || typeof value !== 'object') return 0
+  return Object.values(value).reduce((sum: number, v) => sum + numberExcess(v), 0)
+}
 
 describe('import', () => {
   beforeEach(async () => {

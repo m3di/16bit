@@ -122,8 +122,8 @@ export async function exportHubTemplate(
 
   // The views are most of a template, up to 128 KiB each (#333): refuse a hub whose views alone
   // are over the cap before reading them, so a viewer can't make the API load ~25 MiB of trees
-  // only to refuse them. `viewBytesAtLeast` counts no more than export would send (numbers
-  // aside, see there), so this refuses nothing the check below accepts, with that check's answer.
+  // only to refuse them. `viewBytesAtLeast` counts no more than export would send, so this
+  // refuses nothing the check below accepts, and answers what that check answers.
   if ((await viewBytesAtLeast(db, workspaceId, hubId)) > MAX_HUB_TEMPLATE_BYTES) {
     throw invalidTemplate([{ path: '', message: TEMPLATE_TOO_BIG }])
   }
@@ -205,17 +205,24 @@ export async function exportHubTemplate(
   return JSON.stringify(template)
 }
 
-/** `checkHubTemplate`'s message for a template over `MAX_HUB_TEMPLATE_BYTES`. */
+/**
+ * `checkHubTemplate`'s message for a template over `MAX_HUB_TEMPLATE_BYTES`, copied from
+ * packages/core/src/hub-template.ts (exporting it would change a core contract); the export
+ * test asserts the literal, so the two can't drift apart unnoticed.
+ */
 const TEMPLATE_TOO_BIG = `A template is at most ${String(MAX_HUB_TEMPLATE_BYTES / 1024 / 1024)} MiB`
 
 /**
  * A lower bound on the UTF-8 bytes the hub's view trees take in the template, computed in
- * Postgres so no tree is read into the API. Postgres prints `jsonb` with a space after every
- * `:` and `,` separator; dropping each `": ` to `":` and `, ` to `,` (inside strings too, which
- * only lowers the count) leaves at most the compact JSON export sends, and every tree appears
- * whole in the template. One exception: Postgres writes out in full a number JavaScript writes
- * with an exponent (`1e21`, `1e-7`), a few bytes more for each such filter value. Bounded:
- * called once the hub is within `MAX_TEMPLATE_FOLDERS`, and a folder has at most one view.
+ * Postgres so no tree is read into the API. Not an exact size: use it only to refuse early.
+ * Exported for the tests.
+ *
+ * Postgres prints `jsonb` with a space after every `:` and `,` separator; dropping each `": `
+ * to `":` and `, ` to `,` (inside strings too, which only lowers the count) removes them. It
+ * also writes numbers out in full (`1e300` as 301 digits, where JavaScript writes `1e+300`), so
+ * each number counts as 1 byte, the least JavaScript writes. What is left is at most the compact
+ * JSON export sends, and every tree appears whole in the template. Bounded: called once the hub
+ * is within `MAX_TEMPLATE_FOLDERS`, and a folder has at most one view.
  */
 export async function viewBytesAtLeast(
   db: Trx | Db,
@@ -225,9 +232,13 @@ export async function viewBytesAtLeast(
   const row = await db
     .selectFrom('view')
     .select(
-      sql<string>`coalesce(sum(octet_length(replace(replace(tree::text, '": ', '":'), ', ', ','))), 0)`.as(
-        'bytes',
-      ),
+      sql<string>`coalesce(sum(
+        octet_length(replace(replace(tree::text, '": ', '":'), ', ', ','))
+        - coalesce((
+          select sum(octet_length(n::text) - 1)
+          from jsonb_path_query(tree, 'strict $.** ? (@.type() == "number")') n
+        ), 0)
+      ), 0)`.as('bytes'),
     )
     .where('workspace_id', '=', workspaceId)
     .where('hub_id', '=', hubId)
