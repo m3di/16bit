@@ -50,7 +50,7 @@ export default defineConfig(
     // The load test runs in k6, not Node (M7-10): k6's own globals.
     files: ['e2e/load/**/*.js'],
     languageOptions: {
-      globals: { __ENV: 'readonly', __VU: 'readonly', __ITER: 'readonly', open: 'readonly' },
+      globals: { __ENV: 'readonly', open: 'readonly' },
     },
   },
 

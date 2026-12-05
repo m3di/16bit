@@ -2,8 +2,10 @@
 //
 // The load, on the 2,000-task hub of `pnpm seed:large --project`, with the people and agents
 // prepare.ts made:
-// - 15 agents, each with its own editor key, in a cycle every AGENT_CYCLE_MS: read one of its
-//   items and patch it over HTTP, patch its other item with the `patch_item` MCP tool, then
+// - 15 agents, each with its own editor key, in a cycle every AGENT_CYCLE_MS: create a backlog
+//   item no one writes again (a one-shot change) and send the create again with the same
+//   clientMutationId, as a client whose answer was lost would; read one of its items and patch
+//   it over HTTP, patch its other item with the `patch_item` MCP tool, then
 //   `claim_item` an item of a shared pool and `release_claim` it when the claim was won. A
 //   contended claim (412) is an answer, not an error. A write that got no answer (the instance
 //   died, the proxy said 502) is sent again with the same clientMutationId (D59), so it lands
@@ -15,13 +17,16 @@
 // - p95 within the existing budgets (BUDGETS below), and no errors;
 // - every feed client sees every change, whichever instance it is connected to: once the
 //   writes stop, each person compares the latest version of every item it got on its socket
-//   with GET /changes over the same range, and counts any item it is behind on;
+//   with GET /changes over the same range, and counts any item it is behind on. Patched items
+//   are written again and again, so a missed change there is soon covered; the one-shot items
+//   are not, so a change missed at any point of the run still shows;
 // - no acknowledged write is lost: each agent reads its items' history at the end and checks
 //   that every write it was answered for is there, with the value it wrote;
 // - with KILL=1, run.sh kills one instance mid-run: its sockets close, their clients reconnect
 //   through the proxy and resume from their last `seq`, and the checks above still hold. Only
 //   requests in flight on the dying instance may fail, at most one per VU
-//   (MAX_TRANSPORT_FAILURES), and each is retried.
+//   (MAX_TRANSPORT_FAILURES), and each is retried. One-shot creates made while a socket was down
+//   must reach it in its resumed subscription's catch-up (feed_caught_up).
 //
 // The throughput is recorded, not gated (Q7): with SATURATION_SECONDS, 30 readers then read as
 // fast as they are answered, after the load, and handleSummary reports the rate.
@@ -53,6 +58,7 @@ const WS = state.workspaceId
 const HUB = state.hubId
 const V1 = `${BASE}/v1/workspaces/${WS}`
 const ATTR = {
+  title: `${HUB}-title`,
   rank: `${HUB}-rank`,
   stage: `${HUB}-stage`,
   claimedBy: state.attributes.claimedBy,
@@ -60,6 +66,8 @@ const ATTR = {
 }
 const VIEWS = [`${HUB}-home`, `${HUB}-work`]
 const STAGES = ['to-do', 'in-progress', 'in-review', 'in-qa']
+/** The title prefix of the items agents create once and never write again. */
+const ONE_SHOT = 'load one-shot'
 const AGENTS = state.agents.length
 const PEOPLE = state.people.length
 const SATURATION_VUS = 30
@@ -73,6 +81,7 @@ const SATURATION_VUS = 30
 const BUDGETS = {
   'view-data': 2000,
   'get-item': 500,
+  create: 500,
   patch: 500,
   'mcp-patch': 500,
   'mcp-claim': 500,
@@ -92,6 +101,11 @@ const feedErrors = new Counter('feed_errors')
 const feedReconnects = new Counter('feed_reconnects')
 const peopleChecked = new Counter('people_checked')
 const saturationReads = new Counter('saturation_reads')
+const oneShotCreated = new Counter('one_shot_created')
+const oneShotChecked = new Counter('one_shot_checked')
+const replaysMatched = new Counter('replays_matched')
+const replayMismatches = new Counter('replay_mismatches')
+const feedCaughtUp = new Counter('feed_caught_up')
 
 const loadEnd = LOAD_SECONDS + SETTLE_SECONDS
 const scenarios = {
@@ -133,8 +147,15 @@ const thresholds = {
   feed_missed: ['count==0'],
   feed_errors: ['count==0'],
   people_checked: [`count==${String(PEOPLE)}`],
+  one_shot_created: ['count>0'],
+  // Every person checked every one-shot item of the run.
+  one_shot_checked: ['count>0'],
+  replays_matched: ['count>0'],
+  replay_mismatches: ['count==0'],
   // Killed sockets must have come back; with no kill, none may drop.
   feed_reconnects: [KILL ? 'count>0' : 'count==0'],
+  // With the kill: one-shot writes made while a socket was down reached it on its resume.
+  feed_caught_up: [KILL ? 'count>0' : 'count>=0'],
 }
 for (const [name, ms] of Object.entries(BUDGETS)) {
   // Recorded either way: a threshold that always holds still puts the p95 in the summary.
@@ -205,6 +226,11 @@ export function setup() {
     feedErrors,
     feedReconnects,
     peopleChecked,
+    oneShotCreated,
+    oneShotChecked,
+    replaysMatched,
+    replayMismatches,
+    feedCaughtUp,
   ]) {
     counter.add(0)
   }
@@ -279,6 +305,39 @@ export function agent(data) {
   while (Date.now() < end) {
     const started = Date.now()
 
+    // 0. Create a backlog item that nothing writes again: a one-shot change. A socket that
+    // misses it can't be covered by a later write to the same item, so it shows at the end.
+    // Then send the same create again, as a client whose answer was lost would (D59): it must
+    // answer the same item, whichever instance takes it.
+    {
+      const rank = index * 1_000_000 + 500_000 + n
+      const body = JSON.stringify({
+        folderId: `${HUB}-backlog`,
+        values: {
+          [ATTR.title]: `${ONE_SHOT} ${LABEL} agent ${String(index + 1)} #${String(n)}`,
+          [ATTR.rank]: rank,
+        },
+        clientMutationId: crypto.randomUUID(),
+        cause: cause('one-shot create'),
+      })
+      const send = () =>
+        withRetry('create', () => http.post(`${V1}/items`, body, agentParams(me.secret, 'create')))
+      const res = send()
+      if (res.status === 201) {
+        const item = res.json()
+        ack(item.id, item, rank)
+        oneShotCreated.add(1)
+        const again = send()
+        if (again.status === 201 && again.json('id') === item.id) replaysMatched.add(1)
+        else if (!TRANSPORT.has(again.status)) {
+          replayMismatches.add(1)
+          surprise('create', again, `(the replay of ${String(item.id)} answered another item)`)
+        }
+      } else if (!TRANSPORT.has(res.status)) {
+        surprise('create', res)
+      }
+    }
+
     // 1. Read an item and patch it over HTTP.
     const a = me.items[n % me.items.length]
     const current = getItem(a)
@@ -347,8 +406,9 @@ export function agent(data) {
     sleep(Math.max(0, jitter(AGENT_CYCLE_MS) - (Date.now() - started)) / 1000)
   }
 
-  // Every write it was answered for is in its item's history, with the value it wrote.
-  for (const id of me.items) {
+  // Every write it was answered for is in its item's history, with the value it wrote: the
+  // patches of its own items and each one-shot create.
+  for (const id of new Set(acked.map((w) => w.itemId))) {
     const mine = acked.filter((w) => w.itemId === id)
     if (mine.length === 0) continue
     const lowest = Math.min(...mine.map((w) => w.version))
@@ -432,7 +492,10 @@ async function readView(sid, folderId, versions, name = 'view-data') {
   check(res, { 'view data answered': () => broken.length === 0 })
 }
 
-/** The latest version of every item of the hub changed after `after`, from GET /changes. */
+/**
+ * The latest version of every item of the hub changed after `after`, from GET /changes, and
+ * whether it is a one-shot item.
+ */
 async function changedSince(sid, after) {
   const latest = new Map()
   let seq = after
@@ -449,7 +512,9 @@ async function changedSince(sid, after) {
     }
     const page = res.json()
     for (const c of page.changes) {
-      if (c.hubId === HUB && c.item) latest.set(c.itemId, c.item.version)
+      if (c.hubId !== HUB || !c.item) continue
+      const oneShot = String(c.item.values[ATTR.title] ?? '').startsWith(ONE_SHOT)
+      latest.set(c.itemId, { version: c.item.version, oneShot })
     }
     seq = page.seq
     if (!page.more) return latest
@@ -465,6 +530,8 @@ export async function person(data) {
   let done = false
   let socket = null
   let retry = null
+  /** Set on a reconnect until the resumed subscription's first answer, its catch-up. */
+  let resuming = false
 
   const connect = () => {
     if (done) return
@@ -479,6 +546,7 @@ export async function person(data) {
       gone = true
       feedReconnects.add(1)
       // As the app does: back off a little, with jitter, then resume from the last `seq`.
+      resuming = true
       retry = setTimeout(connect, jitter(1000))
     }
     ws.onopen = () => {
@@ -491,8 +559,15 @@ export async function person(data) {
           feedChanges.add(1)
           if (c.hubId !== HUB || !c.item) continue
           if ((seen.get(c.itemId) ?? 0) < c.item.version) seen.set(c.itemId, c.item.version)
+          // One-shot writes made while this socket was down, delivered by the resume.
+          if (resuming && String(c.item.values[ATTR.title] ?? '').startsWith(ONE_SHOT)) {
+            feedCaughtUp.add(1)
+          }
         }
-        if (msg.hubIds.includes(HUB)) after = msg.seq
+        if (msg.hubIds.includes(HUB)) {
+          after = msg.seq
+          resuming = false
+        }
       } else if (msg.type !== 'hub') {
         // `resync`, `access_lost` or `error`: none should happen here.
         feedErrors.add(1, { type: String(msg.type) })
@@ -521,9 +596,12 @@ export async function person(data) {
   if (socket !== null) socket.close()
   if (expected === null) return
   let behind = 0
-  for (const [itemId, version] of expected) {
+  let oneShots = 0
+  for (const [itemId, { version, oneShot }] of expected) {
     if ((seen.get(itemId) ?? 0) < version) behind++
+    if (oneShot) oneShots++
   }
+  oneShotChecked.add(oneShots)
   if (behind > 0) {
     feedMissed.add(behind)
     console.error(
@@ -577,6 +655,11 @@ export function handleSummary(data) {
     feedChanges: count('feed_changes'),
     feedReconnects: count('feed_reconnects'),
     feedMissed: count('feed_missed'),
+    oneShotCreated: count('one_shot_created'),
+    // Each person checks every one-shot item of the run, so this is the count per person.
+    oneShotCheckedPerPerson: count('one_shot_checked') / PEOPLE,
+    feedCaughtUp: count('feed_caught_up'),
+    replaysMatched: count('replays_matched'),
     lostWrites: count('lost_writes'),
     unexpected: count('unexpected_responses'),
     transportFailures: count('transport_failures'),
@@ -597,6 +680,8 @@ export function handleSummary(data) {
     `${LABEL}: ${String(INSTANCES)} instance(s)${KILL ? ', one killed mid-run' : ''}`,
     `  writes acked ${String(summary.writesAcked)}, lost ${String(summary.lostWrites)}`,
     `  feed changes ${String(summary.feedChanges)}, missed ${String(summary.feedMissed)}, reconnects ${String(summary.feedReconnects)}`,
+    `  one-shot items created ${String(summary.oneShotCreated)}, checked per person ${String(summary.oneShotCheckedPerPerson)}, delivered on a resume ${String(summary.feedCaughtUp)}`,
+    `  create replays answered the same item ${String(summary.replaysMatched)}`,
     `  unexpected ${String(summary.unexpected)}, transport failures ${String(summary.transportFailures)}`,
     ...Object.entries(p95).map(
       ([name, v]) =>
