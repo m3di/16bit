@@ -12,8 +12,10 @@ async function render() {
 
 const cellHtml = (html: string, row: string, column: string) => {
   const rowStart = html.indexOf(`data-matrix-row="${row}"`)
+  if (rowStart === -1) throw new Error(`no row ${row}`)
   const rowHtml = html.slice(rowStart, html.indexOf('</tr>', rowStart))
   const start = rowHtml.indexOf(`data-cell="${column}"`)
+  if (start === -1) throw new Error(`no cell ${row} / ${column}`)
   return rowHtml.slice(start, rowHtml.indexOf('</td>', start))
 }
 

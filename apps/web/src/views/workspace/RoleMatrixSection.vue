@@ -79,7 +79,8 @@ const tables = computed(() => [
           :data-cell="column.key"
         >
           <!-- Each limit is a list item, so screen readers hear them apart, not as one run of
-               text (issue 189). role="list" keeps Safari's list semantics without bullets. -->
+               text (issue 189). role="list" keeps Safari's list semantics without bullets.
+               `relative` contains the absolutely placed sr-only span; keep it. -->
           <span>{{ CELL_TEXT.yes }}<span class="sr-only">, with limits:</span></span>
           <ul role="list" class="text-secondary text-ink3">
             <li v-for="limit in limitsOf(row, column.key)" :key="limit">{{ limit }}</li>
