@@ -122,6 +122,7 @@ describe('0017_item_index_hub up, down and up again', () => {
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
       '0024_webhook_rotate',
+      '0025_rate_limit_sweep_after',
     ])
     const rows = await db
       .selectFrom('item_index')
@@ -153,6 +154,7 @@ describe('0017_item_index_hub up, down and up again', () => {
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
       '0024_webhook_rotate',
+      '0025_rate_limit_sweep_after',
     ])
     expect(await visible('ed2')).toEqual(['i2:two'])
   })

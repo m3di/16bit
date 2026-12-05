@@ -96,6 +96,10 @@ describe('RateLimiter in Postgres (D107)', () => {
         ORDER BY key_hash`.execute(owner)
     ).rows
 
+  const expire = (scope: string, key: string) =>
+    sql`UPDATE rate_limit_bucket SET resets_at = now() - interval '1 second'
+        WHERE scope = ${scope} AND key_hash = ${rateLimitKeyHash(key)}`.execute(owner)
+
   it('allows exactly the limit per window, then the seconds left', async () => {
     const limiter = new RateLimiter(
       one,
@@ -149,16 +153,17 @@ describe('RateLimiter in Postgres (D107)', () => {
     expect(await buckets('test_bad')).toEqual([])
   })
 
-  it('counts a hit once when Postgres ends a deadlock by aborting it', async () => {
+  it('never deadlocks with a session that holds its bucket and waits on an expired one', async () => {
+    // The regression test for BLD-73: it fails with 40P01 if rate_limit_hit() sweeps first again.
+    // Under 0022 the limiter swept first: it deleted the expired bucket, then its upsert waited
+    // on the held one, the other session then waited on the deleted one, and Postgres aborted
+    // the limiter (BLD-73). Since 0025 it counts first and holds nothing while it waits.
     const scope = 'test_deadlock'
     const limiter = new RateLimiter(one, scope, { max: 5, windowSeconds: 60 })
     await limiter.hit('held')
     await limiter.hit('expired')
-    await sql`UPDATE rate_limit_bucket SET resets_at = now() - interval '1 second'
-              WHERE scope = ${scope} AND key_hash = ${rateLimitKeyHash('expired')}`.execute(owner)
+    await expire(scope, 'expired')
 
-    // Another session holds the live bucket. The limiter's sweep deletes the expired one, then
-    // its upsert waits on the held one; the other session then waits on the deleted one.
     const other = new pg.Client({ connectionString: ownerUrl })
     await other.connect()
     try {
@@ -167,29 +172,66 @@ describe('RateLimiter in Postgres (D107)', () => {
         'SELECT 1 FROM rate_limit_bucket WHERE scope = $1 AND key_hash = $2 FOR UPDATE',
         [scope, rateLimitKeyHash('held')],
       )
-      const hit = limiter.hit('held')
+      const hit = limiter.hit('held').then(
+        (wait) => wait,
+        (error: unknown) => String((error as { code?: unknown }).code),
+      )
       await waitForLockWait(owner)
-      const cycle = other
-        .query('UPDATE rate_limit_bucket SET hits = hits WHERE scope = $1 AND key_hash = $2', [
-          scope,
-          rateLimitKeyHash('expired'),
-        ])
-        .then(
-          () => 'ok',
-          (error: unknown) => (error as { code?: string }).code,
-        )
-      // The limiter waited first, so its deadlock check runs first (deadlock_timeout after it
-      // began waiting) and Postgres aborts it: the other session goes on, and the limiter's
-      // retry completes once that session commits. 'ok' proves the retry ran.
-      const outcome = await cycle
-      await other.query(outcome === 'ok' ? 'COMMIT' : 'ROLLBACK')
-      expect(outcome).toBe('ok')
+      // The limiter has locked nothing yet, so this goes through without waiting.
+      await other.query(
+        'UPDATE rate_limit_bucket SET hits = hits WHERE scope = $1 AND key_hash = $2',
+        [scope, rateLimitKeyHash('expired')],
+      )
+      await other.query('COMMIT')
+      // No retry left in the limiter: a deadlock would surface here as 40P01.
       expect(await hit).toBe(0)
     } finally {
       await other.end()
     }
-    const held = (await buckets(scope)).find((b) => b.key_hash === rateLimitKeyHash('held'))
-    expect(held?.hits).toBe(2)
+    // Counted once, and the sweep after the count took the expired bucket.
+    expect(await buckets(scope)).toEqual([{ key_hash: rateLimitKeyHash('held'), hits: 2 }])
+  })
+
+  it('sweeps around an expired bucket another session holds, without waiting for it', async () => {
+    const scope = 'test_skip'
+    const limiter = new RateLimiter(one, scope, { max: 5, windowSeconds: 60 })
+    await limiter.hit('locked')
+    await limiter.hit('free')
+    await expire(scope, 'locked')
+    await expire(scope, 'free')
+
+    const other = new pg.Client({ connectionString: ownerUrl })
+    await other.connect()
+    try {
+      await other.query('BEGIN')
+      await other.query(
+        'SELECT 1 FROM rate_limit_bucket WHERE scope = $1 AND key_hash = $2 FOR UPDATE',
+        [scope, rateLimitKeyHash('locked')],
+      )
+      let timer: NodeJS.Timeout | undefined
+      const timeout = new Promise<string>((resolve) => {
+        timer = setTimeout(() => {
+          resolve('waited')
+        }, 5_000)
+      })
+      try {
+        expect(await Promise.race([limiter.hit('caller'), timeout])).toBe(0)
+      } finally {
+        clearTimeout(timer)
+      }
+      await other.query('COMMIT')
+    } finally {
+      await other.end()
+    }
+    expect(await buckets(scope)).toEqual(
+      [
+        { key_hash: rateLimitKeyHash('caller'), hits: 1 },
+        { key_hash: rateLimitKeyHash('locked'), hits: 1 },
+      ].sort((a, b) => a.key_hash.localeCompare(b.key_hash)),
+    )
+    // Once it is free, the next call sweeps it.
+    await limiter.hit('caller')
+    expect(await buckets(scope)).toEqual([{ key_hash: rateLimitKeyHash('caller'), hits: 2 }])
   })
 })
 

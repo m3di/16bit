@@ -106,7 +106,10 @@ describe('0024_webhook_rotate', () => {
     const before = names[names.indexOf('0024_webhook_rotate') - 1] ?? ''
     expect((await migrator.migrateTo(before)).error).toBeUndefined()
     expect(await triggers()).toBe(0)
-    expect(await migrateToLatest(db)).toEqual(['0024_webhook_rotate'])
+    expect(await migrateToLatest(db)).toEqual([
+      '0024_webhook_rotate',
+      '0025_rate_limit_sweep_after',
+    ])
     expect(await triggers()).toBe(1)
   })
 })
