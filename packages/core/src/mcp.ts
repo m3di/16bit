@@ -291,7 +291,7 @@ export const MCP_TOOLS = {
   search: {
     title: 'Search the hub',
     description:
-      'Items whose title or text attributes contain `q` (2 to 200 characters), ignoring case; title matches first, then the most recently updated (D70). `GET /hubs/:hubId/search`.',
+      'Items whose title, text or rich text attributes, or live comments, contain `q` (2 to 200 characters), ignoring case; title matches first, then the most recently updated (D70, D102). `GET /hubs/:hubId/search`.',
     input: z.strictObject(searchFields),
     annotations: read,
   },
@@ -345,7 +345,7 @@ export const MCP_TOOLS = {
   delete_comment: {
     title: 'Delete a comment',
     description:
-      'Deletes your own comment, leaving "Comment deleted" in its place. `DELETE /comments/:commentId`. `cause` is kept on it as the reason. Someone else\'s comment is 403.',
+      'Deletes your own comment, leaving "Comment deleted" in its place. `DELETE /comments/:commentId`. `cause` is kept on it as the reason. Someone else\'s comment is 403; one already deleted, a repeat included, is 409 `deleted`.',
     input: z.strictObject({ commentId: idSchema, cause: itemCauseSchema.optional() }),
     annotations: write(true, true),
   },

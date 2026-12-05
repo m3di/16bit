@@ -1,4 +1,12 @@
-import type { AttributeTypeName, ItemCause, ItemValues } from '@16bit/core'
+import type {
+  AttributeTypeName,
+  ItemCause,
+  ItemValues,
+  WebhookEvent,
+  WebhookEventKind,
+  WebhookPauseReason,
+  WebhookStatus,
+} from '@16bit/core'
 import { Kysely, PostgresDialect, type ColumnType, type Generated } from 'kysely'
 import { Migrator } from 'kysely/migration'
 import pg from 'pg'
@@ -262,6 +270,51 @@ export interface DeletedAttributeTable {
   deleted_by: string | null
 }
 
+/**
+ * A webhook (0022, D109). The app role can't SELECT `secret` or `previous_secret`: select
+ * columns by name, never `selectAll()`, and read the secrets only from `webhook_lease()`.
+ */
+export interface WebhookTable {
+  workspace_id: string
+  id: string
+  hub_id: string
+  url: string
+  events: WebhookEventKind[]
+  folder_ids: Generated<string[]>
+  /** AES-256-GCM under `WEBHOOK_SECRET_KEY`: IV, ciphertext and tag. */
+  secret: Buffer
+  previous_secret: Buffer | null
+  previous_secret_until: Timestamp | null
+  status: Generated<WebhookStatus>
+  paused_reason: WebhookPauseReason | null
+  paused_at: Timestamp | null
+  delivers_as: string
+  cursor_seq: number
+  delivering_until: Timestamp | null
+  created_by: string
+  created_at: Timestamp
+  updated_at: Timestamp
+  version: Generated<number>
+}
+
+/** One webhook's delivery of one change (0022, D109): the outbox. */
+export interface WebhookDeliveryTable {
+  workspace_id: string
+  hub_id: string
+  webhook_id: string
+  seq: number
+  event: WebhookEventKind
+  body: Json<WebhookEvent>
+  attempts: Generated<number>
+  created_at: Timestamp
+  last_attempt_at: Timestamp | null
+  /** Set while pending; null once delivered. */
+  next_attempt_at: Timestamp | null
+  delivered_at: Timestamp | null
+  response_status: number | null
+  error: string | null
+}
+
 export interface Database {
   account: AccountTable
   session: SessionTable
@@ -284,6 +337,8 @@ export interface Database {
   comment: CommentTable
   comment_mention: CommentMentionTable
   comment_reaction: CommentReactionTable
+  webhook: WebhookTable
+  webhook_delivery: WebhookDeliveryTable
 }
 
 // bigint (int8) columns hold versions, counters, and sequence numbers, all far below 2^53.

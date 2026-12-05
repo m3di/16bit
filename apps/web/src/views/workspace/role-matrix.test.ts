@@ -157,6 +157,8 @@ describe('roleMatrices', () => {
       expect(allowedFor('grant.list')).toEqual(['hub_admin'])
       expect(allowedFor('key.manage')).toEqual(['hub_admin'])
       expect(allowedFor('key.list')).toEqual(['hub_admin'])
+      expect(allowedFor('webhook.manage')).toEqual(['hub_admin'])
+      expect(allowedFor('hub.export')).toEqual(['hub_admin'])
     })
 
     it('limits hub admins per footnote ³', () => {

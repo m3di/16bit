@@ -25,13 +25,18 @@ const TABLES = [
   'item_index',
   'link',
   'principal',
+  'rate_limit_bucket',
   'revision',
   'session',
   'view',
+  'webhook',
+  'webhook_delivery',
   'workspace',
 ]
-// Installation-level tables sit outside workspace scope (D46).
-const SCOPED_TABLES = TABLES.filter((t) => !['workspace', 'account', 'session'].includes(t))
+// Installation-level tables sit outside workspace scope (D46, D107).
+const SCOPED_TABLES = TABLES.filter(
+  (t) => !['workspace', 'account', 'session', 'rate_limit_bucket'].includes(t),
+)
 // Lookups that run before a principal is known, through SECURITY DEFINER functions
 // (docs/ARCHITECTURE.md, M1 auth). The only indexes allowed not to lead with workspace_id.
 const UNSCOPED_LOOKUPS = [
@@ -131,6 +136,7 @@ describe('migrations', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect(await tables()).toEqual(TABLES)
   })
@@ -811,6 +817,7 @@ describe('0009_schema_writes', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect(await db.selectFrom('attribute').select(['id', 'version']).execute()).toEqual([
       { id: 't', version: 0 },
@@ -871,6 +878,7 @@ describe('0010_invite_update_owner', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect(await policy()).toMatch(/owner/)
     expect((await migrator().migrateTo('0009_schema_writes')).error).toBeUndefined()
@@ -911,6 +919,7 @@ describe('0011_deleted_attribute', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     const backfilled = await db
       .selectFrom('deleted_attribute')
@@ -979,6 +988,7 @@ describe('0012_mutation_ids', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     // Existing revisions carry no ID.
     expect(await db.selectFrom('revision').select(['seq', 'client_mutation_id']).execute()).toEqual(
@@ -1085,6 +1095,7 @@ describe('0013_hub_prefix_unique', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
 
     expect((await migrator().migrateTo('0012_mutation_ids')).error).toBeUndefined()
@@ -1173,6 +1184,7 @@ describe('0014_revision_cause', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     const migrated = [
       [1, { note: 'from the old column' }],
@@ -1217,6 +1229,7 @@ describe('0014_revision_cause', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect(await causes()).toEqual(migrated)
 
@@ -1235,6 +1248,7 @@ describe('0014_revision_cause', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect((await causes())[2]).toEqual([3, { note: json }])
   })
@@ -1258,6 +1272,7 @@ describe('0014_revision_cause', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
   })
 
@@ -1335,6 +1350,7 @@ describe('0015_item_external_key', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     const keys = () =>
       db.selectFrom('item').select(['id', 'external_key', 'values']).orderBy('id').execute()
@@ -1361,6 +1377,7 @@ describe('0015_item_external_key', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
+      '0022_rate_limits_webhooks',
     ])
     expect((await keys()).map((r) => r.external_key)).toEqual([null, null])
     await item('i3', 3, 'src/app.ts')
