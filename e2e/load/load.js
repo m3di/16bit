@@ -312,7 +312,7 @@ export function agent(data) {
       })
       if (patched.status === 200) ack(b, patched.body, rank)
       else if (TRANSPORT.has(patched.status)) versions[b] = null
-      else surprise('mcp-patch', patched.res, JSON.stringify(patched.body))
+      else surprise('mcp-patch', patched.res, `(its route answered ${String(patched.status)})`)
     }
 
     // 3. Claim a pool item and release it; a claim another agent holds is a 412.
@@ -335,12 +335,12 @@ export function agent(data) {
         cause: cause('release'),
       })
       if (released.status !== 200 && !TRANSPORT.has(released.status)) {
-        surprise('mcp-release', released.res, JSON.stringify(released.body))
+        surprise('mcp-release', released.res, `(its route answered ${String(released.status)})`)
       }
     } else if (claimed.status === 412) {
       claimsContended.add(1)
     } else if (!TRANSPORT.has(claimed.status)) {
-      surprise('mcp-claim', claimed.res, JSON.stringify(claimed.body))
+      surprise('mcp-claim', claimed.res, `(its route answered ${String(claimed.status)})`)
     }
 
     n++

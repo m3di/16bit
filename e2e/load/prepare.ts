@@ -95,6 +95,40 @@ if (!attributes.includes(CLAIMED_AT)) {
   )
 }
 
+// Shown on the backlog, whose items the agents claim: a value needs its attribute on the folder.
+const backlogId = `${HUB}-backlog`
+const shown = (
+  hub['folderAttributes'] as {
+    folderId: string
+    attributeId: string
+    required: boolean
+    position: number
+  }[]
+)
+  .filter((fa) => fa.folderId === backlogId)
+  .sort((a, b) => a.position - b.position)
+const missing = [CLAIMED_BY, CLAIMED_AT].filter((id) => !shown.some((fa) => fa.attributeId === id))
+if (missing.length > 0) {
+  const backlog = (hub['folders'] as { id: string; version: number }[]).find(
+    (f) => f.id === backlogId,
+  )
+  if (backlog === undefined) throw new Error('backlog: no such folder')
+  expectStatus(
+    await call('PUT', `${v1}/folders/${backlogId}/attributes`, {
+      sid: owner,
+      body: {
+        version: backlog.version,
+        attributes: [
+          ...shown.map((fa) => ({ attributeId: fa.attributeId, required: fa.required })),
+          ...missing.map((attributeId) => ({ attributeId, required: false })),
+        ],
+      },
+    }),
+    200,
+    'backlog attributes',
+  )
+}
+
 const page = expectStatus(
   await call('POST', `${v1}/query`, {
     sid: owner,
