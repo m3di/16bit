@@ -60,14 +60,18 @@ A person's **effective hub role** is their hub grant, capped by their workspace 
 | Grant or revoke access on this hub | ✓ ³ | — | — | — |
 | Create and revoke agent keys for this hub | ✓ | — | — | — |
 | List the agent keys of this hub | ✓ | — | — | — |
+| Manage the hub's webhooks (list, create, pause, resume, rotate, delete) and read their delivery log ⁴ | ✓ | — | — | — |
+| Export the whole hub: items, links, history and comments (D110) | ✓ | — | — | — |
 
 ³ A hub admin can grant any hub role, including hub admin, to others. They cannot change or revoke their own grant, or the grant of a workspace owner or admin.
+
+⁴ A webhook delivers as one hub admin of its hub, `deliversAs` (D109): its creator, then whoever resumed it last. Each delivery carries only what that principal can read, under row-level security, as `/changes` would answer them. When that principal stops being a hub admin of the hub, or is removed, the webhook pauses itself; another hub admin resumes it and becomes its `deliversAs`. A webhook's signing secret is shown once, on create and on rotate, and no read returns it.
 
 ## Agent keys
 
 - Scoped to one hub, with role `editor`, `commenter` or `viewer`. Never `hub admin` (D28).
 - A key's role is at most its creator's effective hub role on that hub (least privilege). An owner holding a viewer grant can only create viewer keys.
-- They can never manage members, grants, keys, folders, attributes or root views, and never touch billing.
+- They can never manage members, grants, keys, folders, attributes, root views or webhooks, never export a hub, and never touch billing.
 - They see their own workspace's ID, name and creation date (every path needs the ID), never its member list.
 - Shown once when created and stored hashed. They can be revoked, and an optional expiry date can be set. Creating or revoking a key is recorded in `access_log`.
 - Writes are recorded with the key's principal as `updated_by`.

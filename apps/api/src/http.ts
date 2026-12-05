@@ -30,6 +30,8 @@ const STATUS: Record<ApiErrorCode, number> = {
   invalid_template: 422,
   invalid_mention: 422,
   deleted: 409,
+  invalid_webhook_url: 422,
+  limit_reached: 409,
   internal: 500,
 }
 
