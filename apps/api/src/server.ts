@@ -16,6 +16,7 @@ import {
   trustedProxiesFromEnv,
   type TrustedHeaderOptions,
 } from './auth/trusted-header.ts'
+import { webhookSecretKeyFromEnv } from './webhooks/secret.ts'
 
 const port = Number(process.env['PORT'] ?? 3000)
 const host = process.env['HOST'] ?? '127.0.0.1'
@@ -82,6 +83,18 @@ try {
   console.error(`api: ${(error as Error).message}`)
   process.exit(1)
 }
+// Webhooks (D109): the key their signing secrets are encrypted with. A malformed one stops the
+// server; without one, webhooks can't be created or rotated and none are delivered.
+let webhookSecretKey: Buffer | null
+try {
+  webhookSecretKey = webhookSecretKeyFromEnv(process.env)
+} catch (error) {
+  console.error(`api: ${(error as Error).message}`)
+  process.exit(1)
+}
+if (!webhookSecretKey) {
+  console.warn('api: WEBHOOK_SECRET_KEY is not set: webhooks are neither created nor delivered.')
+}
 const app = buildApp({
   db,
   ...signInLimits,
@@ -96,6 +109,11 @@ const app = buildApp({
   log: { level: logLevel },
   // Unset: /metrics is open, and the operator keeps it off the public proxy.
   metricsToken: metricsTokenFromEnv(process.env),
+  webhooks: {
+    secretKey: webhookSecretKey,
+    allowPrivate: process.env['WEBHOOK_ALLOW_PRIVATE'] === '1',
+    deliver: true,
+  },
 })
 
 async function shutdown(signal: NodeJS.Signals): Promise<void> {
