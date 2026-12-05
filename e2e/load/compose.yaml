@@ -1,0 +1,97 @@
+# The load test's stack (M7-10, Q7). CI only, through run.sh: never on a laptop.
+#
+# One Postgres, three API instances from the image CI builds (16bit:local), and nginx in front
+# of them, on a network of its own. The proxy has a fixed address, so the instances trust it
+# (TRUSTED_PROXIES) and read the client's address from X-Forwarded-For, as behind any load
+# balancer (D107). k6 and the prepare step run on the same network and reach the API only
+# through the proxy, as `proxy:8080`.
+name: 16bit-load
+
+x-app: &app
+  image: 16bit:local
+  pull_policy: never
+  environment:
+    DATABASE_URL: postgres://sixteenbit_api:sixteenbit_api@db:5432/sixteenbit
+    # The seeded owner signs in once, in prepare.ts, with the published development password.
+    # Safe only because nothing here is published beyond 127.0.0.1 on a throwaway runner.
+    ALLOW_DEV_PASSWORD: '1'
+    MCP_ALLOWED_HOSTS: 'proxy:8080'
+    TRUSTED_PROXIES: '10.231.77.10'
+    # Longer than nothing, as behind a real load balancer. The kill in run.sh is a SIGKILL,
+    # which no drain softens.
+    SHUTDOWN_DRAIN_MS: '2000'
+  depends_on:
+    db:
+      condition: service_healthy
+  networks: [load]
+
+services:
+  db:
+    image: postgres:18.7-alpine3.24
+    environment:
+      POSTGRES_USER: sixteenbit
+      POSTGRES_PASSWORD: sixteenbit
+      POSTGRES_DB: sixteenbit
+    healthcheck:
+      test: ['CMD-SHELL', 'pg_isready -U sixteenbit -d sixteenbit']
+      interval: 2s
+      timeout: 3s
+      retries: 15
+    networks: [load]
+
+  # Migrations and the 2,000-task project hub, as the owner of the tables.
+  migrate:
+    image: 16bit:local
+    pull_policy: never
+    command: ['node', 'src/migrate.ts']
+    environment:
+      MIGRATION_DATABASE_URL: postgres://sixteenbit:sixteenbit@db:5432/sixteenbit
+      DATABASE_URL: postgres://sixteenbit_api:sixteenbit_api@db:5432/sixteenbit
+    depends_on:
+      db:
+        condition: service_healthy
+    networks: [load]
+
+  app1: *app
+  app2: *app
+  app3: *app
+
+  # nginx-1.conf (app1 only) or nginx-3.conf (all three), chosen by run.sh for each run.
+  proxy:
+    image: nginx:1.30.8-alpine3.24@sha256:8eb04fe3b385090e9aa02961f77398ad09b6bf33ab07f6669a5bb7acce22c0d3
+    volumes:
+      - ./${PROXY_CONF:-nginx-3.conf}:/etc/nginx/conf.d/default.conf:ro
+    networks:
+      load:
+        ipv4_address: 10.231.77.10
+
+  # Signs in, makes the agent keys and the readers, and prints them as JSON (prepare.ts). Node
+  # from the app's image, so the runner needs none.
+  prepare:
+    image: 16bit:local
+    pull_policy: never
+    profiles: [tools]
+    command: ['node', '/load/prepare.ts']
+    environment:
+      BASE_URL: http://proxy:8080
+    volumes:
+      - ./prepare.ts:/load/prepare.ts:ro
+    networks: [load]
+
+  k6:
+    image: grafana/k6:2.4.0@sha256:d41bb79cd8de5a7ad619b53570e3712633e8bff0937010a5c6c57a4747e7a276
+    profiles: [tools]
+    environment:
+      BASE_URL: http://proxy:8080
+      STATE_FILE: /state/state.json
+    volumes:
+      - ./load.js:/load/load.js:ro
+      - ./.state:/state:ro
+      - ./results:/results
+    networks: [load]
+
+networks:
+  load:
+    ipam:
+      config:
+        - subnet: 10.231.77.0/24
