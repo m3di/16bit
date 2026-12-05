@@ -68,6 +68,10 @@ function fakeIo(
       const call = { command, args, options }
       calls.push(call)
       const r = reply(call) ?? {}
+      // By default a directory is a worktree of its own, clean, and at origin/main.
+      if (command === 'git' && args.includes('--show-toplevel') && r.stdout === undefined) {
+        r.stdout = `${args[1] ?? ''}\n`
+      }
       // `git worktree add` checks out origin/main, compose file included.
       if (command === 'git' && args.includes('worktree') && args.includes('add') && !r.code) {
         const tree = args.at(-2) ?? ''
@@ -191,6 +195,79 @@ describe('compose files', () => {
   })
 })
 
+describe('the build worktree as team:up left it (#345)', () => {
+  const isStatus = (c: Call) => c.command === 'git' && c.args.includes('status')
+  const isAncestor = (c: Call) => c.command === 'git' && c.args.includes('--is-ancestor')
+  const dump = (root: string) => {
+    writeFileSync(join(root, 'old.dump'), 'PGDMP old')
+    return join(root, 'old.dump')
+  }
+  /** Every command but team:up, each refused by `reply` before compose or gh runs. */
+  const refusedEverywhere = async (reply: (c: Call) => Reply | undefined, message: string) => {
+    const commands: ((io: Io) => Promise<unknown>)[] = [
+      (io) => backup(io),
+      (io) => restore(io, dump(io.root)),
+      (io) => owner(io, ['me@example.test']),
+      (io) => seed(io, []),
+      (io) => keys(io, []),
+    ]
+    for (const command of commands) {
+      const io = fakeIo((c) => reply(c) ?? withData(c), ['x', 'x'])
+      ready(io.root)
+      await expect(command(io)).rejects.toThrow(message)
+      expect(io.calls.every((c) => c.command === 'git')).toBe(true)
+    }
+  }
+
+  it('checks the worktree, its status and that origin/main has its HEAD, without fetching', async () => {
+    const io = fakeIo(withData)
+    ready(io.root)
+    await backup(io)
+    expect(io.text().slice(0, 3)).toEqual([
+      `git -C <root>/${BUILD_DIR} rev-parse --show-toplevel`,
+      `git -C <root>/${BUILD_DIR} status --porcelain`,
+      `git -C <root>/${BUILD_DIR} merge-base --is-ancestor HEAD refs/remotes/origin/main`,
+    ])
+    expect(io.text().some((t) => t.includes('fetch'))).toBe(false)
+  })
+
+  it('refuses a modified or untracked file, naming it', async () => {
+    await refusedEverywhere(
+      (c) =>
+        isStatus(c) ? { stdout: ' M compose.team.yaml\n?? compose.override.yaml\n' } : undefined,
+      `${BUILD_DIR} has changes origin/main does not ( M compose.team.yaml; ?? compose.override.yaml)`,
+    )
+  })
+
+  it('refuses a HEAD origin/main does not have', async () => {
+    await refusedEverywhere(
+      (c) => (isAncestor(c) ? { code: 1 } : undefined),
+      new TeamError(
+        `${BUILD_DIR} is at a commit origin/main does not have; nothing was run. ` +
+          'pnpm team:up resets it to origin/main',
+      ).message,
+    )
+  })
+
+  it('refuses when origin/main is missing or git fails', async () => {
+    await refusedEverywhere(
+      (c) => (isAncestor(c) ? { code: 128 } : undefined),
+      'origin/main does not have (git merge-base exit 128)',
+    )
+    await refusedEverywhere(
+      (c) => (isStatus(c) ? { code: 128 } : undefined),
+      `git status in ${BUILD_DIR} failed`,
+    )
+  })
+
+  it('refuses a directory that is not a worktree of its own', async () => {
+    await refusedEverywhere(
+      (c) => (c.args.includes('--show-toplevel') ? { stdout: '/\n' } : undefined),
+      `${BUILD_DIR} is not a worktree of its own`,
+    )
+  })
+})
+
 describe('the main checkout only', () => {
   const answering = (gitDir: string, commonDir: string) =>
     fakeIo((c) =>
@@ -220,6 +297,10 @@ describe('team:up', () => {
       'git -C <root> worktree prune',
       `git -C <root> worktree add --quiet --detach <root>/${BUILD_DIR} 0123456789abcdef`,
       expect.stringMatching(/^docker volume ls/),
+      // The backup checks the worktree just made, as every command but team:up does.
+      `git -C <root>/${BUILD_DIR} rev-parse --show-toplevel`,
+      `git -C <root>/${BUILD_DIR} status --porcelain`,
+      `git -C <root>/${BUILD_DIR} merge-base --is-ancestor HEAD refs/remotes/origin/main`,
       expect.stringMatching(/^docker volume ls/),
       'docker compose up --detach --wait db',
       'docker compose run --rm -T migrate node src/team-db.ts backup',
@@ -329,7 +410,7 @@ describe('team:restore', () => {
     const io = fakeIo(named, ['16bit.info team'])
     ready(io.root)
     await restore(io, dumpIn(io.root))
-    const text = io.text().filter((t) => !t.startsWith('docker volume'))
+    const text = io.text().filter((t) => !t.startsWith('docker volume') && !t.startsWith('git '))
     expect(text).toEqual([
       'docker compose run --rm -T migrate node src/team-db.ts workspace-name',
       'docker compose up --detach --wait db',
@@ -458,7 +539,9 @@ describe('team:seed', () => {
     const io = fakeIo((c) => (c.command === 'gh' ? { stdout: '[{"number":1}]' } : withData(c)))
     ready(io.root)
     await seed(io, ['--dry-run'])
-    expect(io.text().slice(1)).toEqual([
+    expect(
+      io.text().filter((t) => !t.startsWith('git ') && !t.startsWith('docker volume')),
+    ).toEqual([
       'gh issue list --state open --limit 1000 --json number,title,state,url,labels,milestone,body',
       'docker compose run --rm -T migrate node src/team-seed.ts --dry-run',
     ])
