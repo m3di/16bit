@@ -20,10 +20,11 @@ The board is the **Build hub** on the team stack (http://127.0.0.1:8090), not Gi
 | `docs/ROADMAP.md` | To know the current milestone and its exit criteria |
 | `docs/WORKFLOW.md` | Always. It defines stages, handoffs, and the sprint loop. |
 | `docs/ROLES.md` | Before touching auth, permissions, or anything a role can see or do |
+| `docs/OPERATIONS.md` | Before touching env vars, probes, logs, metrics, backup or restore |
 
 ## Current milestone
 
-**M7, hardening: in progress** (`team/backlog-M7.md`; the maintainer accepted every recommendation on 2026-12-05). M6 is done (`docs/reports/M6.md`). Then M8, the UI pass, which the maintainer starts (`team/draft-M8-ui-pass.md`); M9 is a draft (`team/draft-M9-shared-memory.md`); M10 is planned privately (ROADMAP). M0 to M6 reports are in `docs/reports/`; tasks are in the Build hub.
+**M7, hardening: done** (`docs/reports/M7.md`). Next is M8, the UI pass, which the maintainer starts (`team/draft-M8-ui-pass.md`); M9 is a draft (`team/draft-M9-shared-memory.md`); M10 is planned privately (ROADMAP). M0 to M7 reports are in `docs/reports/`; tasks are in the Build hub.
 
 ## Rules that always apply
 
@@ -91,7 +92,8 @@ Project scripts (Node 26 and pnpm 12; see `README.md` for setup without corepack
 - Sprints are imported without a Start: the lead sets Start in the hub when a sprint opens and End when it closes.
 - `pnpm seed:large`: a `large` workspace whose Large hub has one folder of 50,000 items (every M1 type, six indexed, with revisions) for the M3 large-folder work. About 10 seconds; safe to re-run. `pnpm seed:large --project` instead adds "Parcel Tracker at scale" to that workspace: the M4 project hub's shape and root views with 2,000 tasks, for the aggregate and view-data budgets.
 - `pnpm account:reset-password <email>`: operator-only password reset; ends the account's sessions (D42).
-- `pnpm e2e`: Playwright end-to-end tests in `e2e`. Needs a seeded database; reuses a running `pnpm dev` or starts the API and web app itself.
+- `pnpm e2e`: Playwright end-to-end tests in `e2e`. Needs a seeded database; reuses a running `pnpm dev` or starts the API and web app itself. CI runs the suite in three shards, plus a job against the production build.
+- The load test (`.github/workflows/load.yml`, `e2e/load/`): k6 against 3 API instances behind nginx, with one killed mid-run. CI only, never locally. It runs on pull requests that touch `apps/api`, `packages/core`, the Dockerfile, the lockfile or `e2e/load`, on main, and by hand.
 - `docker compose up --build`: the whole stack from the container image on http://localhost:8080. Seed it with `docker compose run --rm migrate node src/seed.ts --force`, then sign in as a seeded person (README). Compose sets `ALLOW_DEV_PASSWORD=1` on `app` behind its 127.0.0.1 binding; never set it on a deployment.
 
 Keep this list up to date as scripts land.
