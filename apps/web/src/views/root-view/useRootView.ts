@@ -17,6 +17,7 @@ import {
   dayIn,
   msUntilMidnight,
   readsComments,
+  readInZone,
   readsToday,
   shownItemIds,
   staleBlocks,
@@ -71,7 +72,8 @@ export interface RootViewOptions {
 export function useRootView(options: RootViewOptions) {
   const { source, store } = options
   const queue = options.queue ?? viewRequests
-  const timeZone = 'timeZone' in options ? options.timeZone : browserTimeZone()
+  // UTC (`undefined`) from the first answer on if the API refuses the reader's zone.
+  let timeZone = 'timeZone' in options ? options.timeZone : browserTimeZone()
   const now = options.now ?? Date.now
 
   const view = shallowRef<{ folderId: string; load: Load<RawView> } | null>(null)
@@ -225,13 +227,23 @@ export function useRootView(options: RootViewOptions) {
     const asked = ids ?? data.value.map((b) => b.id)
     let answer: ViewData
     try {
-      answer = await queue.run(() =>
-        source.data(v.folderId, {
-          version: v.version,
-          ...(ids ? { blocks: ids } : {}),
-          ...(timeZone ? { tz: timeZone } : {}),
-        }),
+      const read = await queue.run(() =>
+        readInZone(timeZone, (tz) =>
+          source.data(v.folderId, {
+            version: v.version,
+            ...(ids ? { blocks: ids } : {}),
+            ...(tz ? { tz } : {}),
+          }),
+        ),
       )
+      answer = read.answer
+      if (read.tz !== timeZone) {
+        timeZone = read.tz
+        // Midnight is the zone's: find it again in UTC.
+        if (midnightTimer !== null) clearTimeout(midnightTimer)
+        midnightTimer = null
+        scheduleMidnight(gen)
+      }
     } catch (thrown) {
       if (gen !== generation) return
       fetching = false
@@ -454,7 +466,9 @@ export function useRootView(options: RootViewOptions) {
      */
     knownStored: (folderId: string) => stored.has(folderId),
     /** The zone view data is asked in (D81); `undefined` is UTC. */
-    timeZone,
+    get timeZone() {
+      return timeZone
+    },
     retry,
     reload: () => {
       const id = options.folderId()

@@ -4,6 +4,7 @@ import { describe, expect, it } from 'vitest'
 import { ApiRequestError } from '../../api/client.ts'
 import { description } from '../hub-settings/fixtures.test-utils.ts'
 import { createRequestQueue } from '../root-view/queue.ts'
+import { forgetRefusedZone } from '../root-view/refresh.ts'
 import type { RawView, ViewSource, ViewWrites } from '../root-view/source.ts'
 import { composerSchema } from './tree.ts'
 import { useViewComposer } from './useViewComposer.ts'
@@ -260,5 +261,38 @@ describe('useViewComposer', () => {
     })
     expect(c.saved.value?.version).toBe(3)
     expect(calls.filter((x) => x.method === 'view')).toHaveLength(1)
+  })
+})
+
+describe('useViewComposer: a zone the API refuses (BLD-60)', () => {
+  it('reads the preview data again without a zone, once, and keeps UTC', async () => {
+    forgetRefusedZone()
+    const tzs: (string | undefined)[] = []
+    const { api } = fakeApi({
+      view: () => Promise.resolve(view(2)),
+      data: (_folderId, request) => {
+        tzs.push(request.tz)
+        if (request.tz)
+          return Promise.reject(new ApiRequestError('invalid_time_zone', 'Unknown zone', 422))
+        return Promise.resolve<ViewData>({
+          folderId: 'backlog',
+          version: 2,
+          seq: 1,
+          blocks: { table: { status: 'ok', data: { kind: 'items', items: [], total: 0 } } },
+        })
+      },
+    })
+    const c = useViewComposer({
+      api,
+      schema: () => schema,
+      queue: createRequestQueue(),
+      timeZone: 'CET',
+    })
+    await c.load('backlog')
+    await new Promise((r) => setTimeout(r, 0))
+    expect(tzs).toEqual(['CET', undefined])
+    expect(c.storedData.value['table']?.state).toBe('ready')
+    expect(c.previewProblem.value).toBeNull()
+    forgetRefusedZone()
   })
 })

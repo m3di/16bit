@@ -3,7 +3,7 @@ import { computed, ref, shallowRef, watch } from 'vue'
 import { asRequestError, type ApiRequestError } from '../../api/client.ts'
 import type { Load } from '../home/useDashboard.ts'
 import { viewRequests, type RequestQueue } from '../root-view/queue.ts'
-import { browserTimeZone } from '../root-view/refresh.ts'
+import { browserTimeZone, readInZone } from '../root-view/refresh.ts'
 import { readableBlocks, readTree } from '../root-view/render-tree.ts'
 import {
   parseRawView,
@@ -82,7 +82,7 @@ function refusal(error: ApiRequestError, what: 'save' | 'reset'): string {
 export function useViewComposer(options: ViewComposerOptions) {
   const { api } = options
   const queue = options.queue ?? viewRequests
-  const timeZone = 'timeZone' in options ? options.timeZone : browserTimeZone()
+  let timeZone = 'timeZone' in options ? options.timeZone : browserTimeZone()
 
   const folderId = ref<string | null>(null)
   const view = shallowRef<Load<RawView>>({ state: 'loading' })
@@ -165,9 +165,13 @@ export function useViewComposer(options: ViewComposerOptions) {
     dataFailed.value = false
     if (data.length === 0) return
     try {
-      const answer = await queue.run(() =>
-        api.data(v.folderId, { version: v.version, ...(timeZone ? { tz: timeZone } : {}) }),
+      const read = await queue.run(() =>
+        readInZone(timeZone, (tz) =>
+          api.data(v.folderId, { version: v.version, ...(tz ? { tz } : {}) }),
+        ),
       )
+      timeZone = read.tz
+      const answer = read.answer
       if (gen !== generation) return
       storedData.value = Object.fromEntries(
         data.map((b): [string, BlockLoad] => {
