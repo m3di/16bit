@@ -5,7 +5,7 @@ import { createDb, migrateToLatest, type Database } from './database.ts'
 import { migrations } from './migrations/index.ts'
 import { createTestDatabase } from './test-database.ts'
 
-// Migration 0022 (#134): workspace_guard lets a hub admin take up to 10,000 revision numbers in
+// Migration 0023 (#134): workspace_guard lets a hub admin take up to 10,000 revision numbers in
 // one UPDATE; everyone else still takes one at a time, commenters and up only (D95). Run as the
 // API's role with the caller set the way the API sets it.
 
@@ -55,7 +55,7 @@ async function step(appDb: Kysely<Database>, principalId: string, steps: number,
   }
 }
 
-describe('0022_revision_steps up, down and up again', () => {
+describe('0023_revision_steps up, down and up again', () => {
   it('relaxes the guard for hub admins, and down restores 0020 exactly', async () => {
     const test = await createTestDatabase()
     const owner = createDb(test.url)
@@ -70,21 +70,21 @@ describe('0022_revision_steps up, down and up again', () => {
           await sql<{ def: string }>`
             SELECT pg_get_functiondef('workspace_guard'::regproc) AS def`.execute(owner)
         ).rows[0]?.def
-      expect((await migrator.migrateTo('0021_active_principals')).error).toBeUndefined()
+      expect((await migrator.migrateTo('0022_rate_limits_webhooks')).error).toBeUndefined()
       await FIXTURES.execute(owner)
       const before = await guard()
       expect(await step(appDb, 'ha', 2)).toBe(DENIED)
 
-      expect(await migrateToLatest(owner)).toEqual(['0022_revision_steps'])
+      expect(await migrateToLatest(owner)).toEqual(['0023_revision_steps'])
       expect(await guard()).not.toEqual(before)
       expect(await step(appDb, 'ha', 2)).toBe('ok')
 
-      expect((await migrator.migrateTo('0021_active_principals')).error).toBeUndefined()
+      expect((await migrator.migrateTo('0022_rate_limits_webhooks')).error).toBeUndefined()
       expect(await guard()).toEqual(before)
       expect(await step(appDb, 'ha', 2)).toBe(DENIED)
       expect(await step(appDb, 'ha', 1)).toBe('ok')
 
-      expect(await migrateToLatest(owner)).toEqual(['0022_revision_steps'])
+      expect(await migrateToLatest(owner)).toEqual(['0023_revision_steps'])
       expect(await step(appDb, 'ha', 2)).toBe('ok')
     } finally {
       await appDb.destroy()
@@ -94,7 +94,7 @@ describe('0022_revision_steps up, down and up again', () => {
   })
 })
 
-describe('0022_revision_steps', () => {
+describe('0023_revision_steps', () => {
   let db: Kysely<Database>
   let appDb: Kysely<Database>
   let drop: () => Promise<void>

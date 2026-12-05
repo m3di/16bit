@@ -13,7 +13,7 @@ import { sql, type Kysely } from 'kysely'
 //
 // Down restores 0020's function exactly, whitespace included.
 
-const WORKSPACE_GUARD_0022 = sql`
+const WORKSPACE_GUARD_0023 = sql`
   CREATE OR REPLACE FUNCTION workspace_guard() RETURNS trigger
   LANGUAGE plpgsql SET search_path = public, pg_temp
   AS $$
@@ -64,7 +64,7 @@ const WORKSPACE_GUARD_0020 = sql`
 `
 
 export async function up(db: Kysely<unknown>): Promise<void> {
-  await WORKSPACE_GUARD_0022.execute(db)
+  await WORKSPACE_GUARD_0023.execute(db)
 }
 
 export async function down(db: Kysely<unknown>): Promise<void> {

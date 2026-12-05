@@ -223,7 +223,7 @@ const INSERT_CHUNK = 1000
  * Appends one revision per entry, for writes that change many items at once (#112). It runs
  * last, after every item row is written, and holds the workspace row for a few statements only:
  * one UPDATE taking all N sequence numbers, one INSERT per 1,000 revisions, and one NOTIFY
- * statement. In a request, workspace_guard (migration 0022) lets only a hub admin take more than
+ * statement. In a request, workspace_guard (migration 0023) lets only a hub admin take more than
  * one number at once, and at most 10,000 (`MAX_REMOVAL_ITEMS`), which is all that calls this
  * (#134).
  */

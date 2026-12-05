@@ -159,7 +159,8 @@ describe('0016_views up, down and up again', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
-      '0022_revision_steps',
+      '0022_rate_limits_webhooks',
+      '0023_revision_steps',
     ])
     expect(await guard()).not.toEqual(guard0009)
     expect(await folderUpdateGrant()).toEqual(
@@ -201,7 +202,8 @@ describe('0016_views up, down and up again', () => {
       '0019_hidden_neighbours',
       '0020_comments',
       '0021_active_principals',
-      '0022_revision_steps',
+      '0022_rate_limits_webhooks',
+      '0023_revision_steps',
     ])
     expect(await guard()).not.toEqual(guard0009)
     await editorStillGuarded()

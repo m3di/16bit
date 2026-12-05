@@ -1328,7 +1328,53 @@ describe('the removal cap (#134)', () => {
     expect((await itemRow('bulk00001')).values).toMatchObject({ notes: 'n' })
   }, 60_000)
 
-  it('strips exactly the cap, taking the revision numbers in one step (migration 0022)', async () => {
+  it('refuses under the lock when items gained the value after the count', async () => {
+    // Exactly the cap when the removal counts, so the count lets it through.
+    await bulkItems(MAX_REMOVAL_ITEMS - 2)
+    let release!: () => void
+    const held = new Promise<void>((resolve) => (release = resolve))
+    let locked!: () => void
+    const isLocked = new Promise<void>((resolve) => (locked = resolve))
+    // An item write in flight: it holds the schema lock shared and commits one more item with
+    // the option only once the removal is past its count and waiting for the lock.
+    const writer = db.transaction().execute(async (trx) => {
+      await lockHubSchema(trx, 'w1', 'build', 'shared')
+      locked()
+      await held
+      await sql`INSERT INTO item (workspace_id, id, hub_id, folder_id, seq_id, values, updated_by)
+                VALUES ('w1', 'late', 'build', 'bugs', 90000, '{"stage": "todo"}', 'own')`.execute(
+        trx,
+      )
+    })
+    await isLocked
+    const removal = person('ha', 'PATCH', '/attributes/stage', {
+      version: 0,
+      options: noTodo,
+      confirm: MAX_REMOVAL_ITEMS,
+    })
+    const waiting = async () => {
+      const { rows } = await sql<{ n: number }>`
+        SELECT count(*)::int AS n FROM pg_locks
+        WHERE locktype = 'advisory' AND NOT granted`.execute(db)
+      return (rows[0]?.n ?? 0) > 0
+    }
+    for (let i = 0; i < 200 && !(await waiting()); i++) {
+      await new Promise((resolve) => setTimeout(resolve, 25))
+    }
+    expect(await waiting()).toBe(true)
+    release()
+    await writer
+    const res = await removal
+    expect(res.statusCode, res.body).toBe(409)
+    expect(removalTooLargeErrorSchema.parse(res.json())).toMatchObject({
+      affected: MAX_REMOVAL_ITEMS + 1,
+      max: MAX_REMOVAL_ITEMS,
+    })
+    expect((await attributeRow('stage'))?.version).toBe(0)
+    expect(await holdingTodo()).toBe(MAX_REMOVAL_ITEMS + 1)
+  }, 60_000)
+
+  it('strips exactly the cap, taking the revision numbers in one step (migration 0023)', async () => {
     await bulkItems(MAX_REMOVAL_ITEMS - 2)
     const before = await db
       .selectFrom('workspace')

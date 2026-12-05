@@ -30,6 +30,8 @@ const SCOPED = [
   'comment',
   'comment_mention',
   'comment_reaction',
+  'webhook',
+  'webhook_delivery',
 ] as const
 type Scoped = (typeof SCOPED)[number]
 
@@ -199,10 +201,10 @@ describe('the API role', () => {
       ORDER BY relname
     `.execute(db)
     // Every workspace-scoped table, and only those: account and session stay outside (D46).
-    // deleted_hub (#111) and deleted_attribute (#133) have RLS but no grant to the API role,
-    // so they are not in SCOPED.
+    // deleted_hub (#111), deleted_attribute (#133) and rate_limit_bucket (0022, installation
+    // level) have RLS but no grant to the API role, so they are not in SCOPED.
     expect(rows.filter((r) => r.relrowsecurity).map((r) => r.relname)).toEqual(
-      [...SCOPED, 'deleted_attribute', 'deleted_hub'].sort(),
+      [...SCOPED, 'deleted_attribute', 'deleted_hub', 'rate_limit_bucket'].sort(),
     )
     expect(rows.filter((r) => !r.relrowsecurity).map((r) => r.relname)).toEqual([
       'account',

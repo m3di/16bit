@@ -856,7 +856,7 @@ async function refuseTooLarge(
 ): Promise<void> {
   const { n } = await trx
     .selectFrom('item')
-    .select((eb) => eb.fn.countAll<number>().as('n'))
+    .select((eb) => eb.fn.countAll<string>().as('n'))
     .where('workspace_id', '=', workspaceId)
     .where('hub_id', '=', hubId)
     .where(holds)

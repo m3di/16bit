@@ -699,6 +699,13 @@ export const API_ERROR_CODES = [
    * Editing, deleting or reacting to a deleted comment (409, D94, D98): it stays a tombstone.
    */
   'deleted',
+  /**
+   * A webhook URL whose host resolves to a private, loopback or link-local address, or doesn't
+   * resolve (422, D109). The operator allows private ones with `WEBHOOK_ALLOW_PRIVATE=1`.
+   */
+  'invalid_webhook_url',
+  /** Creating past a fixed cap, such as `MAX_WEBHOOKS_PER_HUB` (409). */
+  'limit_reached',
   'internal',
 ] as const
 export type ApiErrorCode = (typeof API_ERROR_CODES)[number]

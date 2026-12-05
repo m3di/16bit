@@ -438,10 +438,19 @@ function markdownInline(nodes: readonly CommentInline[] | undefined): string {
 const indent = (lines: string[], prefix: string, rest: string) =>
   lines.map((line, i) => (line === '' ? line : `${i === 0 ? prefix : rest}${line}`))
 
+/**
+ * Backslash-escapes a marker at the start of a paragraph's line that Markdown would read as a
+ * heading, a list item, a thematic break, a setext underline or a code fence (`#`, `-`, `+`,
+ * `=`, `~~~`, `1.`, `1)`), so a paragraph renders as the paragraph it is. `*`, `>` and the
+ * backtick are escaped everywhere already.
+ */
+const escapeLineStart = (line: string) =>
+  line.replace(/^( {0,3})([#\-+=~])/, '$1\\$2').replace(/^( {0,3}\d{1,9})([.)])/, '$1\\$2')
+
 function markdownBlock(block: RichTextBlock<CommentInline>): string[] {
   switch (block.type) {
     case 'paragraph':
-      return [markdownInline(block.content)]
+      return [markdownInline(block.content).split('\n').map(escapeLineStart).join('\n')]
     case 'heading':
       return [`${'#'.repeat(block.attrs.level)} ${markdownInline(block.content)}`]
     case 'codeBlock': {

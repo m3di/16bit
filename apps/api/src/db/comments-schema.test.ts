@@ -197,7 +197,8 @@ describe('0020_comments up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0020_comments',
         '0021_active_principals',
-        '0022_revision_steps',
+        '0022_rate_limits_webhooks',
+        '0023_revision_steps',
       ])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])
       expect(await fn('workspace_guard')).not.toEqual(before.workspace)
@@ -231,7 +232,8 @@ describe('0020_comments up, down and up again', () => {
       expect(await migrateToLatest(owner)).toEqual([
         '0020_comments',
         '0021_active_principals',
-        '0022_revision_steps',
+        '0022_rate_limits_webhooks',
+        '0023_revision_steps',
       ])
       expect(await tables()).toEqual(['comment', 'comment_mention', 'comment_reaction'])
     } finally {
