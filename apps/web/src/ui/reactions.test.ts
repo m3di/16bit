@@ -1,8 +1,9 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import type { Comment, ReactionKind } from '@16bit/core'
-import { describe, expect, it, vi } from 'vitest'
+import type { VueWrapper } from '@vue/test-utils'
+import { afterEach, describe, expect, it, vi } from 'vitest'
 import { nextTick, reactive } from 'vue'
-import { activeElement, findAll, fire, mount, type FakeNode } from '../test/fake-dom.ts'
+import { mountIn, squeeze } from '../test/mount.ts'
 import CommentItem from './CommentItem.vue'
 import { principalLookup } from './comments.ts'
 import ReactControl from './ReactControl.vue'
@@ -10,54 +11,63 @@ import ReactControl from './ReactControl.vue'
 // The reaction controls' behaviour (D98, Q6): pills toggle the reader's reaction, and React
 // adds a kind no pill shows yet, then gets out of the way.
 
-const buttons = (root: FakeNode) => findAll(root, (n) => n.tag === 'button')
-const named = (root: FakeNode, name: string) => {
-  const found = buttons(root).find(
-    (b) => b.props['aria-label'] === name || b.children.some((c) => c.text.trim() === name),
-  )
+const named = (view: VueWrapper, name: string) => {
+  const found = view
+    .findAll('button')
+    .find((b) => b.attributes('aria-label') === name || squeeze(b.text()) === name)
   if (!found) throw new Error(`no button ${name}`)
   return found
 }
-const esc = { key: 'Escape', stopPropagation: () => undefined, preventDefault: () => undefined }
+const focused = () => document.activeElement
+
+/** Presses Escape in the control; true when the press got past it, up to the document. */
+async function escapeReachesPage(view: VueWrapper) {
+  let reached = false
+  const listen = () => {
+    reached = true
+  }
+  document.addEventListener('keydown', listen)
+  await view.get('[data-react-control]').trigger('keydown', { key: 'Escape' })
+  document.removeEventListener('keydown', listen)
+  return reached
+}
+
+afterEach(() => {
+  vi.restoreAllMocks()
+})
 
 describe('ReactControl', () => {
   it('opens on the first kind, and a choice adds it and folds back onto React', async () => {
     const onAdd = vi.fn()
-    const view = mount(ReactControl, { kinds: ['agree', 'seen'], onAdd })
-    const toggle = named(view.root, 'React')
-    expect(findAll(view.root, (n) => n.props['role'] === 'group')).toEqual([])
+    const view = mountIn(ReactControl, { kinds: ['agree', 'seen'], onAdd })
+    const toggle = named(view, 'React')
+    expect(view.findAll('[role="group"]')).toEqual([])
 
-    fire(toggle, 'click')
+    await toggle.trigger('click')
     await nextTick()
-    await nextTick()
-    const group = findAll(view.root, (n) => n.props['role'] === 'group')[0]
-    expect(toggle.props['aria-expanded']).toBe('true')
-    expect(group?.props['id']).toBe(toggle.props['aria-controls'])
-    expect(group?.props['aria-label']).toBe('Add a reaction')
-    expect(activeElement(view.root)).toBe(named(view.root, 'React with Agree'))
+    const group = view.get('[role="group"]')
+    expect(toggle.attributes('aria-expanded')).toBe('true')
+    expect(group.attributes('id')).toBe(toggle.attributes('aria-controls'))
+    expect(group.attributes('aria-label')).toBe('Add a reaction')
+    expect(focused()).toBe(named(view, 'React with Agree').element)
 
-    fire(named(view.root, 'React with Seen'), 'click')
-    await nextTick()
+    await named(view, 'React with Seen').trigger('click')
     await nextTick()
     expect(onAdd).toHaveBeenCalledWith('seen')
-    expect(toggle.props['aria-expanded']).toBe('false')
-    expect(activeElement(view.root)).toBe(toggle)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(focused()).toBe(toggle.element)
   })
 
   it('folds away on Escape, back onto React, adding nothing', async () => {
     const onAdd = vi.fn()
-    const view = mount(ReactControl, { kinds: ['agree'], onAdd })
-    const toggle = named(view.root, 'React')
-    fire(toggle, 'click')
-    await nextTick()
+    const view = mountIn(ReactControl, { kinds: ['agree'], onAdd })
+    const toggle = named(view, 'React')
+    await toggle.trigger('click')
 
-    const root = findAll(view.root, (n) => n.props['data-react-control'] !== undefined)[0]
-    if (!root) throw new Error('no control')
-    fire(root, 'keydown', esc)
+    await view.get('[data-react-control]').trigger('keydown', { key: 'Escape' })
     await nextTick()
-    await nextTick()
-    expect(toggle.props['aria-expanded']).toBe('false')
-    expect(activeElement(view.root)).toBe(toggle)
+    expect(toggle.attributes('aria-expanded')).toBe('false')
+    expect(focused()).toBe(toggle.element)
     expect(onAdd).not.toHaveBeenCalled()
   })
 })
@@ -76,23 +86,22 @@ describe('CommentItem reactions', () => {
   }
   const principal = principalLookup([])
 
-  it('a pressed pill takes the reaction back, an unpressed one adds it', () => {
+  it('a pressed pill takes the reaction back, an unpressed one adds it', async () => {
     const onReact = vi.fn()
-    const mine = mount(CommentItem, { comment, principal, me: 'sara', canReact: true, onReact })
-    fire(named(mine.root, 'Agree, 1 reaction'), 'click')
+    const mine = mountIn(CommentItem, { comment, principal, me: 'sara', canReact: true, onReact })
+    await named(mine, 'Agree, 1 reaction').trigger('click')
     expect(onReact).toHaveBeenLastCalledWith('agree', false)
 
-    const theirs = mount(CommentItem, { comment, principal, me: 'kofi', canReact: true, onReact })
-    fire(named(theirs.root, 'Agree, 1 reaction'), 'click')
+    const theirs = mountIn(CommentItem, { comment, principal, me: 'kofi', canReact: true, onReact })
+    await named(theirs, 'Agree, 1 reaction').trigger('click')
     expect(onReact).toHaveBeenLastCalledWith('agree', true)
   })
 
   it('React adds a new kind', async () => {
     const onReact = vi.fn()
-    const view = mount(CommentItem, { comment, principal, me: 'kofi', canReact: true, onReact })
-    fire(named(view.root, 'React'), 'click')
-    await nextTick()
-    fire(named(view.root, 'React with Seen'), 'click')
+    const view = mountIn(CommentItem, { comment, principal, me: 'kofi', canReact: true, onReact })
+    await named(view, 'React').trigger('click')
+    await named(view, 'React with Seen').trigger('click')
     expect(onReact).toHaveBeenCalledWith('seen', true)
   })
 
@@ -110,10 +119,9 @@ describe('CommentItem reactions', () => {
       pending: [] as ReactionKind[],
       onReact: vi.fn(),
     })
-    const view = mount(CommentItem, props)
-    fire(named(view.root, 'React'), 'click')
-    await nextTick()
-    fire(named(view.root, 'React with Seen'), 'click')
+    const view = mountIn(CommentItem, props)
+    await named(view, 'React').trigger('click')
+    await named(view, 'React with Seen').trigger('click')
     props.pending = ['seen']
     await nextTick()
     return { props, view }
@@ -127,40 +135,32 @@ describe('CommentItem reactions', () => {
     props.comment = withSeen(['kofi'])
     props.pending = []
     await settle()
-    expect(activeElement(view.root)).toBe(named(view.root, 'Seen, 1 reaction'))
+    expect(focused()).toBe(named(view, 'Seen, 1 reaction').element)
   })
 
   it('forgets the focus target when the write fails, so a later pill does not take focus', async () => {
     const { props, view } = await addSeenThroughReact()
     props.pending = []
     await settle()
-    const before = activeElement(view.root)
 
+    // Someone else's Seen arrives later: its pill appears, and React, with no kind left to add,
+    // goes. Focus is not moved to the pill.
     props.comment = withSeen(['priya'])
     await settle()
-    expect(activeElement(view.root)).toBe(before)
-    expect(activeElement(view.root)).not.toBe(named(view.root, 'Seen, 1 reaction'))
+    expect(focused()).not.toBe(named(view, 'Seen, 1 reaction').element)
+    expect(focused()?.hasAttribute('data-reaction-pill')).toBe(false)
   })
 })
 
 describe('ReactControl and Escape', () => {
-  it('leaves Escape alone while closed, so a dialog around it still gets it', () => {
-    const view = mount(ReactControl, { kinds: ['agree'] })
-    const root = findAll(view.root, (n) => n.props['data-react-control'] !== undefined)[0]
-    if (!root) throw new Error('no control')
-    const stopPropagation = vi.fn()
-    fire(root, 'keydown', { key: 'Escape', stopPropagation, preventDefault: () => undefined })
-    expect(stopPropagation).not.toHaveBeenCalled()
+  it('leaves Escape alone while closed, so a dialog around it still gets it', async () => {
+    const view = mountIn(ReactControl, { kinds: ['agree'] })
+    expect(await escapeReachesPage(view)).toBe(true)
   })
 
   it('stops Escape while open', async () => {
-    const view = mount(ReactControl, { kinds: ['agree'] })
-    fire(named(view.root, 'React'), 'click')
-    await nextTick()
-    const root = findAll(view.root, (n) => n.props['data-react-control'] !== undefined)[0]
-    if (!root) throw new Error('no control')
-    const stopPropagation = vi.fn()
-    fire(root, 'keydown', { key: 'Escape', stopPropagation, preventDefault: () => undefined })
-    expect(stopPropagation).toHaveBeenCalled()
+    const view = mountIn(ReactControl, { kinds: ['agree'] })
+    await named(view, 'React').trigger('click')
+    expect(await escapeReachesPage(view)).toBe(false)
   })
 })

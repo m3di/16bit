@@ -1,4 +1,4 @@
-// @vitest-environment client-node
+// @vitest-environment happy-dom
 import {
   parseViewTree,
   type ActivityEntry,
@@ -7,9 +7,10 @@ import {
   type BlockStatus,
   type Comment,
 } from '@16bit/core'
+import type { VueWrapper } from '@vue/test-utils'
 import { describe, expect, it } from 'vitest'
 import { createWorkspaceStore, type WorkspaceStore } from '../../sync/store.ts'
-import { findAll, fire, mount, type FakeNode } from '../../test/fake-dom.ts'
+import { flush, mountIn, squeeze } from '../../test/mount.ts'
 import { fakeApi, json } from '../hub/fixtures.test-utils.ts'
 import ActivityBlock from './blocks/ActivityBlock.vue'
 import CommentsBlock from './blocks/CommentsBlock.vue'
@@ -21,12 +22,8 @@ import type { BlockLoad } from './useRootView.ts'
 // "Show older" in the comments and activity blocks (M6-10), clicked: what it asks for, what it
 // shows, and a failure said in words with the list kept.
 
-const textOf = (n: FakeNode): string =>
-  n.tag === '#comment' ? '' : n.text + n.children.map(textOf).join('')
-const squeeze = (n: FakeNode) => textOf(n).replace(/\s+/g, ' ').trim()
-const flush = () => new Promise((resolve) => setTimeout(resolve, 0))
-const buttons = (root: FakeNode, text: string) =>
-  findAll(root, (n) => n.tag === 'button' && squeeze(n) === text)
+const buttons = (view: VueWrapper, text: string) =>
+  view.findAll('button').filter((n) => squeeze(n.text()) === text)
 
 const fixed = { by: 'item' as const, folderId: 'b', itemId: 'i1' }
 function parsed(input: BlockInput): Block {
@@ -93,12 +90,12 @@ describe('comments block: Show older comments', () => {
     for (const c of [comment('c2', 30), comment('c3', 31)]) store.applyComment(c, 40)
     const api = fakeApi(answer)
     const host = testHost({ comments: commentHost(api.fetchFn, store) })
-    const { root } = mount(withHost(CommentsBlock, { block, load, level: 2 }, host), {})
-    return { root, api }
+    const view = mountIn(withHost(CommentsBlock, { block, load, level: 2 }, host))
+    return { view, api }
   }
 
   it('reads the older comments and shows them, and the button goes', async () => {
-    const { root, api } = open(() =>
+    const { view, api } = open(() =>
       json({
         items: [comment('c1', 20), comment('c2', 30), comment('c3', 31)],
         nextCursor: null,
@@ -107,30 +104,30 @@ describe('comments block: Show older comments', () => {
       }),
     )
     expect(api.calls).toHaveLength(0)
-    expect(squeeze(root)).not.toContain('Comment c1')
-    const [more] = buttons(root, 'Show older comments')
+    expect(squeeze(view.text())).not.toContain('Comment c1')
+    const [more] = buttons(view, 'Show older comments')
     if (!more) throw new Error('no Show older comments')
-    fire(more, 'click')
+    await more.trigger('click')
     await flush()
     expect(api.calls[0]?.path).toBe('/v1/workspaces/w/items/i1/comments?limit=100')
-    const text = squeeze(root)
+    const text = squeeze(view.text())
     expect(text.indexOf('Comment c1')).toBeGreaterThan(-1)
     expect(text.indexOf('Comment c1')).toBeLessThan(text.indexOf('Comment c2'))
-    expect(buttons(root, 'Show older comments')).toHaveLength(0)
+    expect(buttons(view, 'Show older comments')).toHaveLength(0)
   })
 
   it('says a failed read in words, keeping the list and the button', async () => {
-    const { root } = open(() => json({ error: 'internal', message: 'Down for a moment' }, 500))
-    const [more] = buttons(root, 'Show older comments')
+    const { view } = open(() => json({ error: 'internal', message: 'Down for a moment' }, 500))
+    const [more] = buttons(view, 'Show older comments')
     if (!more) throw new Error('no Show older comments')
-    fire(more, 'click')
+    await more.trigger('click')
     await flush()
-    const text = squeeze(root)
+    const text = squeeze(view.text())
     expect(text).toContain('Older comments could not be loaded.')
     expect(text).toContain('Comment c2')
     expect(text).toContain('Comment c3')
     expect(text).not.toContain('Comment c1')
-    expect(buttons(root, 'Show older comments')).toHaveLength(1)
+    expect(buttons(view, 'Show older comments')).toHaveLength(1)
   })
 })
 
@@ -165,41 +162,41 @@ describe('activity block: Show older', () => {
     const host = testHost({
       comments: commentHost(api.fetchFn, createWorkspaceStore('w')),
     })
-    const { root } = mount(withHost(ActivityBlock, { block, load, level: 2 }, host), {})
-    return { root, api }
+    const view = mountIn(withHost(ActivityBlock, { block, load, level: 2 }, host))
+    return { view, api }
   }
 
   it('asks the activity route with the block’s kinds, and shows older entries in one click', async () => {
     // The first page holds just what the block shows; the older entry is on the next one.
-    const { root, api } = open((path) =>
+    const { view, api } = open((path) =>
       path.includes('cursor=n1') ? pageOf([rev(3, 'create')], null) : pageOf(shown, 'n1'),
     )
-    expect(squeeze(root)).not.toContain('created the item')
-    const [more] = buttons(root, 'Show older')
+    expect(squeeze(view.text())).not.toContain('created the item')
+    const [more] = buttons(view, 'Show older')
     if (!more) throw new Error('no Show older')
-    fire(more, 'click')
+    await more.trigger('click')
     await flush()
     await flush()
     expect(api.calls[0]?.path).toBe(
       '/v1/workspaces/w/items/i1/activity?limit=50&include=revisions%2Ccomments',
     )
     expect(api.calls[1]?.path).toContain('cursor=n1')
-    const text = squeeze(root)
+    const text = squeeze(view.text())
     expect(text).toContain('created the item')
     expect(text).toContain('Comment c9')
-    expect(buttons(root, 'Show older')).toHaveLength(0)
+    expect(buttons(view, 'Show older')).toHaveLength(0)
   })
 
   it('says a failed read in words, keeping the entries', async () => {
-    const { root } = open(() => json({ error: 'internal', message: 'Down for a moment' }, 500))
-    const [more] = buttons(root, 'Show older')
+    const { view } = open(() => json({ error: 'internal', message: 'Down for a moment' }, 500))
+    const [more] = buttons(view, 'Show older')
     if (!more) throw new Error('no Show older')
-    fire(more, 'click')
+    await more.trigger('click')
     await flush()
-    const text = squeeze(root)
+    const text = squeeze(view.text())
     expect(text).toContain('Older changes could not be loaded.')
     expect(text).toContain('Comment c9')
     expect(text).toContain('change 11')
-    expect(buttons(root, 'Show older')).toHaveLength(1)
+    expect(buttons(view, 'Show older')).toHaveLength(1)
   })
 })

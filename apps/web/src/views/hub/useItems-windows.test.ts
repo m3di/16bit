@@ -1,5 +1,6 @@
 import type { Change, Filter, Item } from '@16bit/core'
 import { describe, expect, it, vi } from 'vitest'
+import { watch } from 'vue'
 import { createWorkspaceStore } from '../../sync/store.ts'
 import { fakeApi, item, json, rowsOf, withSeq, type Call } from './fixtures.test-utils.ts'
 import { filterAttributes, followSelected, useItems } from './useItems.ts'
@@ -60,6 +61,26 @@ const removed = (id: string): Change => ({ seq: 21, hubId: 'bld', itemId: id, it
 /** Lets a window read finish: it checks and takes in its rows over several tasks (issue 218). */
 const tick = async () => {
   for (let i = 0; i < 10; i++) await new Promise((resolve) => setTimeout(resolve, 0))
+}
+/**
+ * Resolves when `source` gives a value `done` accepts. It waits on the composable's own state, so
+ * a slow machine only makes it later, never wrong; a read that never lands fails on the test's
+ * timeout.
+ */
+function until<T>(source: () => T, done: (value: T) => boolean): Promise<T> {
+  const now = source()
+  if (done(now)) return Promise.resolve(now)
+  return new Promise((resolve) => {
+    const stop = watch(
+      source,
+      (value) => {
+        if (!done(value)) return
+        stop()
+        resolve(value)
+      },
+      { flush: 'sync' },
+    )
+  })
 }
 /** Long enough for the debounce of 5 ms below. */
 const settle = () => new Promise((resolve) => setTimeout(resolve, 20))
@@ -270,18 +291,26 @@ describe('an attribute sort or a filter (D61)', () => {
         : page([item('b0', 1, { stage: 'x' })], 300),
     )
     await s.setSort(stage)
+    const loaded = () =>
+      until(
+        () => s.rowAt(200)?.id,
+        (id) => id !== undefined,
+      )
     s.showWindows({ start: 195, end: 210, offsets: [0, 200] })
-    await tick()
-    expect(s.rowAt(200)?.id).toBe('b0')
+    expect(await loaded()).toBe('b0')
     s.showWindows({ start: 0, end: 18, offsets: [0] })
+    // The change reads window 0 again, debounced; the rows of window 200 go when that read lands.
+    const reorder = s.reordered.value
     store.receive([changed(item('a0', 400, { stage: 'y' }, 2))])
-    await settle()
+    await until(
+      () => s.reordered.value,
+      (r) => r !== reorder,
+    )
     expect(s.rowAt(200)).toBeUndefined()
     const before = reads()
     s.showWindows({ start: 195, end: 210, offsets: [0, 200] })
-    await tick()
+    expect(await loaded()).toBe('b0')
     expect(reads()).toBe(before + 1)
-    expect(s.rowAt(200)?.id).toBe('b0')
   })
 })
 

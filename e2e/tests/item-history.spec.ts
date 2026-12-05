@@ -154,3 +154,35 @@ test("an unreadable change says it can't be shown, with who, when and why", asyn
   )
   expect(overflow).toBeLessThanOrEqual(0)
 })
+
+// Issue 226: a URL value, shown in the history by UrlLink, is cut with its full address as the
+// title, and its "opens in a new tab" note stays inside the cut: no sideways scroll at 390px.
+test('a long URL value in the history is cut and never widens the page', async ({ api, page }) => {
+  const long = (n: number) =>
+    `https://www.example.com/reports/${String(n)}/${'a-long-path-segment-'.repeat(12)}end`
+  const created = await api.createItem({
+    folderId: 'launch',
+    values: { 'launch-title': uniqueTitle('long url'), 'launch-link': long(1) },
+  })
+  await api.parseItem(
+    await api.patchItem(created, { version: created.version, values: { 'launch-link': long(2) } }),
+  )
+
+  await page.setViewportSize({ width: 390, height: 844 })
+  await page.goto(`/w/${demo.workspaceId}/items/${encodeURIComponent(created.id)}`)
+  const history = page.getByRole('region', { name: 'History' })
+  await expect(history.locator('[data-history-entry]')).toHaveCount(2)
+
+  const link = history.getByRole('link', { name: /example\.com\/reports\/2\/.*opens in a new tab/ })
+  await expect(link).toBeVisible()
+  await expect(link).toHaveAttribute('href', long(2))
+  await expect(link).toHaveAttribute('title', long(2))
+  await expect(link).toHaveAttribute('target', '_blank')
+  // The link is cut: its text overflows inside it.
+  expect(await link.evaluate((a) => a.scrollWidth - a.clientWidth)).toBeGreaterThan(0)
+
+  const overflow = await page.evaluate(
+    () => document.documentElement.scrollWidth - document.documentElement.clientWidth,
+  )
+  expect(overflow).toBeLessThanOrEqual(0)
+})
