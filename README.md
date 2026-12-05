@@ -120,6 +120,7 @@ A team of Claude Code subagents builds 16bit.info, coordinated by a lead session
 - [docs/PRODUCT.md](docs/PRODUCT.md): what the product is and who it is for
 - [docs/DECISIONS.md](docs/DECISIONS.md): decisions already made, with reasons
 - [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md): stack, data model, API, delivery
+- [docs/OPERATIONS.md](docs/OPERATIONS.md): running a deployment, probes, logs and metrics, backup and restore
 - [docs/DESIGN.md](docs/DESIGN.md): design system rules and tokens
 - [docs/ROADMAP.md](docs/ROADMAP.md): milestones and exit criteria
 - [docs/WORKFLOW.md](docs/WORKFLOW.md): how the agent team collaborates

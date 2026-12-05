@@ -443,7 +443,7 @@ The team's working hub runs in its own local stack, so nothing done in a worktre
 
 ## CI
 
-On every pull request and on `main`: install, lint, typecheck, unit tests, build, then end-to-end tests with a Postgres service container. A parallel job builds the container image (never pushed) and smoke-tests it with `docker compose up`, then builds the `team` target and checks the team stack: seed, dry run, keys and an MCP call, the dev seed refusing the team database, and a backup restored into a fresh volume. M0 uses GitHub-hosted runners only.
+On every pull request and on `main`: install, lint, typecheck, unit tests, build, then end-to-end tests with a Postgres service container. A parallel job builds the container image (never pushed) and smoke-tests it with `docker compose up`, then builds the `team` target and checks the team stack: seed, dry run, keys and an MCP call, the dev seed refusing the team database, and a backup restored into a fresh volume. Between the two, the restore drill of `docs/OPERATIONS.md` (#215): the seeded stack's database dumped, restored into a second Postgres without our roles, migrated (`migrate: up to date`), its counts compared, and served by the image as the API's role. M0 uses GitHub-hosted runners only.
 
 End-to-end tests run on four runners at once (M7-07), each with its own Postgres, migrated and seeded:
 - **End-to-end shard 1/3 to 3/3:** the `chromium` project against the dev server, split with `--shard`. Every shard runs `setup` first and seeds `seed:large`, since the split decides which shard gets the large-folder specs. The matrix doesn't fail fast, so one run lists every failing spec.
@@ -454,7 +454,7 @@ Specs are shard-safe: each creates its own items and assumes nothing about which
 
 ## Deployment
 
-One image (D34). Migrations run before the new release serves. Backend instances are stateless and scale horizontally; WebSocket fan-out works across instances because each listens to Postgres. The first deployment (M10) is planned in that deployment's own repository.
+One image (D34). Migrations run before the new release serves. How to run, watch, back up and restore it is in `docs/OPERATIONS.md`. Backend instances are stateless and scale horizontally; WebSocket fan-out works across instances because each listens to Postgres. The first deployment (M10) is planned in that deployment's own repository.
 
 **Several instances (D107).** Sessions, schema locks (advisory), `seq` and the sign-in and invite rate limits (`rate_limit_hit`) live in Postgres, so they hold across instances; MCP is stateless (D87); webhook deliveries are leased per webhook (`webhook_lease`), so any instance works the outbox and none needs to lead. Two limits stay per instance and say so: D83's 4 in-flight view-data, digest and aggregate requests per principal, and the feed's 10 sockets per session. `trustProxy` comes from `TRUSTED_PROXIES` (D72's allowlist), so `request.ip` is the client's behind the load balancer; it is read on its own, without `TRUSTED_HEADER`. The CSRF and feed `Origin` checks compare against the `Host` header, never `X-Forwarded-Host`, so proxies still pass `Host` through unchanged. One list serves both, so every proxy in it must drop a client's copy of the login header. The trusted header itself still goes by the socket's peer only. `DATABASE_POOL_MAX` sets each instance's pool (default 10), and aggregate `work_mem` is sized against it.
 

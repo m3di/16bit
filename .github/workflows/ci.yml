@@ -315,6 +315,58 @@ jobs:
           test -n "$sid"
           curl --fail --silent --show-error -H "Cookie: sid=$sid" "$base/v1/workspaces" | grep -q 'Pixel Works'
 
+      # The drill in docs/OPERATIONS.md ("Checking a restore", #215): dump the seeded database,
+      # restore it into a second Postgres that has none of our roles, migrate, compare counts,
+      # and serve from the copy. Throwaway passwords, made here and never printed.
+      - name: Restore drill
+        run: |
+          set -eu
+          owner_pw=$(openssl rand -hex 24)
+          api_pw=$(openssl rand -hex 24)
+          counts='select (select count(*) from item), (select count(*) from revision), (select count(*) from comment), (select count(*) from account), (select count(*) from agent_key)'
+
+          docker compose exec -T db pg_dump -U sixteenbit -d sixteenbit --format=custom > drill.dump
+          source_counts=$(docker compose exec -T db psql -U sixteenbit -d sixteenbit -tAc "$counts")
+
+          docker run --detach --name drill-db --network 16bit_default \
+            -e POSTGRES_USER=sixteenbit -e POSTGRES_PASSWORD="$owner_pw" -e POSTGRES_DB=postgres \
+            postgres:18.7-alpine3.24
+          timeout 60 sh -c 'until docker exec drill-db pg_isready -q -h 127.0.0.1 -U sixteenbit; do sleep 1; done'
+          # The roles and the empty database, as "Into a fresh deployment" says.
+          docker exec -i drill-db psql -v ON_ERROR_STOP=1 -v api_pw="$api_pw" -U sixteenbit -d postgres <<'SQL'
+          CREATE ROLE sixteenbit_app NOLOGIN NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE;
+          CREATE ROLE sixteenbit_api LOGIN PASSWORD :'api_pw' NOSUPERUSER NOBYPASSRLS NOCREATEDB NOCREATEROLE IN ROLE sixteenbit_app;
+          CREATE DATABASE sixteenbit OWNER sixteenbit;
+          SQL
+          docker cp drill.dump drill-db:/tmp/drill.dump
+          docker exec drill-db pg_restore --list /tmp/drill.dump > /dev/null
+          docker exec drill-db pg_restore -U sixteenbit --exit-on-error --single-transaction \
+            --dbname=sixteenbit /tmp/drill.dump
+
+          # The migration check: the same release finds nothing to apply.
+          docker run --rm --network 16bit_default \
+            -e MIGRATION_DATABASE_URL="postgres://sixteenbit:$owner_pw@drill-db:5432/sixteenbit" \
+            16bit:local node src/migrate.ts | tee migrate.txt
+          grep -qx 'migrate: up to date' migrate.txt
+          test "$(docker exec drill-db psql -U sixteenbit -d sixteenbit -tAc "$counts")" = "$source_counts"
+
+          # Served from the copy, as its own API role: ready (the image's HEALTHCHECK on /health),
+          # and a seeded person signs in and sees their workspace.
+          docker run --detach --name drill-app --network 16bit_default -p 127.0.0.1:8081:3000 \
+            -e DATABASE_URL="postgres://sixteenbit_api:$api_pw@drill-db:5432/sixteenbit" \
+            -e ALLOW_DEV_PASSWORD=1 16bit:local
+          health() { docker inspect --format '{{.State.Health.Status}}' drill-app; }
+          for _ in $(seq 45); do test "$(health)" = healthy && break; sleep 2; done
+          test "$(health)" = healthy
+          base=http://127.0.0.1:8081
+          curl --fail --silent --show-error "$base/health/ready"
+          sid=$(curl --fail --silent --show-error --output /dev/null --dump-header - \
+            -H 'Content-Type: application/json' \
+            --data '{"email":"owner@example.com","password":"16bit-dev-password"}' \
+            "$base/v1/auth/login" | sed -n 's/^[Ss]et-[Cc]ookie: sid=\([^;]*\).*/\1/p')
+          test -n "$sid"
+          curl --fail --silent --show-error -H "Cookie: sid=$sid" "$base/v1/workspaces" | grep -q 'Pixel Works'
+
       # The team stack (D89): the `team` target, the image above plus the Postgres client. Built
       # here from the PR's own tree; `pnpm team:up` builds only from origin/main.
       - uses: docker/build-push-action@c3c9e263c25d99ce0380d002d59b67737d91b0dc # v7.4.0
@@ -410,10 +462,12 @@ jobs:
         if: failure()
         run: |
           docker compose logs --no-color
+          docker logs drill-app || true
           docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team logs --no-color || true
 
       - name: Stop the stack
         if: always()
         run: |
+          docker rm --force --volumes drill-app drill-db || true
           docker compose down --volumes
           docker compose --project-name 16bit-team --project-directory . --file .worktrees/team-build/compose.team.yaml --env-file .env.team down --volumes || true
