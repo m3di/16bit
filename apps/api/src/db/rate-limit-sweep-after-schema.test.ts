@@ -41,7 +41,10 @@ describe('0025_rate_limit_sweep_after up, down and up again', () => {
       expect(await hit(appDb, 'test_up', HASH)).toBe(0)
       expect(body(before?.def).indexOf('DELETE')).toBeLessThan(body(before?.def).indexOf('INSERT'))
 
-      expect(await migrateToLatest(owner)).toEqual(['0025_rate_limit_sweep_after'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0024_webhook_rotate',
+        '0025_rate_limit_sweep_after',
+      ])
       const after = await fn()
       expect(after).toHaveLength(1)
       expect(after[0]).toMatchObject({ definer: true, app: true, public_acl: false })
@@ -59,7 +62,10 @@ describe('0025_rate_limit_sweep_after up, down and up again', () => {
       expect((await fn())[0]).toMatchObject({ definer: true, app: true, public_acl: false })
       expect(await hit(appDb, 'test_up', HASH)).toBeGreaterThan(0)
 
-      expect(await migrateToLatest(owner)).toEqual(['0025_rate_limit_sweep_after'])
+      expect(await migrateToLatest(owner)).toEqual([
+        '0024_webhook_rotate',
+        '0025_rate_limit_sweep_after',
+      ])
       expect(body((await fn())[0]?.def)).toEqual(body(after[0]?.def))
     } finally {
       await appDb.destroy()

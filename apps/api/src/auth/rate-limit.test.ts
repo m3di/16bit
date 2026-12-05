@@ -207,7 +207,11 @@ describe('RateLimiter in Postgres (D107)', () => {
         'SELECT 1 FROM rate_limit_bucket WHERE scope = $1 AND key_hash = $2 FOR UPDATE',
         [scope, rateLimitKeyHash('locked')],
       )
-      const timeout = new Promise<string>((resolve) => setTimeout(() => resolve('waited'), 5_000))
+      const timeout = new Promise<string>((resolve) =>
+        setTimeout(() => {
+          resolve('waited')
+        }, 5_000),
+      )
       expect(await Promise.race([limiter.hit('caller'), timeout])).toBe(0)
       await other.query('COMMIT')
     } finally {

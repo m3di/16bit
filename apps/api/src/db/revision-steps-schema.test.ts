@@ -77,6 +77,7 @@ describe('0023_revision_steps up, down and up again', () => {
 
       expect(await migrateToLatest(owner)).toEqual([
         '0023_revision_steps',
+        '0024_webhook_rotate',
         '0025_rate_limit_sweep_after',
       ])
       expect(await guard()).not.toEqual(before)
@@ -89,6 +90,7 @@ describe('0023_revision_steps up, down and up again', () => {
 
       expect(await migrateToLatest(owner)).toEqual([
         '0023_revision_steps',
+        '0024_webhook_rotate',
         '0025_rate_limit_sweep_after',
       ])
       expect(await step(appDb, 'ha', 2)).toBe('ok')

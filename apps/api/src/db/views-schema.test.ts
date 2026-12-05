@@ -161,6 +161,7 @@ describe('0016_views up, down and up again', () => {
       '0021_active_principals',
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
+      '0024_webhook_rotate',
       '0025_rate_limit_sweep_after',
     ])
     expect(await guard()).not.toEqual(guard0009)
@@ -205,6 +206,7 @@ describe('0016_views up, down and up again', () => {
       '0021_active_principals',
       '0022_rate_limits_webhooks',
       '0023_revision_steps',
+      '0024_webhook_rotate',
       '0025_rate_limit_sweep_after',
     ])
     expect(await guard()).not.toEqual(guard0009)

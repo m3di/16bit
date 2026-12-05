@@ -22,6 +22,7 @@ import * as m0020 from './0020_comments.ts'
 import * as m0021 from './0021_active_principals.ts'
 import * as m0022 from './0022_rate_limits_webhooks.ts'
 import * as m0023 from './0023_revision_steps.ts'
+import * as m0024 from './0024_webhook_rotate.ts'
 import * as m0025 from './0025_rate_limit_sweep_after.ts'
 
 // Listed explicitly instead of read from disk, so migrations survive bundling into the image.
@@ -50,5 +51,6 @@ export const migrations: Record<string, Migration> = {
   '0021_active_principals': m0021,
   '0022_rate_limits_webhooks': m0022,
   '0023_revision_steps': m0023,
+  '0024_webhook_rotate': m0024,
   '0025_rate_limit_sweep_after': m0025,
 }
