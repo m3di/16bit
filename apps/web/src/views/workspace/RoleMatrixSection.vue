@@ -30,6 +30,10 @@ const limitsOf = (row: MatrixRow, key: string) => {
   const cell = cellOf(row, key)
   return cell?.kind === 'limited' ? cell.limits : []
 }
+const plainOf = (row: MatrixRow, key: string) => {
+  const cell = cellOf(row, key)
+  return cell && cell.kind !== 'limited' ? cell.kind : undefined
+}
 
 const tables = computed(() => [
   {
@@ -69,24 +73,23 @@ const tables = computed(() => [
     >
       <template #cell="{ row, column }">
         <template v-if="column.key === 'action'">{{ row.label }}</template>
-        <span
+        <div
           v-else-if="cellOf(row, column.key)?.kind === 'limited'"
-          class="flex flex-col py-1"
+          class="relative flex flex-col py-1"
           :data-cell="column.key"
         >
-          <span>{{ CELL_TEXT.yes }}</span>
-          <span
-            v-for="limit in limitsOf(row, column.key)"
-            :key="limit"
-            class="text-secondary text-ink3"
-            >{{ limit }}</span
-          >
-        </span>
+          <!-- Each limit is a list item, so screen readers hear them apart, not as one run of
+               text (issue 189). role="list" keeps Safari's list semantics without bullets. -->
+          <span>{{ CELL_TEXT.yes }}<span class="sr-only">, with limits:</span></span>
+          <ul role="list" class="text-secondary text-ink3">
+            <li v-for="limit in limitsOf(row, column.key)" :key="limit">{{ limit }}</li>
+          </ul>
+        </div>
         <span
-          v-else-if="cellOf(row, column.key)"
-          :class="cellOf(row, column.key)?.kind === 'no' && 'text-secondary text-ink3'"
+          v-else-if="plainOf(row, column.key)"
+          :class="plainOf(row, column.key) === 'no' && 'text-secondary text-ink3'"
           :data-cell="column.key"
-          >{{ CELL_TEXT[cellOf(row, column.key)!.kind] }}</span
+          >{{ CELL_TEXT[plainOf(row, column.key)!] }}</span
         >
       </template>
     </DataTable>
