@@ -59,8 +59,9 @@ const AVG_DEFAULT_DECIMALS = 10
  * `work_mem` for one aggregate statement. Postgres grants it per sort node, and since version
  * 13 up to `hash_mem_multiplier` (2 by default) times it per hash node, so 32 to 64 MB per node.
  * D83's limit of 4 in flight is per principal, not per process, so the bound is the API's pool
- * size times the sort and hash nodes of a plan (a few) times 32 to 64 MB. Revisit this if the
- * pool grows.
+ * size times the sort and hash nodes of a plan (a few) times 32 to 64 MB, per instance (D107):
+ * `DATABASE_POOL_MAX` (default 10) times the instance count is what Postgres's memory must
+ * cover. Revisit this if an operator raises the pool far past the default.
  */
 const AGGREGATE_WORK_MEM = '32MB'
 

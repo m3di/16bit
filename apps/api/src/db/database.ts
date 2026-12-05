@@ -376,6 +376,29 @@ export class ClosingPool extends pg.Pool {
   }
 }
 
+/** Connections in one API instance's pool, unless `DATABASE_POOL_MAX` says otherwise (D107). */
+export const DEFAULT_DATABASE_POOL_MAX = 10
+/** Far above any sensible pool: a typo with an extra digit is refused, not served. */
+const MAX_DATABASE_POOL_MAX = 1000
+
+/**
+ * `DATABASE_POOL_MAX` (D107): a whole number from 1 to 1,000, the connections one API instance
+ * may hold. Unset or empty keeps 10. Instances times this must stay under Postgres's
+ * `max_connections`, and aggregate `work_mem` is sized against it (aggregate.ts). Throws on
+ * anything else, so a typo stops the server instead of running with a pool nobody chose.
+ */
+export function databasePoolMaxFromEnv(env: NodeJS.ProcessEnv): number {
+  const raw = env['DATABASE_POOL_MAX']
+  if (raw === undefined || raw.trim() === '') return DEFAULT_DATABASE_POOL_MAX
+  const max = /^\d+$/.test(raw.trim()) ? Number(raw.trim()) : NaN
+  if (!Number.isSafeInteger(max) || max < 1 || max > MAX_DATABASE_POOL_MAX) {
+    throw new Error(
+      `DATABASE_POOL_MAX must be a whole number from 1 to ${String(MAX_DATABASE_POOL_MAX)}, not "${raw}"`,
+    )
+  }
+  return max
+}
+
 function logPoolError(error: Error): void {
   const code = (error as { code?: unknown }).code
   console.error(
@@ -390,8 +413,15 @@ function logPoolError(error: Error): void {
  * flight on a dropped connection still rejects as usual. After Postgres terminates a query in
  * flight, the next query can still fail once on the dying connection before the pool drops it.
  */
-export function createDb(connectionString: string): Kysely<Database> {
-  const pool = new ClosingPool({ connectionString, max: 10, types })
+export function createDb(
+  connectionString: string,
+  options: { poolMax?: number } = {},
+): Kysely<Database> {
+  const pool = new ClosingPool({
+    connectionString,
+    max: options.poolMax ?? DEFAULT_DATABASE_POOL_MAX,
+    types,
+  })
   pool.on('error', logPoolError)
   return new Kysely<Database>({ dialect: new PostgresDialect({ pool }) })
 }

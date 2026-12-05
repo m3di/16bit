@@ -1,6 +1,5 @@
 import { describe, expect, it } from 'vitest'
 import { hashPassword, verifyDummy, verifyPassword } from './password.ts'
-import { RateLimiter } from './rate-limit.ts'
 import { readCookie } from './session.ts'
 
 describe('password hashing', () => {
@@ -29,20 +28,6 @@ describe('password hashing', () => {
 
   it('verifyDummy is always false', async () => {
     expect(await verifyDummy('anything')).toBe(false)
-  })
-})
-
-describe('RateLimiter', () => {
-  it('allows max attempts per window, then reports the seconds left', () => {
-    let now = 0
-    const limiter = new RateLimiter({ max: 2, windowSeconds: 60 }, () => now)
-    expect(limiter.hit('k')).toBe(0)
-    expect(limiter.hit('k')).toBe(0)
-    now = 30_000
-    expect(limiter.hit('k')).toBe(30)
-    expect(limiter.hit('other')).toBe(0)
-    now = 60_000
-    expect(limiter.hit('k')).toBe(0)
   })
 })
 

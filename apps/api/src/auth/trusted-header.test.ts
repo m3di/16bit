@@ -1,6 +1,6 @@
 import { acceptedInviteSchema, createdInviteSchema, invitePageSchema, meSchema } from '@16bit/core'
 import type { FastifyInstance } from 'fastify'
-import type { Kysely } from 'kysely'
+import { sql, type Kysely } from 'kysely'
 import { afterEach, beforeEach, describe, expect, it } from 'vitest'
 import { request as httpRequest } from 'node:http'
 import WebSocket from 'ws'
@@ -14,6 +14,7 @@ import {
   isTrustedPeer,
   parseProxies,
   trustedHeaderFromEnv,
+  trustedProxiesFromEnv,
   type TrustedHeaderOptions,
 } from './trusted-header.ts'
 
@@ -199,6 +200,19 @@ describe('settings', () => {
     expect(isTrustedPeer('10.9.9.9', parseProxies('::ffff:10.0.0.0/104'))).toBe(true)
   })
 
+  it('reads TRUSTED_PROXIES on its own for trustProxy (D107), with the same checks', () => {
+    expect(trustedProxiesFromEnv({})).toBeNull()
+    expect(trustedProxiesFromEnv({ TRUSTED_PROXIES: '  ' })).toBeNull()
+    const list = trustedProxiesFromEnv({ TRUSTED_PROXIES: '10.0.0.0/8, fd00::1' })
+    expect(list && isTrustedPeer('10.1.2.3', list)).toBe(true)
+    expect(list && isTrustedPeer('fd00::1', list)).toBe(true)
+    expect(list && isTrustedPeer('192.0.2.1', list)).toBe(false)
+    expect(() => trustedProxiesFromEnv({ TRUSTED_PROXIES: '0.0.0.0/0' })).toThrow(
+      'would trust every address',
+    )
+    expect(() => trustedProxiesFromEnv({ TRUSTED_PROXIES: 'lb.local' })).toThrow('not an address')
+  })
+
   it('matches peers by the allowlist, IPv4-mapped IPv6 included', () => {
     const list = parseProxies('10.0.0.0/8,192.168.1.5,fd00::/8')
     expect(isTrustedPeer('10.2.3.4', list)).toBe(true)
@@ -281,6 +295,18 @@ describe('signing in by the header', () => {
     expect((await me(as('gina'), '::ffff:10.0.0.1')).statusCode).toBe(200)
   })
 
+  it('still takes the peer from the socket with trustProxy on (D107)', async () => {
+    await app.close()
+    // 127.0.0.1 is a load balancer whose X-Forwarded-For is believed; 10.0.0.1 is the gateway.
+    app = build({
+      trustedHeader: trusted('10.0.0.1'),
+      trustedProxies: parseProxies('127.0.0.1,10.0.0.1'),
+    })
+    const spoofed = as('gina', { 'x-forwarded-for': '10.0.0.1' })
+    expect((await me(spoofed, '192.0.2.1')).statusCode).toBe(401)
+    expect((await me(as('gina'), '10.0.0.1')).statusCode).toBe(200)
+  })
+
   it('reads the configured header only', async () => {
     expect((await me({ 'x-remote-user': 'gina' })).statusCode).toBe(401)
   })
@@ -347,6 +373,46 @@ describe('accounts without a password', () => {
     expect(none.json()).toEqual(unknown.json())
     // A password account with a login still signs in with its password.
     expect((await login('alice@example.com', PASSWORD)).statusCode).toBe(200)
+  })
+})
+
+describe('rate limits behind the gateway (#338, D107)', () => {
+  const login = (headers: Record<string, string>) =>
+    app.inject({
+      method: 'POST',
+      url: '/v1/auth/login',
+      payload: { email: 'carol@example.com', password: 'wrong' },
+      headers,
+    })
+
+  it('counts sign-ins the gateway signs by login, not by its shared address', async () => {
+    await app.close()
+    app = build({ loginPerIp: { max: 2, windowSeconds: 60 } })
+    expect((await login(as('gina'))).statusCode).toBe(401)
+    expect((await login(as('gina'))).statusCode).toBe(401)
+    expect((await login(as('gina'))).statusCode).toBe(429)
+    // Another person behind the same gateway, and a request with no login, are unaffected.
+    expect((await login(as('alice'))).statusCode).toBe(401)
+    expect((await login({})).statusCode).toBe(401)
+    const { rows } = await sql<{ scope: string; hits: number }>`
+      SELECT scope, hits FROM rate_limit_bucket WHERE scope <> 'sign_in_email'
+      ORDER BY scope, hits`.execute(db)
+    expect(rows).toEqual([
+      { scope: 'sign_in_ip', hits: 1 },
+      { scope: 'sign_in_login', hits: 1 },
+      { scope: 'sign_in_login', hits: 3 },
+    ])
+  })
+
+  it('counts invite acceptances by login too', async () => {
+    await app.close()
+    app = build({ loginPerIp: { max: 1, windowSeconds: 60 } })
+    const token = 'z'.repeat(43)
+    const joiner = { name: 'Joiner', email: 'joiner@example.com' }
+    // An unknown token: 404 within the limit.
+    expect((await accept(token, joiner, as('joiner'))).statusCode).toBe(404)
+    expect((await accept(token, joiner, as('joiner'))).statusCode).toBe(429)
+    expect((await accept(token, joiner, as('other'))).statusCode).toBe(404)
   })
 })
 

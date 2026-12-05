@@ -72,7 +72,9 @@ export function isSameOrigin(request: FastifyRequest): boolean {
   const origin = request.headers.origin
   if (origin === undefined) return true
   try {
-    return new URL(origin).host === request.host
+    // The `Host` header, not `request.host`: with `TRUSTED_PROXIES` set, that one believes a
+    // proxy's `X-Forwarded-Host` (D107), and the check stays what D72 documents.
+    return new URL(origin).host === request.headers.host
   } catch {
     return false
   }

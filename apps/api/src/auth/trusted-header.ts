@@ -9,7 +9,12 @@ import type { FastifyRequest } from 'fastify'
 //
 // The gateway must set the header itself and drop any copy the client sent: 16bit can only check
 // that the request came from the gateway, not what the gateway let through. It must also pass
-// `Host` through unchanged, since the CSRF and feed `Origin` checks compare against it.
+// `Host` through unchanged, since the CSRF and feed `Origin` checks compare against the `Host`
+// header (never `X-Forwarded-Host`).
+//
+// The same `TRUSTED_PROXIES` is Fastify's `trustProxy` (D107, `trustedProxiesFromEnv`), so
+// `request.ip` is the client's behind the load balancer. The login header still never depends
+// on `X-Forwarded-For`: only the socket's peer decides whether it is believed.
 
 export interface TrustedHeaderOptions {
   /** Lowercased header name, for example `x-forwarded-user`. */
@@ -155,6 +160,17 @@ export function trustedHeaderFromEnv(env: NodeJS.ProcessEnv): {
     options,
     message: `trusted-header sign-in is on: ${options.header} from ${proxies}.`,
   }
+}
+
+/**
+ * `TRUSTED_PROXIES` on its own (D107): the load balancers and gateways whose `X-Forwarded-*`
+ * headers Fastify believes (`trustProxy`), so `request.ip` is the client's. Null when unset or
+ * empty. It needs no `TRUSTED_HEADER`: a load balancer without a login gateway lists itself here
+ * too. Throws on a malformed entry, as `parseProxies`.
+ */
+export function trustedProxiesFromEnv(env: NodeJS.ProcessEnv): BlockList | null {
+  const raw = env['TRUSTED_PROXIES']?.trim() ?? ''
+  return raw === '' ? null : parseProxies(raw)
 }
 
 /** True if the socket's peer is in the allowlist. IPv4-mapped IPv6 peers match IPv4 entries. */

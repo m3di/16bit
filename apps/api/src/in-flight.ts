@@ -4,7 +4,9 @@ import { HttpError } from './http.ts'
 // D83: up to 4 view-data or aggregate requests in flight per principal per API process; the
 // next answers 429 `rate_limited`, which the client queues and retries once its own requests
 // finish. A guard for the connection pool against one principal's burst (two tabs, a composer
-// preview, overlapping refetches), not a global quota: API pods scale (D34).
+// preview, overlapping refetches), not a global quota: API instances scale (D34), and each
+// counts its own, so behind a load balancer a principal may have 4 on every instance (D107).
+// Sharing the count would cost a round trip on every view read.
 
 export class InFlightLimit {
   private readonly counts = new Map<string, number>()

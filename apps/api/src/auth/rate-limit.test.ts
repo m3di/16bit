@@ -1,8 +1,13 @@
-import { describe, expect, it } from 'vitest'
+import { sql, type Kysely } from 'kysely'
+import pg from 'pg'
+import { afterAll, beforeAll, describe, expect, it } from 'vitest'
+import { createDb, migrateToLatest, type Database } from '../db/database.ts'
+import { createTestDatabase } from '../db/test-database.ts'
 import {
   DEFAULT_SIGN_IN_LIMIT_PER_EMAIL,
   DEFAULT_SIGN_IN_LIMIT_PER_IP,
   RateLimiter,
+  rateLimitKeyHash,
   signInLimitsFromEnv,
   signInLimitsWarning,
 } from './rate-limit.ts'
@@ -57,15 +62,144 @@ describe('signInLimitsFromEnv (#229)', () => {
       )
     }
   })
+})
 
-  it('gives a limiter that allows exactly that many attempts per window', () => {
-    let now = 0
+// The limiter over `rate_limit_hit()` (D107), against a real Postgres. One database for the
+// file: each test uses its own scope, so buckets never meet.
+describe('RateLimiter in Postgres (D107)', () => {
+  let ownerUrl: string
+  let owner: Kysely<Database>
+  /** Two pools as the API's role: two instances of the API. */
+  let one: Kysely<Database>
+  let two: Kysely<Database>
+  let drop: () => Promise<void>
+
+  beforeAll(async () => {
+    const test = await createTestDatabase()
+    drop = test.drop
+    ownerUrl = test.url
+    owner = createDb(test.url)
+    await migrateToLatest(owner)
+    one = createDb(test.appUrl)
+    two = createDb(test.appUrl)
+  })
+
+  afterAll(async () => {
+    await Promise.all([one.destroy(), two.destroy(), owner.destroy()])
+    await drop()
+  })
+
+  const buckets = async (scope: string) =>
+    (
+      await sql<{ key_hash: string; hits: number }>`
+        SELECT key_hash, hits FROM rate_limit_bucket WHERE scope = ${scope}
+        ORDER BY key_hash`.execute(owner)
+    ).rows
+
+  it('allows exactly the limit per window, then the seconds left', async () => {
     const limiter = new RateLimiter(
+      one,
+      'test_exact',
       signInLimitsFromEnv({ SIGN_IN_LIMIT_PER_IP: '3' }).loginPerIp,
-      () => now,
     )
-    expect([1, 2, 3, 4].map(() => limiter.hit('ip'))).toEqual([0, 0, 0, 900])
-    now += 900_000
-    expect(limiter.hit('ip')).toBe(0)
+    const waits = []
+    for (let i = 0; i < 5; i += 1) waits.push(await limiter.hit('203.0.113.9'))
+    expect(waits.slice(0, 3)).toEqual([0, 0, 0])
+    for (const wait of waits.slice(3)) {
+      expect(wait).toBeGreaterThan(890)
+      expect(wait).toBeLessThanOrEqual(900)
+    }
+    // Another key, and the same key under another scope, have their own budgets.
+    expect(await limiter.hit('203.0.113.10')).toBe(0)
+    expect(await new RateLimiter(one, 'test_other', limiter.policy).hit('203.0.113.9')).toBe(0)
+  })
+
+  it('shares one budget across instances', async () => {
+    const policy = { max: 2, windowSeconds: 60 }
+    const a = new RateLimiter(one, 'test_shared', policy)
+    const b = new RateLimiter(two, 'test_shared', policy)
+    expect(await a.hit('alice@example.com')).toBe(0)
+    expect(await b.hit('alice@example.com')).toBe(0)
+    expect(await a.hit('alice@example.com')).toBeGreaterThan(0)
+    expect(await b.hit('alice@example.com')).toBeGreaterThan(0)
+  })
+
+  it('stores the key as its SHA-256, never as written', async () => {
+    const limiter = new RateLimiter(one, 'test_hashed', { max: 5, windowSeconds: 60 })
+    await limiter.hit('Alice@Example.com')
+    await limiter.hit('Alice@Example.com')
+    expect(rateLimitKeyHash('Alice@Example.com')).toMatch(/^[0-9a-f]{64}$/)
+    expect(await buckets('test_hashed')).toEqual([
+      { key_hash: rateLimitKeyHash('Alice@Example.com'), hits: 2 },
+    ])
+  })
+
+  it('refuses a malformed scope, and rejects a limit out of range', async () => {
+    for (const scope of ['', 'Sign_in', '1st', 'sign-in', 'a'.repeat(33)]) {
+      expect(() => new RateLimiter(one, scope, { max: 1, windowSeconds: 60 }), scope).toThrow(
+        /not a rate-limit scope/,
+      )
+    }
+    await expect(
+      new RateLimiter(one, 'test_bad', { max: 0, windowSeconds: 60 }).hit('k'),
+    ).rejects.toMatchObject({ code: '22023' })
+    await expect(
+      new RateLimiter(one, 'test_bad', { max: 1, windowSeconds: 86_401 }).hit('k'),
+    ).rejects.toMatchObject({ code: '22023' })
+    expect(await buckets('test_bad')).toEqual([])
+  })
+
+  it('counts a hit once when Postgres ends a deadlock by aborting it', async () => {
+    const scope = 'test_deadlock'
+    const limiter = new RateLimiter(one, scope, { max: 5, windowSeconds: 60 })
+    await limiter.hit('held')
+    await limiter.hit('expired')
+    await sql`UPDATE rate_limit_bucket SET resets_at = now() - interval '1 second'
+              WHERE scope = ${scope} AND key_hash = ${rateLimitKeyHash('expired')}`.execute(owner)
+
+    // Another session holds the live bucket. The limiter's sweep deletes the expired one, then
+    // its upsert waits on the held one; the other session then waits on the deleted one.
+    const other = new pg.Client({ connectionString: ownerUrl })
+    await other.connect()
+    try {
+      await other.query('BEGIN')
+      await other.query(
+        'SELECT 1 FROM rate_limit_bucket WHERE scope = $1 AND key_hash = $2 FOR UPDATE',
+        [scope, rateLimitKeyHash('held')],
+      )
+      const hit = limiter.hit('held')
+      await waitForLockWait(owner)
+      const cycle = other
+        .query('UPDATE rate_limit_bucket SET hits = hits WHERE scope = $1 AND key_hash = $2', [
+          scope,
+          rateLimitKeyHash('expired'),
+        ])
+        .then(
+          () => 'ok',
+          (error: unknown) => (error as { code?: string }).code,
+        )
+      // Whichever side Postgres aborts, the other goes on. When it is the limiter's, it retries
+      // once the other session ends.
+      const outcome = await cycle
+      await other.query(outcome === 'ok' ? 'COMMIT' : 'ROLLBACK')
+      expect(await hit).toBe(0)
+    } finally {
+      await other.end()
+    }
+    const held = (await buckets(scope)).find((b) => b.key_hash === rateLimitKeyHash('held'))
+    expect(held?.hits).toBe(2)
   })
 })
+
+/** Waits until some session of the database waits on a row lock. */
+async function waitForLockWait(db: Kysely<Database>): Promise<void> {
+  for (let i = 0; i < 200; i += 1) {
+    const { rows } = await sql<{ n: number }>`
+      SELECT count(*)::int AS n FROM pg_locks l
+      JOIN pg_stat_activity a ON a.pid = l.pid
+      WHERE NOT l.granted AND a.datname = current_database()`.execute(db)
+    if ((rows[0]?.n ?? 0) > 0) return
+    await new Promise((resolve) => setTimeout(resolve, 25))
+  }
+  throw new Error('no session waited on a lock')
+}
