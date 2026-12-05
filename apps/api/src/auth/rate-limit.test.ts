@@ -154,6 +154,7 @@ describe('RateLimiter in Postgres (D107)', () => {
   })
 
   it('never deadlocks with a session that holds its bucket and waits on an expired one', async () => {
+    // The regression test for BLD-73: it fails with 40P01 if rate_limit_hit() sweeps first again.
     // Under 0022 the limiter swept first: it deleted the expired bucket, then its upsert waited
     // on the held one, the other session then waited on the deleted one, and Postgres aborted
     // the limiter (BLD-73). Since 0025 it counts first and holds nothing while it waits.
@@ -207,12 +208,17 @@ describe('RateLimiter in Postgres (D107)', () => {
         'SELECT 1 FROM rate_limit_bucket WHERE scope = $1 AND key_hash = $2 FOR UPDATE',
         [scope, rateLimitKeyHash('locked')],
       )
-      const timeout = new Promise<string>((resolve) =>
-        setTimeout(() => {
+      let timer: NodeJS.Timeout | undefined
+      const timeout = new Promise<string>((resolve) => {
+        timer = setTimeout(() => {
           resolve('waited')
-        }, 5_000),
-      )
-      expect(await Promise.race([limiter.hit('caller'), timeout])).toBe(0)
+        }, 5_000)
+      })
+      try {
+        expect(await Promise.race([limiter.hit('caller'), timeout])).toBe(0)
+      } finally {
+        clearTimeout(timer)
+      }
       await other.query('COMMIT')
     } finally {
       await other.end()
