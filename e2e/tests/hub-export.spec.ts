@@ -93,6 +93,7 @@ test('a hub exports whole: template, items, links, history with causes, comments
     type: 'relation',
     config: { targetHubId: hidden.id, crossHub: true, multiple: false },
   })
+  await show(owner, hub.id, hub.id, [...Object.values(hub.attr), outward.id])
 
   const a = await createItem(owner, {
     folderId: hub.id,
@@ -226,7 +227,7 @@ test('a hub admin exports the hub from settings and gets the whole file; below h
   await postComment(owner, one.id, 'a comment')
 
   await page.goto(general(hub.id))
-  await expect(page.getByRole('heading', { name: 'Export' })).toBeVisible()
+  await expect(page.getByRole('heading', { name: 'Export', exact: true })).toBeVisible()
   const download = await exportFromSettings(page)
   const fileName = `${hub.prefix.toLowerCase()}-export.ndjson`
   expect(download.suggestedFilename()).toBe(fileName)

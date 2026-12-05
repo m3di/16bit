@@ -13,7 +13,7 @@ import {
   type WebhookEvent,
 } from '@16bit/core'
 import type { Page } from '@playwright/test'
-import { createItem, gapHub, patchItem } from './support/gap-hub.ts'
+import { createItem, gapHub, patchItem, show } from './support/gap-hub.ts'
 import { WS, type Client } from './support/roles.ts'
 import {
   expect,
@@ -90,6 +90,7 @@ it('deliveries are signed, in seq order, one per change, and filtered by kind an
   })
   await expectStatus(subRes, 201)
   const sub = folderSchema.parse(await subRes.json())
+  await show(owner, sub.id, hub.id, [hub.attr.title])
   const everything = await hooks.receiver()
   const filtered = await hooks.receiver()
   const hookOwner = hooks.as('owner')
@@ -239,7 +240,9 @@ it('a failing receiver holds its webhook back, the log says why, and a resume se
     .poll(async () => (await deliveries(hookOwner, webhook.id)).map((d) => d.status), DELIVERED)
     .toEqual(['delivered', 'delivered'])
   const log = await deliveries(hookOwner, webhook.id)
-  expect(log[1]).toMatchObject({ seq: x.seq, attempts: 2, responseStatus: 200 })
+  // The resume queued X again: its attempt record starts over, so the log counts the one that
+  // succeeded (routes.ts), though the receiver saw two.
+  expect(log[1]).toMatchObject({ seq: x.seq, attempts: 1, responseStatus: 200, error: null })
 })
 
 it('after a rotation the previous secret signs beside the new one, and a second rotation drops it', async ({
